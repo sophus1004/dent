@@ -15,7 +15,6 @@
 
 import asyncio
 import itertools
-import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -36,7 +35,7 @@ from dent.modules.generation.models import (
     DatasetSettings,
     Prompt,
 )
-from dent.system import connections, contamination, embedding, jobs, llm
+from dent.system import connections, contamination, embedding, jobs
 from dent.system.exceptions import ExternalServiceError
 from dent.system.models import Connection, ConnectionRole, Dataset, EmbeddingModel, Job
 from dent.system.text import make_text_hash, normalize_text
@@ -57,29 +56,6 @@ STATE_DONE = "done"
 PHASE_NGRAM = "ngram"
 PHASE_EMBEDDING = "embedding"
 PHASE_JUDGING = "judging"
-
-# LLM에 한 번에 묻는 후보 쌍 수와 함께 보내는 요청 수
-JUDGE_BATCH = 10
-JUDGE_CONCURRENCY = 4
-
-# 대조 한 번에 LLM에 묻는 후보 쌍의 상한(가까운 쌍부터). 넘는 쌍은 임베딩 유사도로만 본다.
-# 쌍마다 약 150토큰이라 상한까지 물어도 약 30만 토큰이다.
-MAX_JUDGE_PAIRS = 2_000
-
-# LLM 답의 최대 토큰 (쌍마다 한 줄 까닭 + 판정)
-JUDGE_MAX_TOKENS = 1_500
-
-# 판정에 보이는 글의 최대 글자 수 (긴 지시는 앞부분만)
-JUDGE_TEXT_CHARS = 1_200
-
-# 까닭을 먼저 쓰게 한다(판정을 먼저 쓰면 까닭을 판정에 맞춰 지어낸다).
-JUDGE_SYSTEM = """학습 데이터의 지시가 평가셋 문항을 베끼거나, 말을 바꾸거나, 다른 언어로 옮긴 것인지 가린다.
-같은 문제(같은 조건 · 수 · 묻는 것)를 말만 바꾸거나 옮긴 것이면 yes, 주제만 같거나 수 · 조건 · 묻는 것이 다르면 no,
-글만으로 가를 수 없으면 unsure.
-답은 JSON 목록만: [{"ref": "r1", "why": "한 줄", "same": "yes|no|unsure"}] (why를 먼저 쓰고 그에 맞게 same을 고른다)"""
-
-# LLM 답에서 겹침으로 보는 값
-SAME_YES = "yes"
 
 
 async def eval_dataset_ids(db: AsyncSession) -> list[int]:
@@ -371,7 +347,7 @@ async def _match_by_meaning(
     decided: dict[int, tuple[contamination.Candidate, ContaminationMethod]] = {}
     rest = candidates
     if llm_connection is not None and candidates:
-        judged = candidates[:MAX_JUDGE_PAIRS]
+        judged = candidates[: contamination.MAX_JUDGE_PAIRS]
         answers, tokens, error = await _judge(
             db,
             job_id=job_id,
@@ -386,7 +362,7 @@ async def _match_by_meaning(
             by = ContaminationBy.EMBEDDING
             facts["llm_error"] = error
         for candidate, answer in zip(judged, answers, strict=False):
-            if answer == SAME_YES and candidate.train not in decided:
+            if answer == contamination.SAME_YES and candidate.train not in decided:
                 decided[candidate.train] = (candidate, ContaminationMethod.PARAPHRASE)
         rest = candidates[len(answers) :]
     # LLM이 보지 않은 후보: 거의 같은 글만 겹침으로 본다.
@@ -470,10 +446,7 @@ async def _judge(
     unmatched: list[tuple[int, str]],
     transport: httpx.AsyncBaseTransport | None,
 ) -> tuple[list[str], int, str | None]:
-    """후보 쌍마다 LLM의 판정(yes · no · unsure, 앞에서부터 받은 만큼), 쓴 토큰, 실패했으면 그 까닭.
-
-    JUDGE_BATCH쌍씩 묶어 JUDGE_CONCURRENCY건씩 함께 보낸다. 실패하면 그때까지 받은 판정만 돌려준다.
-    """
+    """후보 쌍마다 LLM의 판정(yes · no · unsure, 앞에서부터 받은 만큼), 쓴 토큰, 실패했으면 그 까닭."""
     await jobs.start_phase(db, job_id=job_id, phase=PHASE_JUDGING, total=len(pairs))
     await db.commit()
     prompt_ids = sorted({unmatched[pair.train][0] for pair in pairs})
@@ -484,65 +457,15 @@ async def _judge(
         ).all()
     }
     eval_texts = dict(eval_items)
-    batches = [
-        [
-            (eval_texts[eval_items[pair.eval][0]], train_texts[unmatched[pair.train][0]])
-            for pair in batch
-        ]
-        for batch in itertools.batched(pairs, JUDGE_BATCH)
+    texts = [
+        (eval_texts[eval_items[pair.eval][0]], train_texts[unmatched[pair.train][0]])
+        for pair in pairs
     ]
-    answers: list[str] = []
-    tokens = 0
-    for group in itertools.batched(batches, JUDGE_CONCURRENCY):
-        try:
-            replies = await asyncio.gather(
-                *(_ask(connection, batch, transport=transport) for batch in group)
-            )
-        except ExternalServiceError as error:
-            return answers, tokens, error.message
-        for batch, (verdicts, used) in zip(group, replies, strict=True):
-            answers += [verdicts.get(f"r{number}", "unsure") for number in range(1, len(batch) + 1)]
-            tokens += used
-        await jobs.set_progress(db, job_id=job_id, done=len(answers), total=len(pairs))
+
+    async def progress(done: int) -> None:
+        await jobs.set_progress(db, job_id=job_id, done=done, total=len(pairs))
         await db.commit()
-    return answers, tokens, None
 
-
-async def _ask(
-    connection: Connection,
-    batch: list[tuple[str, str]],
-    *,
-    transport: httpx.AsyncBaseTransport | None,
-) -> tuple[dict[str, str], int]:
-    """후보 쌍 묶음 하나를 LLM에 묻는다. ({ref: same}, 쓴 토큰). 못 받으면 ExternalServiceError."""
-    body = "\n\n".join(
-        f"r{number}\n평가 문항: {eval_text[:JUDGE_TEXT_CHARS]}\n학습 지시: {train_text[:JUDGE_TEXT_CHARS]}"
-        for number, (eval_text, train_text) in enumerate(batch, start=1)
+    return await contamination.judge_same(
+        connection, texts, transport=transport, on_progress=progress
     )
-    reply = await llm.chat(
-        connection,
-        messages=[
-            llm.ChatMessage(role="system", content=JUDGE_SYSTEM),
-            llm.ChatMessage(role="user", content=body),
-        ],
-        tools=[],
-        max_tokens=JUDGE_MAX_TOKENS,
-        transport=transport,
-    )
-    return _read_same(reply.content), reply.input_tokens + reply.output_tokens
-
-
-def _read_same(reply: str) -> dict[str, str]:
-    """LLM 답(JSON 목록)을 {ref: same}으로. 읽을 수 없으면 빈 사전(모두 unsure)."""
-    start, end = reply.find("["), reply.rfind("]")
-    if start < 0 or end <= start:
-        return {}
-    try:
-        rows = json.loads(reply[start : end + 1])
-    except json.JSONDecodeError:
-        return {}
-    return {
-        row["ref"]: str(row.get("same", "")).strip().lower()
-        for row in (rows if isinstance(rows, list) else [])
-        if isinstance(row, dict) and isinstance(row.get("ref"), str)
-    }

@@ -1,9 +1,14 @@
 """평가셋 오염 대조 테스트: 8-gram 몫이 절반을 넘으면 겹침, 짧은 문항은 통째로 이어져 있을 때만,
-뜻으로 견줄 후보는 임베딩 코사인이 하한을 넘는 평가 문항(가까운 쌍부터)."""
+뜻으로 견줄 후보는 임베딩 코사인이 하한을 넘는 평가 문항(가까운 쌍부터), LLM 판정은 두 순서의 답이 같을 때만."""
 
+import json
+
+import httpx
 import numpy as np
 
 from dent.system import contamination
+from dent.system.models import Connection
+from tests.system.helpers import LLM_KEY, LLM_URL
 
 # 평가 문항들 (번호, 글)
 EVAL = [
@@ -61,3 +66,46 @@ def test_semantic_candidates_keep_close_eval_items_from_the_nearest_pair():
     # 확인: 하한(0.65)을 넘는 쌍만, 가까운 것부터
     assert [(c.train, c.eval) for c in found] == [(1, 1), (0, 0)]
     assert found[0].similarity > found[1].similarity
+
+
+def _same_llm(decide) -> httpx.MockTransport:
+    """가짜 LLM: 묶음의 쌍마다 decide(학습 지시, 자리)로 same을 답한다."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        blocks = body["messages"][-1]["content"].split("\n\n")
+        rows = [
+            {
+                "ref": block.split("\n", 1)[0],
+                "why": "보기",
+                "same": decide(block.split("학습 지시: ")[-1], index),
+            }
+            for index, block in enumerate(blocks)
+        ]
+        message = {"role": "assistant", "content": json.dumps(rows, ensure_ascii=False)}
+        usage = {"prompt_tokens": 10, "completion_tokens": 5}
+        return httpx.Response(200, json={"choices": [{"message": message}], "usage": usage})
+
+    return httpx.MockTransport(reply)
+
+
+LLM = Connection(
+    role="llm", base_url=LLM_URL, model="test-chat", provider="openai", api_key=LLM_KEY
+)
+
+
+async def test_judge_same_needs_the_same_answer_in_both_orders():
+    # 준비: 내용으로 '같다'를 고르면 두 순서 모두 같고, 자리에 끌려 첫 쌍만 '같다'고 하면 엇갈린다
+    pairs = [("판교점 일요일 영업?", "명동점 공휴일 영업?"), ("D1 상태?", "주문 D1 상태 알려 줘")]
+    by_content = _same_llm(lambda train, _index: "yes" if "D1" in train else "no")
+    by_position = _same_llm(lambda _train, index: "yes" if index == 0 else "no")
+
+    # 실행
+    content_answers, tokens, error = await contamination.judge_same(
+        LLM, pairs, transport=by_content
+    )
+    position_answers, _, _ = await contamination.judge_same(LLM, pairs, transport=by_position)
+
+    # 확인
+    assert (content_answers, tokens, error) == (["no", "yes"], 30, None)
+    assert position_answers == ["unsure", "unsure"]

@@ -26,6 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from dent.modules.classification import examples as classification_examples
 from dent.modules.classification import jobs as classification_jobs
 from dent.modules.classification import service as classification_service
+from dent.modules.evaluation import examples as evaluation_examples
+from dent.modules.evaluation import jobs as evaluation_jobs
+from dent.modules.evaluation import service as evaluation_service
 from dent.modules.generation import examples as generation_examples
 from dent.modules.generation import jobs as generation_jobs
 from dent.modules.generation import service as generation_service
@@ -70,6 +73,7 @@ HANDLERS: dict[tuple[str, str], JobHandler] = {
     **classification_jobs.HANDLERS,  # 분류: 가져오기 · 의미 지도 · 도우미
     **retrieval_jobs.HANDLERS,  # 검색: 가져오기 · 뜻 분석 · 도우미 · 질의 만들기 · 오답 찾기 · 내보내기
     **generation_jobs.HANDLERS,  # 생성: 가져오기 · 뜻 분석 · 도우미 · 내보내기
+    **evaluation_jobs.HANDLERS,  # 평가: 가져오기 · 분석 · 도우미 · 내보내기
 }
 
 # (모듈, 작업 종류)별 뒷정리 함수. 너무 여러 번 끊겨 실패로 둔 작업을 모듈에 알려,
@@ -78,6 +82,7 @@ FAILURE_HANDLERS: dict[tuple[str, str], JobHandler] = {
     **classification_jobs.FAILURE_HANDLERS,  # 분류: 가져오기 · 의미 지도 · 도우미
     **retrieval_jobs.FAILURE_HANDLERS,  # 검색
     **generation_jobs.FAILURE_HANDLERS,  # 생성
+    **evaluation_jobs.FAILURE_HANDLERS,  # 평가
 }
 
 
@@ -90,6 +95,8 @@ FIRST_RUN_EXAMPLES: dict[str, Callable[[AsyncSession], Awaitable[int]]] = {
     retrieval_service.MODULE_NAME: retrieval_examples.install_all,
     # 생성: 지시 따르기 SFT · 고객 상담 대화
     generation_service.MODULE_NAME: generation_examples.install_all,
+    # 평가: 상담 에이전트 실행 기록 · 사내 검색 에이전트
+    evaluation_service.MODULE_NAME: evaluation_examples.install_all,
 }
 
 

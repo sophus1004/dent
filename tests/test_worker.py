@@ -6,6 +6,7 @@ from sqlalchemy import delete, func, select
 
 from dent import worker
 from dent.modules.classification import examples as classification_examples
+from dent.modules.evaluation import examples as evaluation_examples
 from dent.modules.generation import examples as generation_examples
 from dent.modules.retrieval import examples as retrieval_examples
 from dent.system import connections as connections_service
@@ -20,6 +21,7 @@ ALL_EXAMPLES = (
     *classification_examples.EXAMPLES,
     *retrieval_examples.EXAMPLES,
     *generation_examples.EXAMPLES,
+    *evaluation_examples.EXAMPLES,
 )
 from tests.system.helpers import EMBEDDING_MODEL, EMBEDDING_URL, embedding_transport
 
@@ -126,14 +128,19 @@ async def test_install_first_run_examples_leaves_module_in_use_alone(db_session)
     )
     assert classification == ["쓰던 데이터"]
     assert others == {
-        example.name for example in (*retrieval_examples.EXAMPLES, *generation_examples.EXAMPLES)
+        example.name
+        for example in (
+            *retrieval_examples.EXAMPLES,
+            *generation_examples.EXAMPLES,
+            *evaluation_examples.EXAMPLES,
+        )
     }
     assert await db_session.get(Flag, examples_service.first_run_flag("classification")) is not None
 
 
 async def test_install_first_run_examples_adds_only_module_added_later(db_session):
-    # 준비: 분류 · 검색만 있던 때 처음 실행을 마쳤고, 예시는 사람이 지웠다. 그 뒤 생성 모듈이 붙었다.
-    for module in ("classification", "retrieval"):
+    # 준비: 분류 · 검색 · 평가만 있던 때 처음 실행을 마쳤고, 예시는 사람이 지웠다. 그 뒤 생성 모듈이 붙었다.
+    for module in ("classification", "retrieval", "evaluation"):
         await examples_service.mark_first_run_done(db_session, module=module)
     await db_session.commit()
 

@@ -1,0 +1,63 @@
+{
+  "key": "agent",
+  "rows": 146,
+  "planted": [
+    {
+      "name": "같은 과제",
+      "count": 3,
+      "unit": "건"
+    },
+    {
+      "name": "도구 호출 형식",
+      "count": 5,
+      "unit": "건"
+    },
+    {
+      "name": "판정 전 실행",
+      "count": 19,
+      "unit": "건"
+    },
+    {
+      "name": "평가자 갈림",
+      "count": 7,
+      "unit": "건"
+    },
+    {
+      "name": "학습 데이터와 겹친 과제",
+      "count": 6,
+      "unit": "건"
+    },
+    {
+      "name": "사람 판정 오류",
+      "count": 4,
+      "unit": "건"
+    }
+  ],
+  "checks": {
+    "duplicate": 3,
+    "tool_format": 5,
+    "unjudged": 19,
+    "rater_agreement": {
+      "total": 30,
+      "disagree": 7
+    },
+    "failure_skew": {
+      "top": "args_grounded",
+      "count": 22,
+      "failed": 49
+    },
+    "too_easy": {
+      "count": 6,
+      "total": 34
+    },
+    "contaminated_ngram": 4
+  },
+  "semantic": {
+    "near_duplicate": 2,
+    "contaminated_paraphrase": 2,
+    "gold_suspect": 4,
+    "length_bias": "가져온 점수가 근거 없는 긴 답을 성공으로 봄"
+  },
+  "runs": 116,
+  "tasks": 43
+}

@@ -40,6 +40,7 @@ from dent.modules.generation.models import (
 from dent.modules.generation.schemas import FieldMappingCreate
 from dent.system import imports as imports_service
 from dent.system import jobs, sources, tables
+from dent.system import messages as messages_service
 from dent.system.db import get_engine
 from dent.system.exceptions import InvalidInputError
 from dent.system.models import Import
@@ -49,37 +50,12 @@ from dent.system.text import make_text_hash
 # 한 번에 넣는 줄 수. 대화는 글이 길어 분류(1만)보다 작게 묶는다. 묶음마다 커밋하고 진행률을 적는다.
 BATCH_ROWS = 2_000
 
-# 원본의 역할 이름 → 역할 (TRL · ShareGPT · LLaMA-Factory · Gemini가 쓰는 이름들)
-ROLE_ALIASES = {
-    "system": Role.SYSTEM,
-    "user": Role.USER,
-    "human": Role.USER,
-    "prompter": Role.USER,
-    "assistant": Role.ASSISTANT,
-    "gpt": Role.ASSISTANT,
-    "bot": Role.ASSISTANT,
-    "model": Role.ASSISTANT,
-    "chatgpt": Role.ASSISTANT,
-}
-
-# 도구 결과의 역할 이름 (OpenAI tool · 옛 function · LLaMA-Factory observation · Llama ipython)
-TOOL_RESULT_ROLES = {"tool", "function", "observation", "ipython"}
-
-# 도구 호출을 따로 된 메시지로 두는 역할 이름 (ShareGPT · LLaMA-Factory). 응답의 tool_calls로 맞춘다.
-TOOL_CALL_ROLES = {"function_call", "tool_call"}
-
-# 건너뛰는 이유
+# 건너뛰는 이유 (대화 목록 · 역할 · 도구 정의를 읽을 수 없는 이유는 system.messages가 준다)
 SKIP_EMPTY = "빈 대화"
-SKIP_NOT_LIST = "대화 목록이 아님"
-SKIP_UNKNOWN_ROLE = "알 수 없는 역할"
 SKIP_TOO_LONG = "너무 긴 대화"
 SKIP_TOO_MANY = "메시지가 너무 많음"
-SKIP_BAD_TOOLS = "도구 정의를 읽을 수 없음"
 SKIP_NO_PAIR = "고른 응답 · 버린 응답이 없음"
 SKIP_BAD_PREFERENCE = "선호 점수를 읽을 수 없음"
-
-# 도구 호출 번호를 원본이 주지 않았을 때(ShareGPT) 붙이는 앞머리
-CALL_ID_PREFIX = "call_"
 
 # 덧붙인 입력(alpaca의 input)을 지시 뒤에 붙일 때 사이에 두는 것
 INPUT_JOIN = "\n\n"
@@ -246,7 +222,7 @@ def _messages_of(
 ) -> list[dict[str, Any]] | str:
     """한 줄의 칸들을 [{"role", "content"}]로 맞춘다. 맞출 수 없으면 건너뛰는 이유."""
     if mapping.shape in (Shape.MESSAGES, Shape.SHAREGPT):
-        return _parse_list(values.get(str(mapping.messages)))
+        return messages_service.parse_messages(values.get(str(mapping.messages)))
     system = tables.to_text(values.get(mapping.system)) if mapping.system else ""
     head = [{"role": Role.SYSTEM.value, "content": system}] if system else []
     if mapping.shape == Shape.ALPACA:
@@ -275,97 +251,13 @@ def _messages_of(
     return [*head, *turns] if turns else []
 
 
-def _parse_list(value: CellValue) -> list[dict[str, Any]] | str:
-    """대화 목록 칸(JSON 글)을 읽는다. role/content · from/value 둘 다, 도구 호출 · 결과도 받는다."""
-    items = _json_value(value)
-    if items is None:
-        return []
-    if not isinstance(items, list):
-        return SKIP_NOT_LIST
-    messages: list[dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            return SKIP_NOT_LIST
-        message = _parse_message(item, messages)
-        if isinstance(message, str):
-            return message
-        messages.append(message)
-    return messages
-
-
-def _parse_message(item: dict[str, Any], before: list[dict[str, Any]]) -> dict[str, Any] | str:
-    """메시지 하나. 도구 호출은 응답의 tool_calls로, 도구 결과는 tool 역할로 맞춘다."""
-    raw_role = str(item.get("role", item.get("from", ""))).strip().lower()
-    content = _content_text(item.get("content", item.get("value")))
-    if raw_role in TOOL_CALL_ROLES:
-        # ShareGPT의 function_call: 값이 {"name", "arguments"} JSON 글이다.
-        call = _json_value(item.get("value", item.get("content")))
-        calls = call if isinstance(call, list) else [call]
-        return {
-            "role": Role.ASSISTANT.value,
-            "content": "",
-            "tool_calls": [_tool_call(entry, before) for entry in calls if isinstance(entry, dict)],
-        }
-    if raw_role in TOOL_RESULT_ROLES:
-        message: dict[str, Any] = {"role": Role.TOOL.value, "content": content}
-        call_id = item.get("tool_call_id") or _last_call_id(before)
-        if call_id is not None:
-            message["tool_call_id"] = str(call_id)
-        if item.get("name"):
-            message["name"] = str(item["name"])
-        return message
-    role = ROLE_ALIASES.get(raw_role)
-    if role is None:
-        return SKIP_UNKNOWN_ROLE
-    message = _message(role, content)
-    raw_calls = item.get("tool_calls") or (
-        [{"function": item["function_call"]}] if item.get("function_call") else None
-    )
-    if role == Role.ASSISTANT and raw_calls:
-        message["tool_calls"] = [_tool_call(entry, before) for entry in raw_calls]
-    return message
-
-
-def _tool_call(entry: dict[str, Any], before: list[dict[str, Any]]) -> dict[str, Any]:
-    """도구 호출 하나를 {"id", "type": "function", "function": {"name", "arguments"}}로. 번호가 없으면 붙인다."""
-    function = entry.get("function") if isinstance(entry.get("function"), dict) else entry
-    count = sum(len(m.get("tool_calls") or []) for m in before)
-    return {
-        "id": str(entry.get("id") or f"{CALL_ID_PREFIX}{count + 1}"),
-        "type": "function",
-        "function": {
-            "name": str(function.get("name") or ""),
-            "arguments": function.get("arguments", function.get("parameters", {})),
-        },
-    }
-
-
-def _last_call_id(before: list[dict[str, Any]]) -> str | None:
-    """앞 메시지들 가운데 마지막 도구 호출의 번호 (결과가 번호를 주지 않을 때 잇는다)."""
-    for message in reversed(before):
-        calls = message.get("tool_calls") or []
-        if calls:
-            answered = {m.get("tool_call_id") for m in before if m["role"] == Role.TOOL}
-            for call in calls:
-                if call["id"] not in answered:
-                    return str(call["id"])
-            return str(calls[-1]["id"])
-    return None
-
-
 def _tools_of(
     values: dict[str, CellValue], mapping: FieldMappingCreate
 ) -> list[dict[str, Any]] | None | str:
     """도구 정의 칸. 칸이 없거나 비면 None, 읽을 수 없으면 건너뛰는 이유."""
     if not mapping.tools:
         return None
-    raw = values.get(mapping.tools)
-    if raw is None or raw == "":
-        return None
-    tools = _json_value(raw)
-    if not isinstance(tools, list) or not all(isinstance(tool, dict) for tool in tools):
-        return SKIP_BAD_TOOLS
-    return tools or None
+    return messages_service.parse_tools(values.get(mapping.tools))
 
 
 def _parse_pair(
@@ -420,18 +312,18 @@ def _parse_pair(
 
 def _prompt_messages(value: CellValue) -> list[dict[str, Any]] | str:
     """지시 칸: 대화 목록이면 그대로, 글이면 사용자 메시지 하나."""
-    parsed = _json_value(value)
+    parsed = messages_service.json_value(value)
     if isinstance(parsed, list):
-        return _parse_list(parsed)
+        return messages_service.parse_messages(parsed)
     text_value = tables.to_text(value)
     return [_message(Role.USER, text_value)] if text_value else []
 
 
 def _answer_messages(value: CellValue) -> list[dict[str, Any]] | str:
     """응답 칸: 대화 목록이면 그대로(마지막이 응답), 글이면 응답 메시지 하나."""
-    parsed = _json_value(value)
+    parsed = messages_service.json_value(value)
     if isinstance(parsed, list):
-        return _parse_list(parsed)
+        return messages_service.parse_messages(parsed)
     text_value = tables.to_text(value)
     return [_message(Role.ASSISTANT, text_value)] if text_value else []
 
@@ -449,30 +341,6 @@ def _number(value: CellValue) -> float | None:
         return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
-
-
-def _json_value(value: Any) -> Any:
-    """칸 값이 JSON 글이면 읽은 값, 이미 목록 · 사전이면 그대로. 비었거나 읽을 수 없으면 None(글이면 그 글)."""
-    if value is None or value == "":
-        return None
-    if isinstance(value, str):
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            return value
-    return value
-
-
-def _content_text(content: Any) -> str:
-    """메시지 글. 여러 조각([{"type": "text", "text": …}])이면 글 조각만 이어 붙인다."""
-    if content is None:
-        return ""
-    if isinstance(content, list):
-        parts = [part.get("text", "") for part in content if isinstance(part, dict)]
-        return "\n".join(part for part in parts if part).replace(tables.NUL, "")
-    if isinstance(content, dict):
-        return json.dumps(content, ensure_ascii=False)
-    return str(content).replace(tables.NUL, "")
 
 
 def _message(role: Role, content: str) -> dict[str, Any]:

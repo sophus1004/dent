@@ -1,0 +1,38 @@
+{"kind": "order_status", "user": "주문 번호 D2041 배송이 지금 어디쯤인지 알려 주세요.", "order_id": "D2041", "status": "배송 중", "tracking_no": "6100-2041"}
+{"kind": "order_status", "user": "어제 시킨 주문 D2113이 지금 어떤 상태인지 확인해 주세요.", "order_id": "D2113", "status": "상품 준비 중", "tracking_no": ""}
+{"kind": "order_status", "user": "주문 D1987 언제 출발하는지 상태 좀 봐 주실 수 있나요?", "order_id": "D1987", "status": "출고 완료", "tracking_no": "6100-1987"}
+{"kind": "order_status", "user": "D2250 주문이 배송 완료로 바뀌었는지 궁금합니다.", "order_id": "D2250", "status": "배송 완료", "tracking_no": "6100-2250"}
+{"kind": "order_status", "user": "제 주문 D2302 지금 어디까지 왔는지 알 수 있을까요?", "order_id": "D2302", "status": "배송 중", "tracking_no": "6100-2302"}
+{"kind": "order_status", "user": "주문 D2177 결제는 됐는데 진행 상태가 어떻게 되나요?", "order_id": "D2177", "status": "결제 완료", "tracking_no": ""}
+{"kind": "parcel", "user": "송장 번호 6100-3317 택배가 지금 어디 있는지 알려 주세요.", "tracking_no": "6100-3317", "location": "동부 물류센터", "eta": "내일 오전"}
+{"kind": "parcel", "user": "6100-3402 송장으로 보낸 택배 위치 좀 조회해 주실래요?", "tracking_no": "6100-3402", "location": "서울 강서 터미널", "eta": "오늘 저녁"}
+{"kind": "parcel", "user": "택배 송장 6100-3518 지금 어느 지역에 있는지 확인 부탁드립니다.", "tracking_no": "6100-3518", "location": "대전 허브", "eta": "모레"}
+{"kind": "parcel", "user": "송장 6100-3606 물건이 언제쯤 도착하는지 알 수 있을까요?", "tracking_no": "6100-3606", "location": "부산 물류센터", "eta": "내일 오후"}
+{"kind": "parcel", "user": "6100-3721 송장 택배가 출발은 했는지 위치를 알려 주세요.", "tracking_no": "6100-3721", "location": "인천 출고장", "eta": "이틀 뒤"}
+{"kind": "product", "user": "3만 원 이하 무선 마우스 있으면 몇 개 추천해 주세요.", "query": "무선 마우스", "max_price": 30000, "items": [["달라 무선 마우스 M1", 19900], ["달라 저소음 마우스", 27500]]}
+{"kind": "product", "user": "5만 원 안쪽으로 살 수 있는 블루투스 스피커 찾아 주세요.", "query": "블루투스 스피커", "max_price": 50000, "items": [["달라 미니 스피커", 32000], ["달라 방수 스피커 S2", 45900]]}
+{"kind": "product", "user": "2만 원 이하 휴대폰 거치대 어떤 게 있는지 보여 주세요.", "query": "휴대폰 거치대", "max_price": 20000, "items": [["달라 접이식 거치대", 8900], ["달라 차량용 거치대", 15900]]}
+{"kind": "product", "user": "10만 원 넘지 않는 기계식 키보드가 있으면 알려 주세요.", "query": "기계식 키보드", "max_price": 100000, "items": [["달라 텐키리스 K3", 79000], ["달라 저소음 기계식 K5", 96000]]}
+{"kind": "product", "user": "4만 원 이하로 살 만한 보조배터리 목록 좀 보여 줄래요?", "query": "보조배터리", "max_price": 40000, "items": [["달라 10000mAh 배터리", 21900], ["달라 고속충전 배터리 P2", 35900]]}
+{"kind": "product", "user": "1만 5천 원 아래 USB-C 케이블 추천해 주실 수 있나요?", "query": "USB-C 케이블", "max_price": 15000, "items": [["달라 1m 고속 케이블", 6900], ["달라 2m 꼬임 방지 케이블", 11900]]}
+{"kind": "store", "user": "강남점은 일요일에 몇 시까지 문을 여는지 알려 주세요.", "store": "강남점", "weekday": "10:00-21:00", "sunday": "11:00-19:00", "ask": "sunday"}
+{"kind": "store", "user": "홍대점 평일 영업시간이 어떻게 되는지 궁금합니다.", "store": "홍대점", "weekday": "11:00-22:00", "sunday": "12:00-20:00", "ask": "weekday"}
+{"kind": "store", "user": "판교점 일요일에도 영업하는지 시간 좀 확인해 주세요.", "store": "판교점", "weekday": "10:00-20:00", "sunday": "휴무", "ask": "sunday"}
+{"kind": "store", "user": "부산 서면점 평일에는 몇 시에 문을 닫나요?", "store": "서면점", "weekday": "10:30-21:30", "sunday": "11:00-20:00", "ask": "weekday"}
+{"kind": "store", "user": "대전 둔산점이 일요일 몇 시에 여는지 알려 주실래요?", "store": "둔산점", "weekday": "10:00-21:00", "sunday": "12:00-19:00", "ask": "sunday"}
+{"kind": "cancel", "user": "주문 D2207을 취소하고 싶어요. 사이즈를 잘못 골랐어요.", "order_id": "D2207", "status": "결제 완료", "reason": "사이즈 잘못 선택", "refund": "3영업일 안에 환불"}
+{"kind": "cancel", "user": "D2315 주문 아직 출고 전이면 취소해 주세요. 색상을 바꾸고 싶어요.", "order_id": "D2315", "status": "상품 준비 중", "reason": "색상 변경", "refund": "2영업일 안에 환불"}
+{"kind": "cancel", "user": "어제 주문한 D2288 취소 부탁드려요. 다른 곳에서 샀어요.", "order_id": "D2288", "status": "결제 완료", "reason": "다른 곳에서 구매", "refund": "3영업일 안에 환불"}
+{"kind": "cancel", "user": "주문 D2196을 취소해 주시겠어요? 배송지가 잘못 들어갔어요.", "order_id": "D2196", "status": "상품 준비 중", "reason": "배송지 오류", "refund": "2영업일 안에 환불"}
+{"kind": "cancel", "user": "D2331 주문 취소하고 싶습니다. 수량을 잘못 넣었어요.", "order_id": "D2331", "status": "결제 완료", "reason": "수량 오류", "refund": "3영업일 안에 환불"}
+{"kind": "cancel", "user": "주문 D2240 취소 가능하면 해 주세요. 생일 선물이 겹쳤어요.", "order_id": "D2240", "status": "상품 준비 중", "reason": "선물 중복", "refund": "2영업일 안에 환불"}
+{"kind": "refund", "user": "D1932 주문 상품이 불량이라 환불받고 싶어요. 금액은 24,900원이에요.", "order_id": "D1932", "status": "배송 완료", "amount": 24900, "when": "4영업일 안에 입금"}
+{"kind": "refund", "user": "주문 D1875로 받은 키보드 키가 빠져서 환불해 주세요. 79,000원 결제했어요.", "order_id": "D1875", "status": "배송 완료", "amount": 79000, "when": "4영업일 안에 입금"}
+{"kind": "refund", "user": "D2004 주문 거치대가 부러져서 왔어요. 15,900원 환불 부탁드립니다.", "order_id": "D2004", "status": "배송 완료", "amount": 15900, "when": "3영업일 안에 입금"}
+{"kind": "refund", "user": "주문 D1958 스피커가 켜지지 않아요. 결제한 32,000원 돌려받고 싶어요.", "order_id": "D1958", "status": "배송 완료", "amount": 32000, "when": "4영업일 안에 입금"}
+{"kind": "past_orders", "user": "지난달에 배송이 늦게 온 주문이 있었는지 찾아 주세요.", "period": "2026-09", "status": "delayed", "found": ["D1990"]}
+{"kind": "past_orders", "user": "지난달 주문 가운데 아직 배송 중인 게 있는지 확인해 주실래요?", "period": "2026-09", "status": "shipping", "found": ["D2031", "D2044"]}
+{"kind": "past_orders", "user": "지난달에 취소된 주문 목록 좀 보여 주세요.", "period": "2026-09", "status": "canceled", "found": ["D1977"]}
+{"kind": "past_orders", "user": "지난달에 반품 신청한 주문이 몇 건인지 알려 주세요.", "period": "2026-09", "status": "returned", "found": ["D1902", "D1911", "D1964"]}
+{"kind": "past_orders", "user": "지난달 배송 완료된 주문 중에 리뷰 안 쓴 게 뭐가 있나요?", "period": "2026-09", "status": "delivered_no_review", "found": ["D1999"]}
+{"kind": "past_orders", "user": "지난달에 결제만 하고 출고 안 된 주문이 있는지 봐 주세요.", "period": "2026-09", "status": "paid_not_shipped", "found": []}

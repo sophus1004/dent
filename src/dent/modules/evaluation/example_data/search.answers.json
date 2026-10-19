@@ -1,0 +1,13 @@
+{
+  "key": "search",
+  "rows": 32,
+  "planted": [],
+  "checks": {
+    "duplicate": 0,
+    "tool_format": 0,
+    "unjudged": 0
+  },
+  "semantic": {},
+  "runs": 32,
+  "tasks": 16
+}

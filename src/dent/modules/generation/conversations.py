@@ -61,6 +61,7 @@ from dent.modules.generation.schemas import (
 from dent.modules.generation.service import IS_ACTIVE, IS_TRASHED, has_open
 from dent.system import connections
 from dent.system import datasets as datasets_service
+from dent.system import messages as messages_service
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
 from dent.system.models import ConnectionRole
 
@@ -1265,7 +1266,7 @@ def _tool_snippet(message: dict[str, Any], tools: list[dict[str, Any]] | None) -
     if message["role"] == Role.TOOL:
         return TOOL_RESULT_PROBLEM
     for call in message.get("tool_calls") or []:
-        if found := rules.tool_problem_text(call, tools):
+        if found := messages_service.tool_problem_text(call, tools):
             name = (call.get("function") or call).get("name") or "?"
             return f"{name} · {found}"
     return TOOL_OPEN_CALL_PROBLEM

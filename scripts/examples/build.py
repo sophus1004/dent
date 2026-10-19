@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import build_evaluation
 from openpyxl import Workbook
 
 from dent.modules.generation import rules as generation_rules
@@ -1234,6 +1235,8 @@ BUILDERS = {
     "prompts": build_gen_prompts,
     "tools": build_gen_tools,
     "pref": build_gen_pref,
+    "agent": build_evaluation.build_agent,
+    "search": build_evaluation.build_search,
 }
 
 

@@ -17,6 +17,7 @@ from dent.api import (
     workers,
 )
 from dent.modules.classification import router as classification
+from dent.modules.evaluation import router as evaluation
 from dent.modules.generation import router as generation
 from dent.modules.retrieval import router as retrieval
 
@@ -34,7 +35,8 @@ api_router.include_router(connections.router)
 api_router.include_router(helper.router)
 api_router.include_router(exports.router)
 
-# 모듈: 분류 (/api/v1/classification) · 검색 (/api/v1/retrieval) · 생성 (/api/v1/generation)
+# 모듈: 분류 (/api/v1/classification) · 검색 (/api/v1/retrieval) · 생성 (/api/v1/generation) · 평가 (/api/v1/evaluation)
 api_router.include_router(classification.router)
 api_router.include_router(retrieval.router)
 api_router.include_router(generation.router)
+api_router.include_router(evaluation.router)

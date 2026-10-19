@@ -15,7 +15,6 @@
 두 응답을 한 번에 보이고 고르게 하면 laya가 위치에 끌려(늘 뒤의 응답) 쓸 수 없었다.
 """
 
-import json
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -23,6 +22,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from dent.modules.generation.models import Role
+from dent.system.messages import is_well_formed, tool_problems
 
 
 class CheckKey(StrEnum):
@@ -387,146 +387,6 @@ def _measure_answer(
         add(CheckKey.LANG_MIX, turn)
     if not by_tokens and len(content) > LONG_ANSWER_LENGTH:
         add(CheckKey.LONG, turn, LONG_ANSWER_LENGTH, len(content))
-
-
-def is_well_formed(messages: list[dict[str, Any]]) -> bool:
-    """역할 순서가 맞는지: system은 맨 앞에 하나만, 그 뒤는 user로 시작해 user · assistant가 번갈아 끝은 assistant.
-
-    응답이 없는 대화(지시만)는 끝이 user여도 된다. 도구 대화는 tool_calls가 있는 assistant 뒤에 tool 결과가
-    하나 이상 오고 다시 assistant가 이어진다(tool은 그 자리에만 온다).
-    """
-    body = messages[1:] if messages and messages[0]["role"] == Role.SYSTEM else messages
-    if not body or body[0]["role"] != Role.USER:
-        return False
-    previous = None
-    for message in body:
-        role = message["role"]
-        if role == Role.TOOL:
-            # tool은 도구를 부른 응답이나 다른 tool 결과 뒤에만 온다.
-            after_call = previous is not None and (
-                previous["role"] == Role.TOOL
-                or (previous["role"] == Role.ASSISTANT and previous.get("tool_calls"))
-            )
-            if not after_call:
-                return False
-        elif role == Role.USER:
-            if previous is not None and previous["role"] == Role.USER:
-                return False
-            if (
-                previous is not None
-                and previous["role"] == Role.ASSISTANT
-                and previous.get("tool_calls")
-            ):
-                return False
-        elif role == Role.ASSISTANT:
-            if previous is not None and previous["role"] == Role.ASSISTANT:
-                return False
-            if previous is not None and previous["role"] == Role.SYSTEM:
-                return False
-        else:
-            return False
-        previous = message
-    ends_ok = body[-1]["role"] in (Role.ASSISTANT, Role.USER, Role.TOOL)
-    return ends_ok
-
-
-# ---------- 도구 호출 ----------
-
-# 도구 인자의 JSON Schema 기본 형 → 파이썬 형 (스키마 검사는 필요한 만큼만: 꼭 있어야 할 칸 · 모르는 칸 · 기본 형)
-SCHEMA_TYPES: dict[str, tuple[type, ...]] = {
-    "string": (str,),
-    "integer": (int,),
-    "number": (int, float),
-    "boolean": (bool,),
-    "array": (list,),
-    "object": (dict,),
-}
-
-
-def tool_problems(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> list[int]:
-    """도구 호출이 잘못된 메시지 자리들(차례대로, 겹치지 않게). 도구 대화가 아니면 빈 목록.
-
-    인자 JSON이 깨짐 · 정의에 없는 도구(정의가 있을 때) · 꼭 있어야 할 인자가 없거나 형이 다름 ·
-    결과(tool)가 가리키는 호출이 없음 · 마지막 응답이 아닌데 결과가 없는 호출을 잡는다.
-    """
-    defined = {_tool_name(tool): tool for tool in tools or [] if _tool_name(tool)}
-    bad: list[int] = []
-    open_calls: dict[str, int] = {}
-    last = len(messages) - 1
-    for turn, message in enumerate(messages):
-        if message["role"] == Role.ASSISTANT:
-            for call in message.get("tool_calls") or []:
-                if _call_problem(call, defined):
-                    bad.append(turn)
-                # 틀린 호출도 번호를 적어 둔다(그 결과를 '가리키는 호출 없음'으로 한 번 더 세지 않게).
-                if call.get("id") and turn != last:
-                    open_calls[str(call["id"])] = turn
-        elif message["role"] == Role.TOOL:
-            call_id = message.get("tool_call_id")
-            if call_id is not None and str(call_id) in open_calls:
-                open_calls.pop(str(call_id))
-            elif call_id is not None:
-                bad.append(turn)
-    bad.extend(open_calls.values())
-    return sorted(set(bad))
-
-
-def tool_problem_text(call: dict[str, Any], tools: list[dict[str, Any]] | None) -> str | None:
-    """호출 하나의 문제를 낱말로 (검토 · 대화 패널에 보인다). 문제가 없으면 None."""
-    defined = {_tool_name(tool): tool for tool in tools or [] if _tool_name(tool)}
-    return _call_problem(call, defined)
-
-
-def call_arguments(call: dict[str, Any]) -> dict[str, Any] | None:
-    """호출의 인자(사전). JSON 글이면 읽는다. 읽을 수 없거나 사전이 아니면 None."""
-    function = call.get("function") or call
-    arguments = function.get("arguments", {})
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments) if arguments.strip() else {}
-        except json.JSONDecodeError:
-            return None
-    return arguments if isinstance(arguments, dict) else None
-
-
-def _tool_name(tool: dict[str, Any]) -> str:
-    """도구 정의의 이름 ({"type": "function", "function": {...}} · {"name": …} 둘 다)."""
-    body = tool.get("function") if isinstance(tool.get("function"), dict) else tool
-    return str(body.get("name") or "")
-
-
-def _tool_parameters(tool: dict[str, Any]) -> dict[str, Any]:
-    body = tool.get("function") if isinstance(tool.get("function"), dict) else tool
-    parameters = body.get("parameters")
-    return parameters if isinstance(parameters, dict) else {}
-
-
-def _call_problem(call: dict[str, Any], defined: dict[str, dict[str, Any]]) -> str | None:
-    """호출 하나의 문제 낱말: 인자 JSON 깨짐 · 정의에 없는 도구 · 인자 빠짐 · 모르는 인자 · 인자 형."""
-    function = call.get("function") or call
-    name = str(function.get("name") or "")
-    arguments = call_arguments(call)
-    if arguments is None:
-        return "인자 JSON 깨짐"
-    if not defined:
-        return None
-    if name not in defined:
-        return "정의에 없는 도구"
-    schema = _tool_parameters(defined[name])
-    properties = schema.get("properties") or {}
-    for required in schema.get("required") or []:
-        if required not in arguments:
-            return "인자 빠짐"
-    for key, value in arguments.items():
-        if key not in properties:
-            if schema.get("additionalProperties") is False:
-                return "모르는 인자"
-            continue
-        expected = SCHEMA_TYPES.get(str(properties[key].get("type", "")))
-        is_bool_as_number = isinstance(value, bool) and bool not in (expected or ())
-        if expected and (not isinstance(value, expected) or is_bool_as_number):
-            return "인자 형"
-    return None
 
 
 def find_loop(content: str) -> tuple[int, int] | None:
