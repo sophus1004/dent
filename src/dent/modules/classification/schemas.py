@@ -1096,7 +1096,7 @@ class TrainingSettingsInput(BaseModel):
     # 배치 크기
     batch: int | None = Field(default=None, ge=BATCH_RANGE[0], le=BATCH_RANGE[1])
 
-    # 교차 예측 겹 수
+    # K-Fold 교차 검증의 폴드 수
     folds: int | None = Field(default=None, ge=FOLDS_RANGE[0], le=FOLDS_RANGE[1])
 
 
@@ -1143,7 +1143,7 @@ class DeviceFitRead(BaseModel):
 class TrainingSettingsRead(BaseModel):
     """한 판을 학습하는 설정."""
 
-    # 학습하는 층 수(늘 전체) · 학습률 · 최대 에폭 · 배치 크기 · 최대 토큰 길이 · 겹 수
+    # 학습하는 층 수(늘 전체) · 학습률 · 최대 에폭 · 배치 크기 · 최대 토큰 길이 · 폴드 수
     unfreeze: int
     lr: float
     epochs: int
@@ -1182,7 +1182,7 @@ class TrainingPlanRead(BaseModel):
     longest_tokens: int
     tokens_by: str
 
-    # 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
+    # 직접 정할 때 고르는 값(층 · 학습률 · 폴드)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
     choices: dict[str, list[float]]
     ranges: dict[str, list[float]]
 

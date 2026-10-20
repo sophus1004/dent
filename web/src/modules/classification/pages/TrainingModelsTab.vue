@@ -1,7 +1,7 @@
 <!--
   학습 모드 · 모델 탭 (#/classification/<id>/training/models): 판을 골라 자세히 본다.
     왼쪽   모델 판 목록 (진행 탭과 같다)
-    오른쪽 머리(F1 · 가장 좋은 판과의 차 · 학습 − 평가) → 손실 곡선(첫 겹, 겹들이 고른 에폭) · 헷갈린 쌍(라벨 → 예측)
+    오른쪽 머리(F1 · 가장 좋은 판과의 차 · 학습 − 평가) → 손실 곡선(첫 폴드, 폴드들이 고른 에폭) · 헷갈린 쌍(라벨 → 예측)
            → 라벨별(평가셋: 정밀 · 재현 · F1 · 틀림, F1 0.9 아래는 호박) · 설정(학습 도우미가 정한 값, 사람이 직접 정한 칸은 '직접')
 -->
 <script setup lang="ts">
@@ -42,7 +42,7 @@ const selectedNumber = computed<number | null>(() => {
 const selected = computed(() => models.value.find((model) => model.number === selectedNumber.value) ?? null)
 const metrics = computed(() => selected.value?.metrics ?? {})
 const bestEpoch = computed(() => metrics.value.best_epochs?.[0] ?? null)
-// 설정 찾기의 결과 (판의 settings.search): 후보마다 첫 겹 · 더 잰 겹의 교차 예측 F1과 고른 학습률
+// 설정 찾기의 결과 (판의 settings.search): 후보마다 첫 폴드 · 더 잰 폴드의 교차 검증 F1과 고른 학습률
 interface SearchResult {
   lr: Record<string, { first: number; final?: number }>
   picked: number
@@ -130,7 +130,7 @@ async function use(): Promise<void> {
             <section class="card overflow-hidden" aria-label="손실 곡선">
               <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
                 <h2 class="inline-flex items-center gap-2 text-body font-semibold"><ChartLine class="size-4 text-muted-foreground" />손실 곡선</h2>
-                <span class="text-meta text-muted-foreground">첫 겹 · 에폭</span>
+                <span class="text-meta text-muted-foreground">첫 폴드 · 에폭</span>
                 <span class="ml-auto flex items-center gap-3 text-meta text-muted-foreground">
                   <span class="inline-flex items-center gap-1.5"><span class="w-3.5 border-t-2 border-(--chart-bar)" />학습</span>
                   <span class="inline-flex items-center gap-1.5"><span class="w-3.5 border-t-2 border-primary" />검증</span>
@@ -149,7 +149,7 @@ async function use(): Promise<void> {
             <section class="card overflow-hidden" aria-label="헷갈린 쌍">
               <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
                 <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Repeat2 class="size-4 text-muted-foreground" />헷갈린 쌍</h2>
-                <span class="text-meta text-muted-foreground">라벨 → 예측 · 교차 예측</span>
+                <span class="text-meta text-muted-foreground">라벨 → 예측 · 교차 검증</span>
               </div>
               <div
                 v-for="pair in metrics.confusions ?? []"

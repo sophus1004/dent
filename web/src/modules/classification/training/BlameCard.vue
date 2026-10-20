@@ -4,7 +4,7 @@
     모델 탓    라벨은 맞음 · 모델이 틀림 → 다음 학습이 어려운 예로 배운다
     애매       모델 · Jev가 엇갈림 → 사람 확인
   칸마다 수 · 확신이 큰 보기 한 문장(지금 라벨 → 모델) · 그 칸만 보기(틀린 것 탭, 쓰는 모델이면 데이터 탭의 거르기).
-  아래 줄: 모자란 라벨(교차 예측 재현율 낮음 · 문장 적음).
+  아래 줄: 모자란 라벨(교차 검증 예측 재현율 낮음 · 문장 적음).
 -->
 <script setup lang="ts">
 import { ArrowRight, Brain, CircleHelp, CornerDownRight, Database, GraduationCap, Split, Tag } from '@lucide/vue'
@@ -43,7 +43,7 @@ function routeOf(bucket: ModelBucket) {
   <section class="card overflow-hidden" aria-label="틀린 것" data-blame-card>
     <div class="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 border-b py-2 pr-3.5 pl-[18px]">
       <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Split class="size-4 text-muted-foreground" />#{{ model.number }}가 틀린 것</h2>
-      <span class="text-meta text-muted-foreground">평가셋 밖 {{ fmt(total) }} · 교차 예측 · 누가 고칠지로 나눔</span>
+      <span class="text-meta text-muted-foreground">평가셋 밖 {{ fmt(total) }} · 교차 검증 · 누가 고칠지로 나눔</span>
     </div>
     <div class="grid @container" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
       <RouterLink

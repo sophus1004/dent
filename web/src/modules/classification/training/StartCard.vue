@@ -6,12 +6,12 @@
     시간  상한(10 · 30 · 60분 · 나아지지 않을 때까지). 나아지지 않으면 일찍 끝난다.
     설정  [자동 | 직접]. 자동은 학습 도우미가 정한 값 한 줄(층은 늘 전체 · 최대 길이는 가장 긴 문장의 토큰으로 정해 칸이 없음, 학습률은 '찾기'),
           직접은 칸마다 정하고 옆에 자동 값:
-          학습률(찾기 · 후보 넷) · 교차 예측 겹은 몇 가지 가운데
+          학습률(찾기 · 후보 넷) · K-Fold 교차 검증의 폴드는 몇 가지 가운데
           고르고, 에폭 · 배치는 범위 안의 자연수를 적는다(범위 밖이면 그 칸이 빨갛고 시작을 막는다).
           직접 정한 값이 바뀌면 GET …/training/plan으로 다시 재 장치마다 메모리 · 시간 어림을 바꾼다. 자동 값과 다른 칸만 보낸다.
           자동 개선은 모든 판이 같은 설정이다(바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
-    계획  바탕 모델(전체 층) · 학습률(찾기: 후보를 교차 예측으로 견줌 · 약 n분, 직접이면 그 값) · 평가셋(데이터 쪽 분할, 누수가 있으면
-          호박 경고와 [분할 보기]) · 겹 · 최대 길이 ·
+    계획  바탕 모델(전체 층) · 학습률(찾기: 후보를 교차 검증으로 견줌 · 약 n분, 직접이면 그 값) · 평가셋(데이터 쪽 분할, 누수가 있으면
+          호박 경고와 [분할 보기]) · 폴드 · 최대 길이 ·
           고치는 몫 · 되돌림 (읽기만)
   [자동 개선 시작] → POST /classification/datasets/{id}/training. 시작할 수 없으면 까닭(blocked)을 보이고 버튼을 막는다.
 -->
@@ -307,7 +307,7 @@ function start(): void {
             class="flex flex-wrap items-center gap-x-2.5 gap-y-1"
             :data-setting="field.key"
           >
-            <span class="w-[84px] shrink-0 text-ui text-muted-foreground">{{ field.name }}</span>
+            <span class="w-[112px] shrink-0 text-ui whitespace-nowrap text-muted-foreground">{{ field.name }}</span>
             <span v-if="NUMBER_KEYS.includes(field.key)" class="inline-flex items-center gap-1.5">
               <Input
                 :model-value="drafts[field.key]"
@@ -346,7 +346,7 @@ function start(): void {
         <li class="flex gap-2" data-plan-lr>
           <span class="text-meta font-semibold text-muted-foreground">·</span>
           <span v-if="isSearching">
-            학습률 <b class="font-semibold">찾기</b> · {{ (plan.choices.lr ?? []).map((rate) => settingText('lr', rate)).join(' · ') }}를 교차 예측으로 견줌
+            학습률 <b class="font-semibold">찾기</b> · {{ (plan.choices.lr ?? []).map((rate) => settingText('lr', rate)).join(' · ') }}를 교차 검증으로 견줌
             · 걸러 가며 잼 · 약 {{ searchMinutes }}분
           </span>
           <span v-else-if="wantsSearch">
@@ -362,7 +362,7 @@ function start(): void {
             <RouterLink class="text-primary hover:underline" :to="dataRoute(datasetId, { problem: 'split_leak' })">보기</RouterLink>
           </template>
         </span></li>
-        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">3</span><span>{{ effective.folds }}겹 교차 예측 · 배치 {{ effective.batch }} · 에폭은 검증 손실로 멈춤(최대 {{ effective.epochs }})</span></li>
+        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">3</span><span>{{ effective.folds }}폴드 교차 검증 · 배치 {{ effective.batch }} · 에폭은 검증 손실로 멈춤(최대 {{ effective.epochs }})</span></li>
         <li class="flex gap-2" data-plan-length>
           <span class="text-meta font-semibold text-muted-foreground">·</span>
           <span>

@@ -683,7 +683,7 @@ export type TrainingMinutes = 10 | 30 | 60 | 0
 // 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 export type ModelBucket = 'data' | 'model' | 'unsure'
 
-// 사람이 정할 수 있는 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습률 · 최대 에폭 · 배치 · 겹
+// 사람이 정할 수 있는 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습률 · 최대 에폭 · 배치 · 폴드
 export type TrainingSettingKey = 'lr' | 'epochs' | 'batch' | 'folds'
 
 // 한 판을 학습하는 설정 (학습하는 층 unfreeze는 늘 전체, 최대 길이 max_len은 가장 긴 문장으로 정해 고르지 않는다)
@@ -731,7 +731,7 @@ export interface TrainingPlanRead {
   // 가장 긴 문장의 토큰 수(특수 토큰 포함)와 잰 방법. 최대 길이는 이보다 조금 크게
   longest_tokens: number
   tokens_by: 'tokenizer' | 'chars'
-  // 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
+  // 직접 정할 때 고르는 값(층 · 학습률 · 폴드)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
   choices: Partial<Record<TrainingSettingKey, number[]>>
   ranges: Record<TrainingSettingKey, [number, number]>
   devices: DeviceFitRead[]

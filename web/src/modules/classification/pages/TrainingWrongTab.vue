@@ -115,7 +115,7 @@ const accuracy = computed(() => model.value?.metrics.accuracy ?? null)
           {{ fmt(model.eval_count) }} · 데이터의 분할 · 학습 도우미는 고치지 않음 · #{{ model.number }} 정확도
           <b class="font-semibold text-foreground">{{ accuracy !== null ? `${(accuracy * 100).toFixed(1)}%` : '—' }}</b>
         </span>
-        <span v-else class="text-meta text-muted-foreground">평가셋 밖 · 교차 예측 · 확신이 큰 것부터</span>
+        <span v-else class="text-meta text-muted-foreground">평가셋 밖 · 교차 검증 · 확신이 큰 것부터</span>
         <span class="ml-auto flex flex-wrap items-center gap-2">
           <select
             class="h-7 rounded-md border border-border-strong bg-card px-2 text-ui"

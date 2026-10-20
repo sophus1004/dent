@@ -4,7 +4,7 @@
 
 학습 프로세스는 PyTorch 없이 도는 가짜다: '엉뚱'이 든 문장(라벨 가, 사실은 나)을 '나' 0.95로 예측하고,
 평가셋에서는 회차마다 정해 둔 수만큼(DENT_FAKE_EVAL_WRONG) 다른 라벨로 틀린다. Jev는 '엉뚱'이면 '나' 0.9를 고른다.
-설정 찾기(final=false)는 회차로 세지 않고, 돈 겹의 예측만 내며 DENT_FAKE_BEST_LR이 아닌 학습률은 몇 줄을 더 틀린다.
+설정 찾기(final=false)는 회차로 세지 않고, 돈 폴드의 예측만 내며 DENT_FAKE_BEST_LR이 아닌 학습률은 몇 줄을 더 틀린다.
 메모리 확인(probe)은 배치가 DENT_FAKE_PROBE_MAX_BATCH보다 크면 모자람(ok false)을 낸다.
 """
 
@@ -310,7 +310,7 @@ async def test_once_training_makes_one_model_without_fixing(
 async def test_manual_settings_reach_the_trainer_and_the_model_record(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
-    # 준비: 층 · 학습률 · 에폭 · 배치 · 길이 · 겹을 직접 정하고 한 번 학습
+    # 준비: 층 · 학습률 · 에폭 · 배치 · 길이 · 폴드를 직접 정하고 한 번 학습
     made = await make_dataset("학습", ROWS)
     schedule(monkeypatch, tmp_path, "1")
     manual = {"lr": 3e-5, "epochs": 3, "batch": 8, "folds": 3}
@@ -350,7 +350,7 @@ async def test_auto_settings_leave_the_model_record_without_manual_fields(
 async def test_search_picks_the_learning_rate_with_the_best_cross_validated_score(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
-    # 준비: 3e-5만 교차 예측을 덜 틀리는 가짜, 학습률은 자동(찾기)
+    # 준비: 3e-5만 교차 검증 예측을 덜 틀리는 가짜, 학습률은 자동(찾기)
     made = await make_dataset("학습", ROWS)
     schedule(monkeypatch, tmp_path, "1")
     monkeypatch.setenv("DENT_FAKE_BEST_LR", "3e-5")
@@ -501,7 +501,7 @@ async def test_training_rows_split_the_same_text_the_same_way_in_another_dataset
     rows_one = await training.training_rows(db_session, dataset_id=first.dataset.id, folds=5)
     rows_two = await training.training_rows(db_session, dataset_id=second.dataset.id, folds=5)
 
-    # 확인: 평가셋 · 겹이 문장 번호가 아니라 글로 정해진다
+    # 확인: 평가셋 · 폴드가 문장 번호가 아니라 글로 정해진다
     assert {row.text: row.split for row in rows_one} == {row.text: row.split for row in rows_two}
     assert any(row.split < 0 for row in rows_one)
 

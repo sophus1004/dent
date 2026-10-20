@@ -2,7 +2,7 @@
 
 계산 (analyze, 작업 실행기의 스레드에서): 서로 다른 문장마다 벡터와 사실(라벨)을 받아
   - 근접 중복: 가까운 이웃 가운데 유사도 ≥ NEAR_DUPLICATE_MIN_SIMILARITY인 쌍(글자가 다른 문장끼리)
-  - 오라벨 의심: 임베딩으로 라벨을 맞히는 분류기(로지스틱 회귀)를 5겹 교차 검증으로 돌려,
+  - 오라벨 의심: 임베딩으로 라벨을 맞히는 분류기(로지스틱 회귀)를 5폴드 교차 검증으로 돌려,
     자기 자신은 빼고 학습한 모델이 매긴 지금 라벨 확률이 낮고 다른 라벨이 높은 문장
   - 의미 쏠림: 라벨마다 문장을 무리로 나눠(KMeans) 가장 큰 무리의 비율 · 고르기와 대표 문장
 Jev 판정 (semantic_map이 묻는다): 오라벨 의심을 Jev에 한 번 더 묻고, Jev도 다른 라벨을 고르고 지금 라벨 확률이
@@ -79,7 +79,7 @@ SKEW_MIN_TEXTS = SKEW_CLUSTER_COUNT * 5
 SKEW_EXAMPLE_COUNT = 2
 SKEW_EXAMPLE_LENGTH = 80
 
-# 오라벨 분류기: 교차 검증 겹 수(라벨마다 이만큼은 있어야 한다), 규제 세기, 반복 수
+# 오라벨 분류기: 교차 검증 폴드 수(라벨마다 이만큼은 있어야 한다), 규제 세기, 반복 수
 CROSS_VALIDATION_FOLDS = 5
 CLASSIFIER_C = 4.0
 CLASSIFIER_MAX_ITER = 1_000
@@ -195,7 +195,7 @@ class Findings:
 
     skews: list[SkewFinding]
 
-    # 문장이 적어 오라벨 의심을 재지 못한 라벨 (교차 검증 겹 수보다 적음)
+    # 문장이 적어 오라벨 의심을 재지 못한 라벨 (교차 검증 폴드 수보다 적음)
     unjudged_label_ids: list[int] = field(default_factory=list)
 
 
@@ -229,7 +229,7 @@ def _find_pairs(found: neighbors.Neighbors) -> list[NearPair]:
 def _find_suspects(
     unit: np.ndarray, labels: Sequence[int | None]
 ) -> tuple[list[SuspectFinding], list[int]]:
-    """교차 검증 분류기로 오라벨 의심을 찾는다. 문장이 겹 수보다 적은 라벨은 재지 못한다(두 번째 값)."""
+    """교차 검증 분류기로 오라벨 의심을 찾는다. 문장이 폴드 수보다 적은 라벨은 재지 못한다(두 번째 값)."""
     # scikit-learn은 불러오는 데 시간이 걸려서 쓸 때 불러온다(API 서버가 켜질 때 느려지지 않게).
     from sklearn.exceptions import ConvergenceWarning
     from sklearn.linear_model import LogisticRegression

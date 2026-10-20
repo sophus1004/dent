@@ -1,4 +1,4 @@
-"""분할의 바탕 테스트: 해시 나누기(평가셋 몫 · 겹 · 늘 같음), 원본 분할 이름 읽기."""
+"""분할의 바탕 테스트: 해시 나누기(평가셋 몫 · 폴드 · 늘 같음), 원본 분할 이름 읽기."""
 
 from dent.system import splits
 from dent.system.splits import Split

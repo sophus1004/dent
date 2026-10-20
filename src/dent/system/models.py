@@ -740,7 +740,7 @@ class TrainedModel(Base):
     # 학습한 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
     device: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
 
-    # 학습 도우미가 정한 설정 (에폭 · 배치 · 학습률 · 최대 길이 · 겹 수 · 씨앗 …)
+    # 학습 도우미가 정한 설정 (에폭 · 배치 · 학습률 · 최대 길이 · 폴드 수 · 씨앗 …)
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
     # 잰 것 (모듈이 정한다). 예: 분류는 F1 · 정확도 · 라벨별 · 헷갈린 쌍 · 손실 곡선 · 틀린 것 수

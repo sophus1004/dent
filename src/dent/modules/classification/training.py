@@ -1,21 +1,21 @@
 """분류 학습: 학습 도우미가 문장 분류 모델을 학습하고, 모델이 틀린 문장을 데이터 도우미의 일로 넘겨 고친 뒤
 다시 학습한다(자동 개선). 데이터셋 화면의 학습 모드(진행 · 모델 · 틀린 것 · 평가셋)가 읽는다.
 
-사람은 장치(와 시간)를 고르고, 설정(학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹)은 학습 도우미에 맡기거나
+사람은 장치(와 시간)를 고르고, 설정(학습률 · 최대 에폭 · 배치 · 최대 길이 · 폴드)은 학습 도우미에 맡기거나
 칸마다 직접 정한다(직접 정한 칸만 사람의 값, 나머지는 학습 도우미의 값). 자동 개선은 모든 판이 같은 설정이다:
 데이터와 설정을 한 회차에 함께 바꾸면 점수가 바뀐 까닭을 가를 수 없다. 학습 도우미가 정하는 것:
 - 바탕 모델: 내장 임베딩 모델 bge-m3(이 PC의 파일)의 전체 층과 분류 머리를 미세 조정한다(임베딩은 얼림, 고르지 않음).
-- 학습률: 학습률을 직접 정하지 않았으면 첫 판 전에 '설정 찾기'로 후보를 실제로 학습해 교차 예측 점수로 고른다
+- 학습률: 학습률을 직접 정하지 않았으면 첫 판 전에 '설정 찾기'로 후보를 실제로 학습해 교차 검증 점수로 고른다
   (성능에 가장 큰 설정이라 고르는 데 시간을 쓴다. 후보를 걸러 가며 재 판 하나의 약 1.3배).
 - 나누기: 평가셋은 데이터 쪽에서 문장마다 정한 분할(splitting)을 쓴다. 학습 도우미는 평가셋을 고치지 않는다
-  (데이터 쪽 · 사람은 고친다). 학습 쪽은 묶음 열쇠의 해시로 겹을 나눈다(같은 글 · 근접 중복이 한 겹에 든다).
-- 에폭: 겹마다 검증 손실이 나빠지면 멈추고, 마지막 학습은 겹들이 고른 에폭(중간값)만큼 한다.
+  (데이터 쪽 · 사람은 고친다). 학습 쪽은 묶음 열쇠의 해시로 폴드를 나눈다(같은 글 · 근접 중복이 한 폴드에 든다).
+- 에폭: 폴드마다 검증 손실이 나빠지면 멈추고, 마지막 학습은 폴드들이 고른 에폭(중간값)만큼 한다.
 
 회차 하나 (모델 판 #n):
 1. 학습 → 평가셋 점수(매크로 F1)
 2. 결정: 가장 좋은 판보다 MIN_GAIN 넘게 나쁘고, 평가셋에서 두 판이 엇갈린 문장의 부호 검정으로도 우연이라 보기 어려우면
    앞 회차의 고치기를 되돌린다(데이터 되돌림). 되돌린 문장은 사람 확인으로.
-3. 틀린 것 나누기(평가셋 밖, 교차 예측): 모델이 다른 라벨을 확신하고 Jev도 그 라벨을 고르면 데이터 탓,
+3. 틀린 것 나누기(평가셋 밖, 교차 검증 예측): 모델이 다른 라벨을 확신하고 Jev도 그 라벨을 고르면 데이터 탓,
    Jev가 지금 라벨을 고르거나 모델이 확신하지 않으면 모델 탓, 나머지는 애매(사람 확인).
 4. 데이터 탓 가운데 확신이 큰 것부터 절반까지만 라벨을 고친다(데이터 도우미의 일, 되돌리기 카드 단위).
    한 번에 다 고치지 않는 것은 고친 효과를 다음 모델로 재기 위해서다.
@@ -117,7 +117,7 @@ MAX_JEV_PER_ROUND = 300
 # 한 회차에 고치는 몫: 찾은 데이터 탓의 이 몫까지만 (나머지는 다음 모델로 다시 잰다)
 FIX_SHARE = 0.5
 
-# 모자람: 교차 예측 재현율이 이보다 낮고 문장 수가 라벨 중간값보다 적은 라벨
+# 모자람: 교차 검증 예측 재현율이 이보다 낮고 문장 수가 라벨 중간값보다 적은 라벨
 LACK_RECALL = 0.9
 
 # 학습에 필요한 최소 문장 수 · 라벨 수
@@ -128,11 +128,11 @@ MIN_LABELS = 2
 # 학습률: 큰 인코더(XLM-R large)를 전체 미세 조정할 때 흔히 쓰는 범위(1e-5 ~ 3e-5) 안의 값. 설정 찾기를 못 했을 때
 # (시간이 모자람) 쓴다. 고객 문의 600문장 · 전체 층에서 5e-5는 평가셋 97.8%, 2e-5는 100%(89문장)였다.
 LEARNING_RATE = 2e-5
-# 최대 에폭: 조기 종료에 맡기려고 넉넉히 둔다(6으로 두었을 때 2e-5에서 겹 다섯 중 셋이 6에서 잘렸다).
+# 최대 에폭: 조기 종료에 맡기려고 넉넉히 둔다(6으로 두었을 때 2e-5에서 폴드 다섯 중 셋이 6에서 잘렸다).
 MAX_EPOCHS = 10
 EARLY_STOP_PATIENCE = 1
 SPLIT_SEED = 42
-# 겹 수: 평가셋 밖 문장이 이보다 많으면 3겹(빠르게), 아니면 5겹
+# 폴드 수: 평가셋 밖 문장이 이보다 많으면 3폴드(빠르게), 아니면 5폴드
 FOLDS_SMALL = 5
 FOLDS_LARGE = 3
 LARGE_POOL_ROWS = 5_000
@@ -157,13 +157,13 @@ SETTING_KEYS = ("lr", "epochs", "batch", "folds")
 
 # 설정 찾기: 학습률 후보. 직접 정할 때 고르는 값도 이것이다.
 SEARCH_LEARNING_RATES = (1e-5, 2e-5, 3e-5, 5e-5)
-# 걸러 가며 재기(successive halving): 후보 모두를 첫 겹들로 재고, 위 SEARCH_KEEP개만 다음 겹들을 더 재
-# 지금까지 잰 겹 전체의 교차 예측 매크로 F1로 고른다. 평가셋은 보지 않는다(판을 견주는 데에만 쓴다).
+# 걸러 가며 재기(successive halving): 후보 모두를 첫 폴드들로 재고, 위 SEARCH_KEEP개만 다음 폴드들을 더 재
+# 지금까지 잰 폴드 전체의 교차 검증 매크로 F1로 고른다. 평가셋은 보지 않는다(판을 견주는 데에만 쓴다).
 SEARCH_FIRST_FOLDS = (0,)
 SEARCH_MORE_FOLDS = (1, 2)
 SEARCH_KEEP = 2
 
-# 직접 정할 때 고르는 값: 학습률 · 겹은 몇 가지 가운데 고르고(학습 도우미가 정한 값이 여기 없으면
+# 직접 정할 때 고르는 값: 학습률 · 폴드는 몇 가지 가운데 고르고(학습 도우미가 정한 값이 여기 없으면
 # 화면이 그 값도 함께 보인다), 에폭 · 배치 · 최대 길이는 범위 안의 자연수를 적는다.
 SETTING_CHOICES: dict[str, tuple[float, ...]] = {
     "lr": SEARCH_LEARNING_RATES,
@@ -178,7 +178,7 @@ SETTING_RANGES: dict[str, tuple[float, float]] = {
 }
 
 # 어림: 최대 길이 ESTIMATE_BASE_LEN토큰인 문장 하나 · 에폭 하나에 걸리는 초 (bge-m3 위 ESTIMATE_BASE_LAYERS층).
-# mps는 Apple M4에서 잰 값(백과 문장 1,057줄 · 최대 65토큰 · 5겹: 327초), cuda는 그 1/3, cpu는 10배 남짓.
+# mps는 Apple M4에서 잰 값(백과 문장 1,057줄 · 최대 65토큰 · 5폴드: 327초), cuda는 그 1/3, cpu는 10배 남짓.
 # 걸리는 시간은 최대 길이에 거의 비례해 그 비로 늘린다. 앞으로 가기는 모든 층을, 뒤로 가기(앞으로의 약 두 배)는
 # 학습하는 층만 지나므로 층 수는 (전체 층 + 2 × 학습하는 층)의 비로 늘린다(M4 고객 문의 600문장: 위 4층 153초 ·
 # 전체 335초, 비 2.19 · 공식 2.25). 배치 크기는 장치마다 달라 넣지 않았다.
@@ -187,7 +187,7 @@ SECONDS_PER_ROW_EPOCH = {"cuda": 0.0035, "mps": 0.01, "cpu": 0.11}
 ESTIMATE_BASE_LEN = 32
 ESTIMATE_BASE_LAYERS = 4
 # 어림에 쓰는 에폭: 최대 에폭의 이 몫. 학습률이 최대 에폭 끝에서 0이 되게 줄어 검증 손실이 끝까지 나아지는 일이 많아
-# 조기 종료가 늦다(잰 겹들이 고른 에폭 10 · 10 · 10 · 8 · 7, 최대 10). · 불러오기 · Jev 몫(초)
+# 조기 종료가 늦다(잰 폴드들이 고른 에폭 10 · 10 · 10 · 8 · 7, 최대 10). · 불러오기 · Jev 몫(초)
 ESTIMATE_EPOCH_SHARE = 0.9
 ESTIMATE_OVERHEAD_S = 20
 
@@ -247,7 +247,7 @@ class TrainingRow:
     record_id: int
     text: str
     label_id: int
-    # 나누기: -1 평가셋, 0 이상 겹 번호
+    # 나누기: -1 평가셋, 0 이상 폴드 번호
     split: int
 
 
@@ -265,7 +265,7 @@ class TrainingSettings:
     batch: int
     # 최대 토큰 길이
     max_len: int
-    # 교차 예측 겹 수
+    # K-Fold 교차 검증의 폴드 수
     folds: int
 
 
@@ -297,9 +297,9 @@ class TrainingPlan:
 
 
 async def training_rows(db: AsyncSession, *, dataset_id: int, folds: int) -> list[TrainingRow]:
-    """학습에 쓰는 문장(학습 포함 · 라벨 있음)과 나누기: 데이터 쪽에서 정한 분할의 평가는 -1, 학습은 겹 번호.
+    """학습에 쓰는 문장(학습 포함 · 라벨 있음)과 나누기: 데이터 쪽에서 정한 분할의 평가는 -1, 학습은 폴드 번호.
 
-    겹은 묶음 열쇠(묶음 안 가장 작은 글 해시)로 정해 같은 글 · 근접 중복이 한 겹에 든다.
+    폴드는 묶음 열쇠(묶음 안 가장 작은 글 해시)로 정해 같은 글 · 근접 중복이 한 폴드에 든다.
     """
     keys = await splitting.hash_keys(db, dataset_id=dataset_id)
     result = await db.execute(
@@ -320,7 +320,7 @@ async def training_rows(db: AsyncSession, *, dataset_id: int, folds: int) -> lis
 
 
 def folds_for(pool_rows: int) -> int:
-    """평가셋 밖 문장 수에 맞는 겹 수."""
+    """평가셋 밖 문장 수에 맞는 폴드 수."""
     return FOLDS_LARGE if pool_rows > LARGE_POOL_ROWS else FOLDS_SMALL
 
 
@@ -357,7 +357,7 @@ def longest_tokens(rows: list[TrainingRow]) -> tuple[int, str]:
 
 
 def estimate_seconds(pool_rows: int, *, settings: TrainingSettings) -> dict[str, int]:
-    """장치 종류마다 모델 하나 학습의 어림(초): (겹마다 (folds-1)/folds 줄 + 마지막 학습) × 에폭 × 길이 비 × 층 비."""
+    """장치 종류마다 모델 하나 학습의 어림(초): (폴드마다 (folds-1)/folds 줄 + 마지막 학습) × 에폭 × 길이 비 × 층 비."""
     epochs = settings.epochs * ESTIMATE_EPOCH_SHARE
     row_epochs = pool_rows * epochs * ((settings.folds - 1) + 1)
     length_ratio = settings.max_len / ESTIMATE_BASE_LEN
@@ -380,7 +380,7 @@ def need_bytes(settings: TrainingSettings) -> int:
 
 
 def auto_settings(*, pool_rows: int, longest_tokens: int, device: str | None) -> TrainingSettings:
-    """학습 도우미가 정하는 설정: 데이터 크기(겹) · 가장 긴 문장의 토큰(최대 길이) · 장치(배치)로 정한다. 층은 늘 전체."""
+    """학습 도우미가 정하는 설정: 데이터 크기(폴드) · 가장 긴 문장의 토큰(최대 길이) · 장치(배치)로 정한다. 층은 늘 전체."""
     kind = (device or "cuda").split(":", 1)[0]
     return TrainingSettings(
         unfreeze=training_service.BASE_MODEL_LAYERS,
@@ -408,7 +408,7 @@ def rate_text(rate: float) -> str:
 
 
 def search_share(folds: int) -> float:
-    """설정 찾기에 드는 시간이 판 하나(겹들 + 마지막 학습)의 몇 배인지: 걸러 가며 재는 겹 학습 수 ÷ (겹 + 1)."""
+    """설정 찾기에 드는 시간이 판 하나(폴드들 + 마지막 학습)의 몇 배인지: 걸러 가며 재는 폴드 학습 수 ÷ (폴드 + 1)."""
     fold_runs = len(SEARCH_LEARNING_RATES) * len(SEARCH_FIRST_FOLDS) + SEARCH_KEEP * len(
         SEARCH_MORE_FOLDS
     )
@@ -921,7 +921,7 @@ class TrainingLoop:
         await self.say(
             "무엇으로 어떻게 학습하나?",
             f"{plan.base_model} 전체 층 · 학습률 {self._lr_text()} · 최대 {chosen.epochs}에폭 · "
-            f"배치 {chosen.batch} · 최대 {chosen.max_len}토큰 · {chosen.folds}겹 · {who} · "
+            f"배치 {chosen.batch} · 최대 {chosen.max_len}토큰 · {chosen.folds}폴드 · {who} · "
             f"문장 {plan.rows:,} · 라벨 {plan.labels} · 평가셋 {plan.eval_rows:,}(데이터의 분할) · {self.device}",
         )
         await self.say(
@@ -1035,9 +1035,9 @@ class TrainingLoop:
         )
 
     async def _search(self) -> None:
-        """설정 찾기: 학습률 후보를 실제로 학습해 교차 예측 매크로 F1로 고른다(평가셋은 보지 않는다).
+        """설정 찾기: 학습률 후보를 실제로 학습해 교차 검증 매크로 F1로 고른다(평가셋은 보지 않는다).
 
-        후보 모두를 첫 겹들로 재고 위 SEARCH_KEEP개만 다음 겹들을 더 잰다. 시간 상한 안에 찾기와 판 하나를
+        후보 모두를 첫 폴드들로 재고 위 SEARCH_KEEP개만 다음 폴드들을 더 잰다. 시간 상한 안에 찾기와 판 하나를
         다 할 수 없으면 찾지 않고 학습 도우미의 기본 학습률을 쓴다.
         """
         key = "search"
@@ -1069,7 +1069,7 @@ class TrainingLoop:
         ).with_name(f"search-{self.run_id}")
 
         async def measure(rate: float, folds: tuple[int, ...]) -> float:
-            """학습률 rate로 folds를 학습해 지금까지 잰 겹 전체의 교차 예측 매크로 F1을 돌려준다."""
+            """학습률 rate로 folds를 학습해 지금까지 잰 폴드 전체의 교차 검증 매크로 F1을 돌려준다."""
             settings = {
                 **asdict(replace(self.chosen, lr=rate)),
                 "patience": EARLY_STOP_PATIENCE,
@@ -1112,7 +1112,7 @@ class TrainingLoop:
             metrics = _metrics(truth, merged, is_eval=measured, label_ids=label_ids, names=names)
             return float(metrics["macro_f1"])
 
-        # 겹 수가 적으면(직접 2겹 등) 있는 겹만 잰다.
+        # 폴드 수가 적으면(직접 2폴드 등) 있는 폴드만 잰다.
         first_folds = tuple(fold for fold in SEARCH_FIRST_FOLDS if fold < self.chosen.folds)
         more_folds = tuple(fold for fold in SEARCH_MORE_FOLDS if fold < self.chosen.folds)
         try:
@@ -1149,8 +1149,8 @@ class TrainingLoop:
         final_line = " · ".join(f"{rate_text(rate)} {scores[rate]:.3f}" for rate in finalists)
         await self.say(
             "학습률은 얼마가 좋나?",
-            f"겹 {len(first_folds)}: {first_line} → 위 {SEARCH_KEEP}개 겹 "
-            f"{len(first_folds) + len(more_folds)}: {final_line} → {rate_text(best)}",
+            f"폴드 {len(first_folds)}개: {first_line} → 위 {SEARCH_KEEP}개 폴드 "
+            f"{len(first_folds) + len(more_folds)}개: {final_line} → {rate_text(best)}",
         )
         await self.update_step(
             key,
@@ -1791,7 +1791,7 @@ def _metrics(
     label_ids: list[int],
     names: dict[int, str],
 ) -> dict[str, Any]:
-    """평가셋 정확도 · 매크로 F1 · 라벨별(평가셋), 헷갈린 쌍 · 모자람(평가셋 밖 교차 예측)."""
+    """평가셋 정확도 · 매크로 F1 · 라벨별(평가셋), 헷갈린 쌍 · 모자람(평가셋 밖 교차 검증 예측)."""
     eval_truth, eval_pred = truth[is_eval], predicted[is_eval]
     per_label = []
     f1s = []

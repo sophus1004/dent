@@ -1,5 +1,5 @@
 <!--
-  손실 곡선 (학습 모드 · 모델 탭): 첫 겹의 에폭마다 학습 손실(회색) · 검증 손실(보라), 겹들이 고른 에폭에 점선.
+  손실 곡선 (학습 모드 · 모델 탭): 첫 폴드의 에폭마다 학습 손실(회색) · 검증 손실(보라), 폴드들이 고른 에폭에 점선.
   svg 하나로 그리고 색은 globals.css 변수(--chart-bar · --primary · --grid)를 쓴다.
 -->
 <script setup lang="ts">
@@ -8,7 +8,7 @@ import { computed } from 'vue'
 const props = defineProps<{
   train: number[]
   valid: number[]
-  // 겹들이 고른 에폭(1부터). 없으면 점선 없음
+  // 폴드들이 고른 에폭(1부터). 없으면 점선 없음
   bestEpoch: number | null
 }>()
 

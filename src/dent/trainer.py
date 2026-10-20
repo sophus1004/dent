@@ -4,10 +4,10 @@ PyTorch는 여기와 모델 서버에서만 불러온다. 작업 실행기(syste
 여기는 진행을 한 줄에 JSON 하나로 낸다({"phase", "done", "total", …}). 실패하면 'error: 까닭' 한 줄을 내고 1로 끝난다.
 
 하는 일 (spec이 정한다):
-1. 겹마다: 다른 겹으로 학습하고 그 겹을 검증으로 써서 검증 손실이 나빠지면 멈춘다(조기 종료).
-   그 겹의 예측(교차 예측)을 모은다. 모델이 틀린 문장을 찾고, 설정 찾기에서 후보를 견주는 데 쓴다.
-2. 마지막: 평가셋 밖 모든 줄로, 겹들이 고른 에폭 수(중간값)만큼 학습하고 평가셋을 예측한다. 모델 파일을 남긴다.
-설정 찾기는 folds_to_run(돌 겹)과 final=false로 몇 겹만 돌고 마지막 학습 없이 그 겹의 예측만 돌려준다.
+1. 폴드마다: 다른 폴드로 학습하고 그 폴드를 검증으로 써서 검증 손실이 나빠지면 멈춘다(조기 종료).
+   그 폴드의 예측(교차 검증 예측, OOF)을 모은다. 모델이 틀린 문장을 찾고, 설정 찾기에서 후보를 견주는 데 쓴다.
+2. 마지막: 평가셋 밖 모든 줄로, 폴드들이 고른 에폭 수(중간값)만큼 학습하고 평가셋을 예측한다. 모델 파일을 남긴다.
+설정 찾기는 folds_to_run(돌 폴드)과 final=false로 몇 폴드만 돌고 마지막 학습 없이 그 폴드의 예측만 돌려준다.
 메모리 확인(probe=true)은 가장 긴 문장들로 배치 하나를 PROBE_STEPS걸음 돌려 최대 메모리를 재고, 메모리가 모자라면
 실패 대신 {"ok": false}를 돌려준다(부른 쪽이 배치를 줄여 다시 본다).
 학습하는 층(unfreeze, 전체면 모든 층)과 분류 머리를 학습하고 임베딩은 얼린다. 학습률은 워밍업 뒤 0까지 선형으로 줄인다.
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
-    """spec대로 학습하고 결과(겹 예측 · 평가셋 예측 · 곡선 · 에폭 · 시간)를 돌려준다."""
+    """spec대로 학습하고 결과(폴드 예측 · 평가셋 예측 · 곡선 · 에폭 · 시간)를 돌려준다."""
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
     from transformers.utils import logging as transformers_logging
@@ -84,7 +84,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
     labels: list[int] = spec["labels"]
     split: list[int] = spec["split"]
     folds = int(spec["folds"])
-    # 돌 겹(설정 찾기는 몇 겹만)과 마지막 학습을 할지
+    # 돌 폴드(설정 찾기는 몇 폴드만)와 마지막 학습을 할지
     folds_to_run = [int(fold) for fold in spec.get("folds_to_run") or range(folds)]
     is_final = bool(spec.get("final", True))
     num_labels = int(spec["num_labels"])
@@ -102,7 +102,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         math.ceil(sum(1 for i in pool if split[i] != fold) / batch_size) for fold in range(folds)
     ]
     final_steps_per_epoch = math.ceil(len(pool) / batch_size)
-    # 진행 분모: 도는 겹마다 최대 에폭 + 마지막 학습 최대 에폭 (조기 종료하면 그만큼 뺀다)
+    # 진행 분모: 도는 폴드마다 최대 에폭 + 마지막 학습 최대 에폭 (조기 종료하면 그만큼 뺀다)
     total_steps = max_epochs * (
         sum(fold_steps[fold] for fold in folds_to_run) + (final_steps_per_epoch if is_final else 0)
     )
@@ -194,7 +194,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
     def schedule_for(optimizer: Any, steps_per_epoch: int) -> Any:
         """워밍업 뒤 최대 에폭 끝에서 0이 되게 선형으로 줄이는 학습률 일정.
 
-        마지막 학습도 최대 에폭 기준으로 줄여, 겹들이 고른 에폭에서 겹과 같은 학습률을 지나게 한다.
+        마지막 학습도 최대 에폭 기준으로 줄여, 폴드들이 고른 에폭에서 폴드와 같은 학습률을 지나게 한다.
         """
         total = max(1, max_epochs * steps_per_epoch)
         warmup = max(1, math.ceil(total * WARMUP_SHARE))
@@ -266,7 +266,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         release(model)
 
     if not is_final:
-        # 설정 찾기: 돈 겹의 예측 · 에폭 · 검증 손실만 돌려준다.
+        # 설정 찾기: 돈 폴드의 예측 · 에폭 · 검증 손실만 돌려준다.
         emit({"phase": "done", "done": state["total"], "total": state["total"]})
         return {
             "probabilities": [oof.get(i) for i in range(len(texts))],
