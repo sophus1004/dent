@@ -30,7 +30,7 @@ import shutil
 import statistics
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,7 +50,7 @@ from dent.modules.classification.models import (
     ModelPrediction,
     Record,
 )
-from dent.system import connections, embedding, jev, jobs, splits
+from dent.system import connections, embedding, jev, jobs, splits, tokenizers
 from dent.system import devices as devices_service
 from dent.system import helper as helper_service
 from dent.system import training as training_service
@@ -138,13 +138,22 @@ FOLDS_LARGE = 3
 LARGE_POOL_ROWS = 5_000
 # 장치마다 배치 크기 (CPU는 메모리 · 속도 때문에 작게)
 BATCH_BY_KIND = {"cuda": 32, "mps": 32, "cpu": 16}
-# 최대 길이(토큰): 가장 긴 문장의 글자 수 + 2(시작 · 끝 토큰), 이 범위 안에서
-MIN_MAX_LEN = 32
-MAX_MAX_LEN = 256
+# 최대 길이(토큰): 바탕 모델 토크나이저로 센 가장 긴 문장(시작 · 끝 토큰 포함)보다 조금 크게, 8의 배수로 올려 자르지 않는다.
+# 배치는 그 안에서 가장 긴 줄에 맞춰 채우므로 짧은 문장이 많아도 걸음마다의 길이는 늘지 않는다.
+MAX_LEN_MARGIN = 2
+MAX_LEN_MULTIPLE = 8
+# 바탕 모델(bge-m3)이 받는 가장 긴 입력(위치 임베딩 8194 − 시작 · 끝)
+MODEL_MAX_TOKENS = 8192
+# 토크나이저 파일이 없을 때(바탕 모델이 없으면 어차피 학습을 막는다) 글자 수로 어림하는 몫
+CHARS_PER_TOKEN_FALLBACK = 1.0
+
+# 메모리 확인: 가장 긴 문장들로 배치 하나를 몇 걸음 먼저 돌려 끝까지 버티는지 본다. 모자라면 배치를 반으로 줄여
+# 다시 본다(배치를 직접 정했으면 멈춘다). 이보다 작게는 줄이지 않는다.
+MIN_PROBE_BATCH = 4
 
 # 사람이 정할 수 있는 학습 설정의 칸. 이름은 학습 프로세스에 넘기는 설정 · 판의 settings와 같다.
-# 학습하는 층은 늘 전체라 칸이 아니다(사용자가 정함).
-SETTING_KEYS = ("lr", "epochs", "batch", "max_len", "folds")
+# 학습하는 층은 늘 전체, 최대 길이는 데이터의 가장 긴 문장으로 정해 칸이 아니다(사용자가 정함).
+SETTING_KEYS = ("lr", "epochs", "batch", "folds")
 
 # 설정 찾기: 학습률 후보. 직접 정할 때 고르는 값도 이것이다.
 SEARCH_LEARNING_RATES = (1e-5, 2e-5, 3e-5, 5e-5)
@@ -165,7 +174,6 @@ SETTING_RANGES: dict[str, tuple[float, float]] = {
     "lr": training_service.LEARNING_RATE_RANGE,
     "epochs": training_service.EPOCHS_RANGE,
     "batch": training_service.BATCH_RANGE,
-    "max_len": training_service.MAX_LEN_RANGE,
     "folds": training_service.FOLDS_RANGE,
 }
 
@@ -211,6 +219,7 @@ FIX_TOOL = "학습 도우미 · 모델 + Jev"
 BASE_MISSING_MESSAGE = training_service.BASE_MODEL_MISSING_MESSAGE
 TOO_FEW_MESSAGE = f"학습할 문장이 모자랍니다(문장 {MIN_TRAIN_ROWS} · 라벨 {MIN_LABELS} 이상)."
 NO_EVAL_MESSAGE = "평가셋이 없습니다. 데이터 모드의 분할에서 평가셋을 나누세요."
+PROBE_FAILED_MESSAGE = "장치 메모리가 모자랍니다({device} · 배치 {batch} · {max_len}토큰). 다른 장치를 고르거나 배치를 줄이세요."
 UNKNOWN_DEVICE_MESSAGE = "이 PC에 없는 장치입니다: {device}"
 NO_FIT_MESSAGE = "이 장치에는 모델이 들어가지 않습니다({device}). 다른 장치를 고르세요."
 JEV_NEEDED_MESSAGE = "자동 개선에는 Jev 연결이 필요합니다(틀린 것을 누가 고칠지 Jev가 함께 본다)."
@@ -279,6 +288,9 @@ class TrainingPlan:
     search_share: float | None
     # 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
     split_leaks: int
+    # 학습에 쓰는 문장 가운데 가장 긴 토큰 수(특수 토큰 포함)와 잰 방법(tokenizer · chars). 최대 길이를 정한다
+    longest_tokens: int
+    tokens_by: str
     devices: list[training_service.DeviceFit]
     # 시작할 수 없는 까닭. 시작할 수 있으면 None
     blocked: str | None
@@ -312,9 +324,36 @@ def folds_for(pool_rows: int) -> int:
     return FOLDS_LARGE if pool_rows > LARGE_POOL_ROWS else FOLDS_SMALL
 
 
-def max_len_for(longest_chars: int) -> int:
-    """가장 긴 문장의 글자 수에 맞는 최대 토큰 길이."""
-    return max(MIN_MAX_LEN, min(MAX_MAX_LEN, longest_chars + 2))
+def max_len_for(longest_tokens: int) -> int:
+    """가장 긴 문장의 토큰 수(특수 토큰 포함)보다 조금 큰 8의 배수 (바탕 모델의 한도 안)."""
+    rounded = math.ceil((longest_tokens + MAX_LEN_MARGIN) / MAX_LEN_MULTIPLE) * MAX_LEN_MULTIPLE
+    return min(MODEL_MAX_TOKENS, rounded)
+
+
+# 데이터셋 글 모음마다 가장 긴 토큰 수 (계획을 자주 읽어도 다시 세지 않게, 최근 것 몇 개만)
+_LONGEST_CACHE: dict[tuple[int, int], int] = {}
+LONGEST_CACHE_SIZE = 16
+
+
+def longest_tokens(rows: list[TrainingRow]) -> tuple[int, str]:
+    """학습에 쓰는 문장 가운데 가장 긴 토큰 수와 잰 방법(tokenizer · chars).
+
+    바탕 모델의 tokenizer.json으로 센다. 파일이 없으면 글자 수로 어림한다(그때는 학습을 막는다).
+    """
+    if not rows:
+        return 0, "tokenizer"
+    folder = training_service.base_model_folder(get_settings())
+    tokenizer_file = folder / tokenizers.TOKENIZER_FILE if folder else None
+    if tokenizer_file is None or not tokenizer_file.is_file():
+        longest = max(len(row.text) for row in rows)
+        return math.ceil(longest * CHARS_PER_TOKEN_FALLBACK) + MAX_LEN_MARGIN, "chars"
+    texts = list(dict.fromkeys(row.text for row in rows))
+    key = (len(texts), hash(tuple(texts)))
+    if key not in _LONGEST_CACHE:
+        if len(_LONGEST_CACHE) >= LONGEST_CACHE_SIZE:
+            _LONGEST_CACHE.pop(next(iter(_LONGEST_CACHE)))
+        _LONGEST_CACHE[key] = max(tokenizers.count_texts(tokenizer_file, texts))
+    return _LONGEST_CACHE[key], "tokenizer"
 
 
 def estimate_seconds(pool_rows: int, *, settings: TrainingSettings) -> dict[str, int]:
@@ -340,15 +379,15 @@ def need_bytes(settings: TrainingSettings) -> int:
     return round(base + per_layer * settings.unfreeze)
 
 
-def auto_settings(*, pool_rows: int, longest_chars: int, device: str | None) -> TrainingSettings:
-    """학습 도우미가 정하는 설정: 데이터 크기(겹) · 가장 긴 문장(최대 길이) · 장치(배치)로 정한다. 층은 늘 전체."""
+def auto_settings(*, pool_rows: int, longest_tokens: int, device: str | None) -> TrainingSettings:
+    """학습 도우미가 정하는 설정: 데이터 크기(겹) · 가장 긴 문장의 토큰(최대 길이) · 장치(배치)로 정한다. 층은 늘 전체."""
     kind = (device or "cuda").split(":", 1)[0]
     return TrainingSettings(
         unfreeze=training_service.BASE_MODEL_LAYERS,
         lr=LEARNING_RATE,
         epochs=MAX_EPOCHS,
         batch=BATCH_BY_KIND.get(kind, BATCH_BY_KIND["cpu"]),
-        max_len=max_len_for(longest_chars),
+        max_len=max_len_for(longest_tokens),
         folds=folds_for(pool_rows),
     )
 
@@ -380,7 +419,7 @@ def device_plan(
     devices: list[devices_service.Device],
     *,
     pool_rows: int,
-    longest_chars: int,
+    longest_tokens: int,
     manual: dict[str, Any],
 ) -> tuple[list[training_service.DeviceFit], dict[str, TrainingSettings]]:
     """장치마다 맞음 · 어림과 학습 도우미의 설정(배치가 장치 종류에 따라 다르다).
@@ -390,7 +429,7 @@ def device_plan(
     rows: list[training_service.DeviceFit] = []
     device_auto: dict[str, TrainingSettings] = {}
     for device in devices:
-        auto = auto_settings(pool_rows=pool_rows, longest_chars=longest_chars, device=device.key)
+        auto = auto_settings(pool_rows=pool_rows, longest_tokens=longest_tokens, device=device.key)
         device_auto[device.key] = auto
         chosen = apply_manual(auto, manual)
         kind = device.key.split(":", 1)[0]
@@ -420,15 +459,15 @@ async def training_plan(
     settings = get_settings()
     rows = await training_rows(db, dataset_id=dataset_id, folds=FOLDS_SMALL)
     pool = sum(1 for row in rows if row.split >= 0)
-    longest = max((len(row.text) for row in rows), default=0)
+    longest, measured_by = longest_tokens(rows)
     labels = len({row.label_id for row in rows})
     base_ready = training_service.base_model_folder(settings) is not None
     fits, device_auto = device_plan(
-        devices_service.list_devices(), pool_rows=pool, longest_chars=longest, manual=manual or {}
+        devices_service.list_devices(), pool_rows=pool, longest_tokens=longest, manual=manual or {}
     )
     recommended = next((row.key for row in fits if row.recommended), None)
     auto = device_auto.get(device or recommended or "") or auto_settings(
-        pool_rows=pool, longest_chars=longest, device=device
+        pool_rows=pool, longest_tokens=longest, device=device
     )
     missing = training_service.missing_packages()
     blocked = None
@@ -452,6 +491,8 @@ async def training_plan(
         device_auto=device_auto,
         search_share=None if "lr" in (manual or {}) else search_share(auto.folds),
         split_leaks=len(await splitting.leaks(db, dataset_id=dataset_id)),
+        longest_tokens=longest,
+        tokens_by=measured_by,
         devices=fits,
         blocked=blocked,
     )
@@ -733,6 +774,8 @@ class TrainingLoop:
         self.manual_keys = manual_keys
         # 설정 찾기의 결과(판의 settings.search) · 계획의 판 하나 어림(초, 설정 찾기를 할 시간이 있는지 본다)
         self.search: dict[str, Any] | None = None
+        # 메모리 확인의 결과(판의 settings.memory): 배치 · 최대 길이 · 잰 최대 메모리 · 배치를 줄인 횟수
+        self.probe: dict[str, Any] | None = None
         self.plan_seconds: float | None = None
         self.run_id = run.id
         self.dataset_id = run.dataset_id
@@ -824,6 +867,7 @@ class TrainingLoop:
             )
         )
         await self._plan()
+        await self._probe()
         if "lr" not in self.manual_keys:
             await self._search()
         round_no = 0
@@ -911,6 +955,84 @@ class TrainingLoop:
             "save_model": True,
             **settings,
         }
+
+    async def _probe(self) -> None:
+        """메모리 확인: 가장 긴 문장들로 배치 하나를 몇 걸음 먼저 돌려 끝까지 버티는지 본다.
+
+        모자라면 배치를 반으로 줄여 다시 본다(MIN_PROBE_BATCH까지). 배치를 직접 정했거나 더 줄일 수 없으면
+        ExternalServiceError로 실행을 끝낸다(한참 학습한 뒤에 터지지 않게).
+        """
+        key = "probe"
+        await self.add_step(key, "메모리 확인", stage=0, stage_title="설정", who=WHO_TRAINING)
+        await jobs.start_phase(self.db, job_id=self.job_id, phase="메모리 확인", total=None)
+        await self.db.commit()
+        rows = await training_rows(self.db, dataset_id=self.dataset_id, folds=self.chosen.folds)
+        label_ids = sorted({row.label_id for row in rows})
+        work_dir = training_service.model_folder(
+            self.settings, dataset_id=self.dataset_id, number=0
+        ).with_name(f"probe-{self.run_id}")
+        started = time.monotonic()
+        batch = self.chosen.batch
+        halved = 0
+
+        async def should_stop() -> bool:
+            return await helper_service.is_stop_requested(self.db, run_id=self.run_id)
+
+        async def ignore(_message: dict[str, Any]) -> None:
+            return None
+
+        try:
+            while True:
+                await self.update_step(key, plan=f"배치 {batch}")
+                settings = {
+                    **asdict(replace(self.chosen, batch=batch)),
+                    "probe": True,
+                    "save_model": False,
+                }
+                try:
+                    result = await training_service.run_trainer(
+                        self._spec(rows, label_ids, settings),
+                        work_dir=work_dir,
+                        on_progress=ignore,
+                        should_stop=should_stop,
+                        command=self.command,
+                    )
+                except training_service.TrainingStopped:
+                    raise LoopStopped from None
+                if result.get("ok"):
+                    break
+                can_halve = "batch" not in self.manual_keys and batch // 2 >= MIN_PROBE_BATCH
+                if not can_halve:
+                    raise ExternalServiceError(
+                        PROBE_FAILED_MESSAGE.format(
+                            device=self.device, batch=batch, max_len=self.chosen.max_len
+                        )
+                    )
+                await self.say(
+                    "메모리가 버티나?",
+                    f"배치 {batch} · {self.chosen.max_len}토큰에서 모자람 → 배치 {batch // 2}로 다시 봄",
+                )
+                batch //= 2
+                halved += 1
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        self.chosen = replace(self.chosen, batch=batch)
+        peak = int(result.get("peak_bytes") or 0)
+        self.probe = {
+            "batch": batch,
+            "max_len": self.chosen.max_len,
+            "tokens": int(result.get("tokens") or 0),
+            "peak_bytes": peak,
+            "halved": halved,
+        }
+        memory = f"최대 {peak / 1024**3:.1f}GB" if peak else "메모리는 재지 않음(CPU)"
+        await self.say(
+            "끝까지 돌 수 있나?",
+            f"가장 긴 {batch}문장 · {result.get('tokens')}토큰으로 두 걸음 · {memory} · 버팀",
+        )
+        await self.update_step(
+            key, status="done", plan="", facts={"time": _clock(time.monotonic() - started)}
+        )
 
     async def _search(self) -> None:
         """설정 찾기: 학습률 후보를 실제로 학습해 교차 예측 매크로 F1로 고른다(평가셋은 보지 않는다).
@@ -1059,6 +1181,8 @@ class TrainingLoop:
             "manual": [key for key in SETTING_KEYS if key in self.manual_keys],
             # 설정 찾기의 후보 점수와 고른 값 (찾지 않았으면 없음)
             **({"search": self.search} if self.search else {}),
+            # 메모리 확인의 결과 (학습 프로세스의 probe 표시와 겹치지 않게 다른 이름)
+            **({"memory": self.probe} if self.probe else {}),
         }
         model = TrainedModel(
             dataset_id=self.dataset_id,
@@ -1620,8 +1744,7 @@ async def run_training(
         mode=mode,
         minutes=minutes,
         chosen=TrainingSettings(
-            **{key: settings[key] for key in SETTING_KEYS},
-            unfreeze=training_service.BASE_MODEL_LAYERS,
+            **{item.name: settings[item.name] for item in fields(TrainingSettings)}
         ),
         manual_keys=list(manual_keys or []),
         jev_connection=jev_connection,

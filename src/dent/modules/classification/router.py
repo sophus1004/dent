@@ -756,6 +756,8 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         manual=plan.manual,
         search_share=plan.search_share,
         split_leaks=plan.split_leaks,
+        longest_tokens=plan.longest_tokens,
+        tokens_by=plan.tokens_by,
         device_auto={
             key: TrainingSettingsRead(**vars(value)) for key, value in plan.device_auto.items()
         },

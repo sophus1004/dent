@@ -8,6 +8,8 @@ PyTorch는 여기와 모델 서버에서만 불러온다. 작업 실행기(syste
    그 겹의 예측(교차 예측)을 모은다. 모델이 틀린 문장을 찾고, 설정 찾기에서 후보를 견주는 데 쓴다.
 2. 마지막: 평가셋 밖 모든 줄로, 겹들이 고른 에폭 수(중간값)만큼 학습하고 평가셋을 예측한다. 모델 파일을 남긴다.
 설정 찾기는 folds_to_run(돌 겹)과 final=false로 몇 겹만 돌고 마지막 학습 없이 그 겹의 예측만 돌려준다.
+메모리 확인(probe=true)은 가장 긴 문장들로 배치 하나를 PROBE_STEPS걸음 돌려 최대 메모리를 재고, 메모리가 모자라면
+실패 대신 {"ok": false}를 돌려준다(부른 쪽이 배치를 줄여 다시 본다).
 학습하는 층(unfreeze, 전체면 모든 층)과 분류 머리를 학습하고 임베딩은 얼린다. 학습률은 워밍업 뒤 0까지 선형으로 줄인다.
 """
 
@@ -31,6 +33,9 @@ PREDICT_BATCH = 64
 
 # 학습률 워밍업 몫: 처음 이만큼의 걸음 동안 0에서 정한 학습률까지 올린다(큰 인코더 미세 조정의 흔한 값).
 WARMUP_SHARE = 0.06
+
+# 메모리 확인의 걸음 수: 옵티마이저 상태가 처음 걸음에 잡히므로 두 걸음을 돌려 학습 중의 모양을 본다.
+PROBE_STEPS = 2
 
 
 def emit(message: dict[str, Any]) -> None:
@@ -208,6 +213,22 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         elif device.startswith("cuda"):
             torch.cuda.empty_cache()
 
+    if spec.get("probe"):
+        return probe(
+            spec,
+            model_of=new_model,
+            optimizer_of=optimizer_for,
+            tensors=tensors,
+            pool=pool,
+            labels=labels,
+            encoded=encoded,
+            batch_size=batch_size,
+            device=device,
+            note_memory=note_memory,
+            peak=peak,
+            started=started,
+        )
+
     oof: dict[int, list[float]] = {}
     best_epochs: list[int] = []
     curve: dict[str, list[float]] = {"train": [], "valid": []}
@@ -287,6 +308,60 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         "train_accuracy": round(train_correct / max(len(train_accuracy_rows), 1), 4),
         "seconds": round(time.monotonic() - started, 1),
         "peak_bytes": peak["bytes"],
+    }
+
+
+def probe(
+    spec: dict[str, Any],
+    *,
+    model_of: Any,
+    optimizer_of: Any,
+    tensors: Any,
+    pool: list[int],
+    labels: list[int],
+    encoded: list[list[int]],
+    batch_size: int,
+    device: str,
+    note_memory: Any,
+    peak: dict[str, int],
+    started: float,
+) -> dict[str, Any]:
+    """메모리 확인: 가장 긴 batch_size개 문장(최대 길이로 잘린 채)으로 PROBE_STEPS걸음 학습해 최대 메모리를 잰다.
+
+    배치는 늘 그 안에서 가장 긴 줄에 맞춰 채워지므로, 가장 긴 문장들의 배치가 학습 중 가장 큰 배치다.
+    메모리가 모자라면 {"ok": false}를 돌려준다(다른 오류는 그대로 던진다).
+    """
+    import torch
+
+    rows = sorted(pool, key=lambda index: len(encoded[index]), reverse=True)[:batch_size]
+    emit({"phase": "probe", "done": 0, "total": PROBE_STEPS})
+    model = model_of()
+    optimizer = optimizer_of(model)
+    model.train()
+    try:
+        for step in range(1, PROBE_STEPS + 1):
+            ids, mask = tensors(rows)
+            target = torch.tensor([labels[index] for index in rows], device=device)
+            output = model(input_ids=ids, attention_mask=mask, labels=target)
+            optimizer.zero_grad()
+            output.loss.backward()
+            optimizer.step()
+            note_memory()
+            emit({"phase": "probe", "done": step, "total": PROBE_STEPS})
+    except RuntimeError as error:
+        if "out of memory" not in str(error).lower():
+            raise
+        return {
+            "ok": False,
+            "peak_bytes": peak["bytes"],
+            "tokens": max((len(encoded[index]) for index in rows), default=0),
+            "seconds": round(time.monotonic() - started, 1),
+        }
+    return {
+        "ok": True,
+        "peak_bytes": peak["bytes"],
+        "tokens": max((len(encoded[index]) for index in rows), default=0),
+        "seconds": round(time.monotonic() - started, 1),
     }
 
 

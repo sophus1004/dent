@@ -21,17 +21,15 @@ export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
   { key: 'lr', name: '학습률' },
   { key: 'epochs', name: '최대 에폭' },
   { key: 'batch', name: '배치' },
-  { key: 'max_len', name: '최대 길이' },
   { key: 'folds', name: '교차 예측' },
 ]
 
 // 학습률 칸의 '찾기'(설정 찾기로 고름)를 나타내는 값
 export const SEARCH_LR = 0
 
-/** 설정 값 하나의 글: '2e-5' · '찾기' · '6' · '65토큰' · '5겹' */
+/** 설정 값 하나의 글: '2e-5' · '찾기' · '6' · '5겹' */
 export function settingText(key: TrainingSettingKey, value: number): string {
   if (key === 'lr') return value === SEARCH_LR ? '찾기' : value.toExponential(0)
-  if (key === 'max_len') return `${value}토큰`
   if (key === 'folds') return `${value}겹`
   return String(value)
 }
@@ -43,7 +41,7 @@ export function settingsLine(settings: TrainingSettings): string {
     `학습률 ${settingText('lr', settings.lr)}`,
     `최대 ${settings.epochs}에폭`,
     `배치 ${settings.batch}`,
-    settingText('max_len', settings.max_len),
+    `${settings.max_len}토큰`,
     settingText('folds', settings.folds),
   ].join(' · ')
 }

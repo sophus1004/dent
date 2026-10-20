@@ -58,6 +58,16 @@ const lrText = computed(() => {
     .join(' · ')
   return `${rate} · 찾음(${scores})`
 })
+// 메모리 확인의 결과 (판의 settings.memory): 배치 · 최대 메모리 · 배치를 줄인 횟수
+const memoryText = computed(() => {
+  const memory = selected.value?.settings.memory as
+    | { batch: number; tokens: number; peak_bytes: number; halved: number }
+    | undefined
+  if (!memory) return '—'
+  const peak = memory.peak_bytes ? `최대 ${(memory.peak_bytes / 1024 ** 3).toFixed(1)}GB` : 'CPU'
+  const halved = memory.halved ? ` · 배치 ${memory.halved}번 줄임` : ''
+  return `가장 긴 ${memory.batch}문장 · ${memory.tokens}토큰 · ${peak}${halved}`
+})
 // 사람이 직접 정한 칸 (판의 settings.manual)
 const manualKeys = computed(() => new Set((selected.value?.settings.manual as string[] | undefined) ?? []))
 const settingRows = computed(() => {
@@ -76,7 +86,8 @@ const settingRows = computed(() => {
       value: `최대 ${text('epochs')} · 마지막 ${metrics.value.final_epochs ?? '—'}`,
       manual: isManual('epochs'),
     },
-    { name: '배치 · 길이', value: `${text('batch')} · ${text('max_len')}`, manual: isManual('batch', 'max_len') },
+    { name: '배치 · 길이', value: `${text('batch')} · ${settings.max_len ?? '—'}토큰`, manual: isManual('batch') },
+    { name: '메모리 확인', value: memoryText.value, manual: false },
     {
       name: '나누기',
       value: `${text('folds')} · 평가셋 ${settings.eval_share ?? '—'}% · 씨앗 ${settings.seed ?? '—'}`,

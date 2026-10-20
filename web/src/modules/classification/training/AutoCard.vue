@@ -3,7 +3,7 @@
     왼쪽      학습: 도는 중이면 걸린 분 / 상한 · 끝났으면 끝남 · 멈춤 · 실패
     수        쓰는 모델 F1(학습 전 기준) · 모델 수(나아짐 · 되돌림) · 고친 데이터(라벨 바꾸기 · 사람 확인)
     오른쪽    장치 · 평가셋 · 시작 시각, [지금 끝내기](가장 좋은 판으로 끝냄) · [멈추기] 또는 [새 학습]
-    아래 줄   지금 회차의 고리: (설정 찾기 →) 학습 #n → 평가셋 → 틀린 것 나누기 → 데이터 탓 고치기 → 다음 모델 (지금 칸 강조)
+    아래 줄   지금 회차의 고리: (메모리 확인 · 설정 찾기 →) 학습 #n → 평가셋 → 틀린 것 나누기 → 데이터 탓 고치기 → 다음 모델 (지금 칸 강조)
 -->
 <script setup lang="ts">
 import {
@@ -66,13 +66,16 @@ const loopNow = computed(() => {
   const steps = run.value?.steps ?? []
   const current = steps.find((step) => step.status === 'running')
   if (!running.value || !current) return null
-  if (current.key === 'search') return 'search'
+  if (current.key === 'search' || current.key === 'probe') return 'search'
   if (String(current.key).startsWith('fix-')) return 'fix'
   if (current.plan === 'Jev') return 'blame'
   return 'train'
 })
-// 설정 찾기 단계(학습률을 직접 정하지 않았을 때 첫 판 전): 있으면 고리 앞에 한 칸, 도는 동안은 지금 후보 · 진행
-const searchStep = computed(() => (run.value?.steps ?? []).find((step) => step.key === 'search') ?? null)
+// 첫 판 전 단계(메모리 확인 · 설정 찾기): 있으면 고리 앞에 한 칸. 도는 동안은 그 단계의 이름과 지금 후보 · 배치
+const searchStep = computed(() => {
+  const steps = (run.value?.steps ?? []).filter((step) => step.key === 'probe' || step.key === 'search')
+  return steps.find((step) => step.status === 'running') ?? steps[steps.length - 1] ?? null
+})
 const trainingNumber = computed(() => {
   const phase = props.state.progress?.phase ?? ''
   return phase.startsWith('학습 #') ? phase.slice(3) : null
@@ -158,9 +161,9 @@ const STAGES = [
               class="inline-grid size-[22px] place-items-center rounded-full text-[11.5px] font-bold"
               :class="loopNow === 'search' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
             >0</span>
-            <b class="font-[650]">설정 찾기</b>
+            <b class="font-[650]">{{ searchStep.title }}</b>
             <span v-if="loopNow === 'search' && searchStep.plan" class="text-meta font-semibold text-accent-foreground">
-              학습률 {{ searchStep.plan }}
+              {{ searchStep.key === 'search' ? `학습률 ${searchStep.plan}` : searchStep.plan }}
             </span>
           </span>
           <span class="flex min-w-8 flex-1 items-center gap-2 px-2 text-meta text-muted-foreground">

@@ -220,11 +220,13 @@ async def test_resplit_changes_the_share_and_splits_everything_by_rule(client, m
     assert rejected.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
-async def test_training_is_blocked_when_there_is_no_eval_set(client, make_dataset, monkeypatch):
+async def test_training_is_blocked_when_there_is_no_eval_set(
+    client, make_dataset, monkeypatch, tmp_path
+):
     # 준비: 모두 학습 쪽인 데이터셋 (바탕 모델 · 패키지는 있는 것처럼)
     from dent.system import training as system_training
 
-    monkeypatch.setattr(system_training, "base_model_folder", lambda _settings: "/tmp")
+    monkeypatch.setattr(system_training, "base_model_folder", lambda _settings: tmp_path)
     monkeypatch.setattr(system_training, "missing_packages", list)
     rows = [Row(f"문장 {index}", "가" if index % 2 else "나", split="train") for index in range(40)]
     made = await make_dataset("평가셋 없음", rows)

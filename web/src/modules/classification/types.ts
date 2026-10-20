@@ -683,11 +683,11 @@ export type TrainingMinutes = 10 | 30 | 60 | 0
 // 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 export type ModelBucket = 'data' | 'model' | 'unsure'
 
-// 사람이 정할 수 있는 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹
-export type TrainingSettingKey = 'lr' | 'epochs' | 'batch' | 'max_len' | 'folds'
+// 사람이 정할 수 있는 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습률 · 최대 에폭 · 배치 · 겹
+export type TrainingSettingKey = 'lr' | 'epochs' | 'batch' | 'folds'
 
-// 한 판을 학습하는 설정 (학습하는 층 unfreeze는 늘 전체라 고르지 않는다)
-export type TrainingSettings = Record<TrainingSettingKey, number> & { unfreeze: number }
+// 한 판을 학습하는 설정 (학습하는 층 unfreeze는 늘 전체, 최대 길이 max_len은 가장 긴 문장으로 정해 고르지 않는다)
+export type TrainingSettings = Record<TrainingSettingKey, number> & { unfreeze: number; max_len: number }
 
 // POST /classification/datasets/{id}/training. settings는 직접 정한 칸만(없으면 학습 도우미가 모두 정함)
 export interface TrainingCreate {
@@ -728,6 +728,9 @@ export interface TrainingPlanRead {
   search_share: number | null
   // 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
   split_leaks: number
+  // 가장 긴 문장의 토큰 수(특수 토큰 포함)와 잰 방법. 최대 길이는 이보다 조금 크게
+  longest_tokens: number
+  tokens_by: 'tokenizer' | 'chars'
   // 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
   choices: Partial<Record<TrainingSettingKey, number[]>>
   ranges: Record<TrainingSettingKey, [number, number]>

@@ -23,7 +23,6 @@ from dent.system.training import (
     EPOCHS_RANGE,
     FOLDS_RANGE,
     LEARNING_RATE_RANGE,
-    MAX_LEN_RANGE,
 )
 
 # 한 번에 고칠 수 있는 문장 수. 이보다 많은 일은 작업으로 돌려야 API 서버가 버틴다.
@@ -1097,9 +1096,6 @@ class TrainingSettingsInput(BaseModel):
     # 배치 크기
     batch: int | None = Field(default=None, ge=BATCH_RANGE[0], le=BATCH_RANGE[1])
 
-    # 최대 토큰 길이
-    max_len: int | None = Field(default=None, ge=MAX_LEN_RANGE[0], le=MAX_LEN_RANGE[1])
-
     # 교차 예측 겹 수
     folds: int | None = Field(default=None, ge=FOLDS_RANGE[0], le=FOLDS_RANGE[1])
 
@@ -1181,6 +1177,10 @@ class TrainingPlanRead(BaseModel):
 
     # 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
     split_leaks: int
+
+    # 학습에 쓰는 문장 가운데 가장 긴 토큰 수(특수 토큰 포함)와 잰 방법(tokenizer · chars). 최대 길이는 이보다 조금 크게
+    longest_tokens: int
+    tokens_by: str
 
     # 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
     choices: dict[str, list[float]]

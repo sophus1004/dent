@@ -4,9 +4,10 @@
     장치  이 PC의 장치마다 맞음(들어감 · 빠듯 · 안 들어감 · 느림) · 필요 / 여유 메모리 · 모델마다 어림. 학습 도우미가 권한 장치를 먼저 고른다.
           장치 표가 34rem보다 좁으면(도우미 창을 옆에 둘 때) 필요 / 여유 칸을 뺀다.
     시간  상한(10 · 30 · 60분 · 나아지지 않을 때까지). 나아지지 않으면 일찍 끝난다.
-    설정  [자동 | 직접]. 자동은 학습 도우미가 정한 값 한 줄(층은 늘 전체라 칸이 없음, 학습률은 '찾기'), 직접은 칸마다 정하고 옆에 자동 값:
+    설정  [자동 | 직접]. 자동은 학습 도우미가 정한 값 한 줄(층은 늘 전체 · 최대 길이는 가장 긴 문장의 토큰으로 정해 칸이 없음, 학습률은 '찾기'),
+          직접은 칸마다 정하고 옆에 자동 값:
           학습률(찾기 · 후보 넷) · 교차 예측 겹은 몇 가지 가운데
-          고르고, 에폭 · 배치 · 최대 길이는 범위 안의 자연수를 적는다(범위 밖이면 그 칸이 빨갛고 시작을 막는다).
+          고르고, 에폭 · 배치는 범위 안의 자연수를 적는다(범위 밖이면 그 칸이 빨갛고 시작을 막는다).
           직접 정한 값이 바뀌면 GET …/training/plan으로 다시 재 장치마다 메모리 · 시간 어림을 바꾼다. 자동 값과 다른 칸만 보낸다.
           자동 개선은 모든 판이 같은 설정이다(바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
     계획  바탕 모델(전체 층) · 학습률(찾기: 후보를 교차 예측으로 견줌 · 약 n분, 직접이면 그 값) · 평가셋(데이터 쪽 분할, 누수가 있으면
@@ -80,7 +81,7 @@ const WAYS: SegmentedOption<SettingsWay>[] = [
 // 직접 정한 값이 바뀐 뒤 계획을 다시 재기까지 기다리는 시간(밀리초)
 const REPLAN_WAIT_MS = 300
 // 자연수를 적는 칸 (나머지는 몇 가지 가운데 고른다)
-const NUMBER_KEYS: TrainingSettingKey[] = ['epochs', 'batch', 'max_len']
+const NUMBER_KEYS: TrainingSettingKey[] = ['epochs', 'batch']
 
 const mode = ref<TrainingMode>('auto')
 const minutes = ref<TrainingMinutes>(30)
@@ -320,7 +321,6 @@ function start(): void {
                 :aria-invalid="invalidKeys.includes(field.key) || undefined"
                 @update:model-value="onDraft(field.key, $event)"
               />
-              <span v-if="field.key === 'max_len'" class="text-ui text-muted-foreground">토큰</span>
             </span>
             <Segmented v-else v-model="manual[field.key]" :options="optionsOf(field.key)" :label="field.name" />
             <span v-if="invalidKeys.includes(field.key)" class="text-meta font-semibold text-danger-ink" data-setting-invalid>
@@ -362,7 +362,18 @@ function start(): void {
             <RouterLink class="text-primary hover:underline" :to="dataRoute(datasetId, { problem: 'split_leak' })">보기</RouterLink>
           </template>
         </span></li>
-        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">3</span><span>{{ effective.folds }}겹 교차 예측 · 최대 {{ effective.max_len }}토큰 · 배치 {{ effective.batch }} · 에폭은 검증 손실로 멈춤(최대 {{ effective.epochs }})</span></li>
+        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">3</span><span>{{ effective.folds }}겹 교차 예측 · 배치 {{ effective.batch }} · 에폭은 검증 손실로 멈춤(최대 {{ effective.epochs }})</span></li>
+        <li class="flex gap-2" data-plan-length>
+          <span class="text-meta font-semibold text-muted-foreground">·</span>
+          <span>
+            최대 <b class="font-semibold">{{ effective.max_len }}토큰</b> · 가장 긴 문장 {{ fmt(plan.longest_tokens) }}토큰보다 조금 크게
+            <template v-if="plan.tokens_by === 'chars'"> · 글자 수 어림</template>
+          </span>
+        </li>
+        <li class="flex gap-2" data-plan-probe>
+          <span class="text-meta font-semibold text-muted-foreground">·</span>
+          <span>메모리 확인 · 가장 긴 {{ effective.batch }}문장으로 두 걸음 먼저 · 모자라면 배치 반으로</span>
+        </li>
         <li v-if="mode === 'auto'" class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">4</span><span>틀린 것을 데이터 탓 · 모델 탓 · 애매로 · 데이터 탓 절반까지 고치고 다시 학습</span></li>
         <li v-if="mode === 'auto'" class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">5</span><span>나빠지면 그 고치기를 되돌림 · 애매는 사람 확인 · 영구 삭제 없음</span></li>
       </ol>

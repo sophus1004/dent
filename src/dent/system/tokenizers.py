@@ -107,6 +107,11 @@ def count_conversations(path: Path, conversations: list[list[dict[str, Any]]]) -
     return counts
 
 
+def count_texts(path: Path, texts: list[str]) -> list[int]:
+    """글마다 토큰 수 (시작 · 끝 같은 특수 토큰 포함: 모델에 들어가는 길이 그대로)."""
+    return [len(encoded.ids) for encoded in load(path).encode_batch(texts, add_special_tokens=True)]
+
+
 def count_text(path: Path, text: str) -> int:
     """글 하나의 토큰 수 (특수 토큰 없이). 인코더의 최대 길이 · 청크 크기를 잴 때 쓴다."""
     return len(load(path).encode(text, add_special_tokens=False).ids)

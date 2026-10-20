@@ -5,6 +5,7 @@
 학습 프로세스는 PyTorch 없이 도는 가짜다: '엉뚱'이 든 문장(라벨 가, 사실은 나)을 '나' 0.95로 예측하고,
 평가셋에서는 회차마다 정해 둔 수만큼(DENT_FAKE_EVAL_WRONG) 다른 라벨로 틀린다. Jev는 '엉뚱'이면 '나' 0.9를 고른다.
 설정 찾기(final=false)는 회차로 세지 않고, 돈 겹의 예측만 내며 DENT_FAKE_BEST_LR이 아닌 학습률은 몇 줄을 더 틀린다.
+메모리 확인(probe)은 배치가 DENT_FAKE_PROBE_MAX_BATCH보다 크면 모자람(ok false)을 낸다.
 """
 
 import json
@@ -55,6 +56,14 @@ from pathlib import Path
 spec_path = Path(sys.argv[1])
 spec = json.loads(spec_path.read_text())
 state = Path(os.environ["DENT_FAKE_TRAINER_DIR"])
+if spec.get("probe"):
+    limit = int(os.environ.get("DENT_FAKE_PROBE_MAX_BATCH") or 0)
+    ok = not limit or spec["batch"] <= limit
+    (state / "probes").open("a").write(f"{spec['batch']}:{int(ok)} ")
+    (spec_path.parent / "result.json").write_text(json.dumps({
+        "ok": ok, "peak_bytes": 1024, "tokens": spec["max_len"] - 2, "seconds": 1.0,
+    }))
+    sys.exit(0)
 final = spec.get("final", True)
 folds_to_run = spec.get("folds_to_run")
 counter = state / "count"
@@ -304,7 +313,7 @@ async def test_manual_settings_reach_the_trainer_and_the_model_record(
     # 준비: 층 · 학습률 · 에폭 · 배치 · 길이 · 겹을 직접 정하고 한 번 학습
     made = await make_dataset("학습", ROWS)
     schedule(monkeypatch, tmp_path, "1")
-    manual = {"lr": 3e-5, "epochs": 3, "batch": 8, "max_len": 128, "folds": 3}
+    manual = {"lr": 3e-5, "epochs": 3, "batch": 8, "folds": 3}
     run_id = await _start(client, made.dataset.id, mode="once", settings=manual)
 
     # 실행
@@ -389,11 +398,11 @@ async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
     # 준비
     made = await make_dataset("학습", ROWS)
 
-    # 실행: 자동 계획, 작은 배치 · 적은 에폭으로 직접 정한 계획, 긴 길이로 직접 정한 계획
+    # 실행: 자동 계획, 작은 배치 · 적은 에폭으로 직접 정한 계획, 많은 에폭으로 직접 정한 계획
     url = f"{API}/datasets/{made.dataset.id}/training/plan"
     auto = await client.get(url)
     fewer = await client.get(url, params={"batch": 8, "epochs": 3})
-    longer = await client.get(url, params={"max_len": 512})
+    longer = await client.get(url, params={"epochs": 20})
 
     # 확인: 직접 정한 칸만 바뀌고, 메모리 · 시간 어림이 그만큼 줄거나 는다
     assert auto.status_code == fewer.status_code == longer.status_code == status.HTTP_200_OK
@@ -409,7 +418,7 @@ async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
 
     assert cpu_row(fewer_plan)["need_bytes"] < cpu_row(auto_plan)["need_bytes"]
     assert cpu_row(fewer_plan)["seconds"] < cpu_row(auto_plan)["seconds"]
-    assert cpu_row(longer_plan)["need_bytes"] > cpu_row(auto_plan)["need_bytes"]
+    assert cpu_row(longer_plan)["need_bytes"] == cpu_row(auto_plan)["need_bytes"]
     assert cpu_row(longer_plan)["seconds"] > cpu_row(auto_plan)["seconds"]
     manual_plan = longer_plan
     assert set(manual_plan["choices"]) == {"lr", "folds"}
@@ -433,7 +442,7 @@ def test_device_plan_trains_all_layers_and_marks_a_small_gpu_as_not_fitting():
     ]
 
     # 실행
-    rows, device_auto = training.device_plan(devices, pool_rows=1_000, longest_chars=60, manual={})
+    rows, device_auto = training.device_plan(devices, pool_rows=1_000, longest_tokens=60, manual={})
 
     # 확인: 어느 장치든 전체 층이고, 전체가 안 들어가는 작은 GPU는 '안 들어감', 큰 GPU를 권한다
     by_key = {row.key: row for row in rows}
@@ -495,6 +504,72 @@ async def test_training_rows_split_the_same_text_the_same_way_in_another_dataset
     # 확인: 평가셋 · 겹이 문장 번호가 아니라 글로 정해진다
     assert {row.text: row.split for row in rows_one} == {row.text: row.split for row in rows_two}
     assert any(row.split < 0 for row in rows_one)
+
+
+async def test_probe_halves_the_auto_batch_until_it_fits(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 배치 8까지만 들어가는 장치처럼 둔다(cpu 자동 배치 16)
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    monkeypatch.setenv("DENT_FAKE_PROBE_MAX_BATCH", "8")
+    run_id = await _start(client, made.dataset.id, mode="once", settings={"lr": 2e-5})
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 16에서 모자라 8로 다시 보고, 그 배치로 학습했다
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert model.settings["batch"] == 8
+    assert model.settings["memory"]["halved"] == 1
+    probes = (tmp_path / "fake-trainer" / "probes").read_text().split()
+    assert probes == ["16:0", "8:1"]
+
+
+async def test_probe_stops_the_run_when_a_hand_set_batch_does_not_fit(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 배치를 직접 32로 정했는데 8까지만 들어간다
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    monkeypatch.setenv("DENT_FAKE_PROBE_MAX_BATCH", "8")
+    run_id = await _start(client, made.dataset.id, mode="once", settings={"lr": 2e-5, "batch": 32})
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 판을 만들지 않고 까닭과 함께 실패한다
+    run = await helper_service.get_run(db_session, run_id=run_id)
+    assert run.status == HelperRunStatus.FAILED
+    assert "장치 메모리가 모자랍니다" in (run.error or "")
+    assert await system_training.list_models(db_session, dataset_id=made.dataset.id) == []
+
+
+def test_max_len_comes_from_the_longest_sentence_in_tokens(monkeypatch, tmp_path):
+    # 준비: 낱말 하나가 토큰 하나인 토크나이저와 가장 긴 문장 20낱말
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    words = [f"w{index}" for index in range(30)]
+    tokenizer = Tokenizer(
+        WordLevel({word: index for index, word in enumerate(words)}, unk_token="w0")
+    )
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    monkeypatch.setattr(system_training, "base_model_folder", lambda _settings: tmp_path)
+    rows = [
+        training.TrainingRow(record_id=1, text=" ".join(words[:5]), label_id=1, split=0),
+        training.TrainingRow(record_id=2, text=" ".join(words[:20]), label_id=1, split=0),
+    ]
+
+    # 실행
+    longest, measured_by = training.longest_tokens(rows)
+
+    # 확인: 20토큰 → 조금 크게 8의 배수(24)
+    assert (longest, measured_by) == (20, "tokenizer")
+    assert training.max_len_for(longest) == 24
+    assert training.max_len_for(100_000) == training.MODEL_MAX_TOKENS
 
 
 # ---------- 시작 조건 ----------
