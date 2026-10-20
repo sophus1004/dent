@@ -4,7 +4,8 @@
 사람은 장치(와 시간)를 고르고, 설정(학습하는 층 · 학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹)은 학습 도우미에 맡기거나
 칸마다 직접 정한다(직접 정한 칸만 사람의 값, 나머지는 학습 도우미의 값). 자동 개선은 모든 판이 같은 설정이다:
 데이터와 설정을 한 회차에 함께 바꾸면 점수가 바뀐 까닭을 가를 수 없다. 학습 도우미가 정하는 것:
-- 바탕 모델: 내장 임베딩 모델 bge-m3(이 PC의 파일)의 위 UNFREEZE_LAYERS층과 분류 머리를 미세 조정한다.
+- 바탕 모델: 내장 임베딩 모델 bge-m3(이 PC의 파일)의 전체 층과 분류 머리를 미세 조정한다(임베딩은 얼림).
+  고른 장치에 들어가지 않으면 학습하는 층을 LAYER_STEPS 차례로 줄인다.
 - 나누기: 묶음(같은 글 · 근접 중복, 내보내기의 group과 같다)째 해시로 잠근 평가셋 15%를 떼고 나머지를 겹으로 나눈다.
   저장하지 않고 학습할 때마다 같은 결과가 나온다(system/training). 평가셋은 두 도우미 모두 보지 않는다.
 - 에폭: 겹마다 검증 손실이 나빠지면 멈추고, 마지막 학습은 겹들이 고른 에폭(중간값)만큼 한다.
@@ -48,6 +49,7 @@ from dent.modules.classification.models import (
     Record,
 )
 from dent.system import connections, embedding, jev, jobs
+from dent.system import devices as devices_service
 from dent.system import helper as helper_service
 from dent.system import training as training_service
 from dent.system.agent import end_run
@@ -120,8 +122,11 @@ MIN_TRAIN_ROWS = 30
 MIN_LABELS = 2
 
 # 학습 도우미가 정하는 설정 (사람이 직접 정하면 그 칸은 사람의 값을 쓴다)
-UNFREEZE_LAYERS = 4
-LEARNING_RATE = 5e-5
+# 학습하는 층: 전체부터, 그 장치에 들어가지 않으면 이 차례로 줄인다(작은 GPU에서도 CPU로 밀리지 않게).
+LAYER_STEPS = (training_service.BASE_MODEL_LAYERS, 8, 4, 2)
+# 학습률: 큰 인코더(XLM-R large)를 전체 미세 조정할 때 흔히 쓰는 범위(1e-5 ~ 3e-5) 안의 값.
+# 고객 문의 600문장 · 전체 층에서 5e-5는 평가셋 97.8%, 2e-5는 100%(89문장)였다.
+LEARNING_RATE = 2e-5
 MAX_EPOCHS = 6
 EARLY_STOP_PATIENCE = 1
 SPLIT_SEED = 42
@@ -137,29 +142,45 @@ MAX_MAX_LEN = 256
 
 # 학습 설정의 칸. 이름은 학습 프로세스에 넘기는 설정 · 판의 settings와 같다.
 SETTING_KEYS = ("unfreeze", "lr", "epochs", "batch", "max_len", "folds")
-# 직접 정할 때 화면이 보이는 값 (학습 도우미가 정한 값이 여기 없으면 화면이 그 값도 함께 보인다)
+# 직접 정할 때 고르는 값: 층 · 학습률 · 겹은 몇 가지 가운데 고르고(학습 도우미가 정한 값이 여기 없으면
+# 화면이 그 값도 함께 보인다), 에폭 · 배치 · 최대 길이는 범위 안의 자연수를 적는다.
 SETTING_CHOICES: dict[str, tuple[float, ...]] = {
     "unfreeze": (2, 4, 8, training_service.BASE_MODEL_LAYERS),
     "lr": (1e-5, 2e-5, 5e-5, 1e-4),
-    "epochs": (3, 6, 10),
-    "batch": (8, 16, 32),
-    "max_len": (64, 128, 256, 512),
     "folds": (3, 5),
 }
+# 칸마다 받는 범위 (넘으면 422, 화면도 같은 범위로 막는다)
+SETTING_RANGES: dict[str, tuple[float, float]] = {
+    "unfreeze": (1, training_service.BASE_MODEL_LAYERS),
+    "lr": training_service.LEARNING_RATE_RANGE,
+    "epochs": training_service.EPOCHS_RANGE,
+    "batch": training_service.BATCH_RANGE,
+    "max_len": training_service.MAX_LEN_RANGE,
+    "folds": training_service.FOLDS_RANGE,
+}
 
-# 어림: 최대 길이 ESTIMATE_BASE_LEN토큰인 문장 하나 · 에폭 하나에 걸리는 초 (bge-m3 위 4층).
+# 어림: 최대 길이 ESTIMATE_BASE_LEN토큰인 문장 하나 · 에폭 하나에 걸리는 초 (bge-m3 위 ESTIMATE_BASE_LAYERS층).
 # mps는 Apple M4에서 잰 값(백과 문장 1,057줄 · 최대 65토큰 · 5겹: 327초), cuda는 그 1/3, cpu는 10배 남짓.
 # 걸리는 시간은 최대 길이에 거의 비례해 그 비로 늘린다. 앞으로 가기는 모든 층을, 뒤로 가기(앞으로의 약 두 배)는
-# 학습하는 층만 지나므로 층 수는 (전체 층 + 2 × 학습하는 층)의 비로 늘린다. 배치 크기는 장치마다 달라 넣지 않았다.
+# 학습하는 층만 지나므로 층 수는 (전체 층 + 2 × 학습하는 층)의 비로 늘린다(M4 고객 문의 600문장: 위 4층 153초 ·
+# 전체 335초, 비 2.19 · 공식 2.25). 배치 크기는 장치마다 달라 넣지 않았다.
 SECONDS_PER_ROW_EPOCH = {"cuda": 0.003, "mps": 0.009, "cpu": 0.1}
 ESTIMATE_BASE_LEN = 32
-# 어림에 쓰는 평균 에폭 수 · 불러오기 · Jev 몫(초)
-ESTIMATE_EPOCHS = 3.5
+ESTIMATE_BASE_LAYERS = 4
+# 어림에 쓰는 평균 에폭 수(조기 종료 포함, 잰 겹들의 2 ~ 6 · 전체 층 학습률 2e-5는 4 ~ 6) · 불러오기 · Jev 몫(초)
+ESTIMATE_EPOCHS = 4.5
 ESTIMATE_OVERHEAD_S = 20
 
-# 필요한 메모리 어림: 바탕 모델 파일 × (1 + 학습하는 층 수 × 이 몫). 위 4층일 때 1.7배(학습할 층의 기울기 ·
-# 옵티마이저 · 활성값 몫)로 잡은 것을 층마다로 나눴다.
-MEMORY_PER_LAYER = 0.175
+# 필요한 메모리 어림 = 바탕 모델 파일 × MEMORY_BASE_SHARE(무게 · 앞으로 가기 · 장치 할당 여유)
+#   + 학습하는 층마다 (기울기 · AdamW 두 모멘트 = 층의 변수 × 12바이트 + 활성값 = 토큰(배치 × 최대 길이) × 바이트).
+# 층의 변수는 XLM-R large 한 층(어텐션 4h² + 피드포워드 8h², h = 1024)이다. 바탕 몫과 토큰마다의 활성값은 M4에서 잰
+# 최대 메모리(고객 문의 600문장, 배치 32 · 36토큰: 위 4층 6.1GiB · 전체 24층 13.0GiB)에 맞췄다. 토큰마다의 값은 fp32
+# 트랜스포머 층의 흔한 이론 어림(약 68h바이트)의 2.7배인데, Apple GPU 할당자가 에폭마다 캐시를 더 잡기 때문이다
+# (같은 전체 층을 학습률만 바꿔 에폭이 더 돌았을 때 10.1 → 13.0GiB).
+MEMORY_BASE_SHARE = 2.22
+LAYER_PARAMETERS = 12 * 1024 * 1024
+OPTIMIZER_BYTES_PER_PARAMETER = 12
+ACTIVATION_BYTES_PER_TOKEN = 186 * 1024
 
 # 진행을 작업 기록에 적는 간격(초)
 PROGRESS_WRITE_S = 2.0
@@ -239,8 +260,8 @@ class TrainingPlan:
     settings: TrainingSettings
     auto: TrainingSettings
     manual: list[str]
-    # 장치마다 학습 도우미가 정하는 배치 크기 (배치만 장치에 따라 다르다)
-    auto_batch: dict[str, int]
+    # 장치마다 학습 도우미의 설정 (학습하는 층은 장치 메모리, 배치는 장치 종류에 따라 다르다)
+    device_auto: dict[str, TrainingSettings]
     devices: list[training_service.DeviceFit]
     # 시작할 수 없는 까닭. 시작할 수 있으면 None
     blocked: str | None
@@ -292,7 +313,7 @@ def estimate_seconds(pool_rows: int, *, settings: TrainingSettings) -> dict[str,
     row_epochs = pool_rows * epochs * ((settings.folds - 1) + 1)
     length_ratio = settings.max_len / ESTIMATE_BASE_LEN
     layers = training_service.BASE_MODEL_LAYERS
-    depth_ratio = (layers + 2 * settings.unfreeze) / (layers + 2 * UNFREEZE_LAYERS)
+    depth_ratio = (layers + 2 * settings.unfreeze) / (layers + 2 * ESTIMATE_BASE_LAYERS)
     return {
         kind: round(row_epochs * per_row * length_ratio * depth_ratio + ESTIMATE_OVERHEAD_S)
         for kind, per_row in SECONDS_PER_ROW_EPOCH.items()
@@ -301,14 +322,24 @@ def estimate_seconds(pool_rows: int, *, settings: TrainingSettings) -> dict[str,
 
 def need_bytes(settings: TrainingSettings) -> int:
     """학습에 필요한 장치 메모리 어림(바이트)."""
-    return round(training_service.base_model_bytes() * (1 + MEMORY_PER_LAYER * settings.unfreeze))
+    per_layer = (
+        LAYER_PARAMETERS * OPTIMIZER_BYTES_PER_PARAMETER
+        + ACTIVATION_BYTES_PER_TOKEN * settings.batch * settings.max_len
+    )
+    base = training_service.base_model_bytes() * MEMORY_BASE_SHARE
+    return round(base + per_layer * settings.unfreeze)
 
 
-def auto_settings(*, pool_rows: int, longest_chars: int, device: str | None) -> TrainingSettings:
-    """학습 도우미가 정하는 설정: 데이터 크기(겹) · 가장 긴 문장(최대 길이) · 장치(배치)로 정한다."""
+def auto_settings(
+    *, pool_rows: int, longest_chars: int, device: str | None, layers: int = LAYER_STEPS[0]
+) -> TrainingSettings:
+    """학습 도우미가 정하는 설정: 데이터 크기(겹) · 가장 긴 문장(최대 길이) · 장치(배치)로 정한다.
+
+    학습하는 층(layers)은 장치 메모리를 본 device_plan이 정해 넘긴다(기본은 전체).
+    """
     kind = (device or "cuda").split(":", 1)[0]
     return TrainingSettings(
-        unfreeze=UNFREEZE_LAYERS,
+        unfreeze=layers,
         lr=LEARNING_RATE,
         epochs=MAX_EPOCHS,
         batch=BATCH_BY_KIND.get(kind, BATCH_BY_KIND["cpu"]),
@@ -327,6 +358,42 @@ def apply_manual(auto: TrainingSettings, manual: dict[str, Any] | None) -> Train
     return replace(auto, **chosen)
 
 
+def device_plan(
+    devices: list[devices_service.Device],
+    *,
+    pool_rows: int,
+    longest_chars: int,
+    manual: dict[str, Any],
+) -> tuple[list[training_service.DeviceFit], dict[str, TrainingSettings]]:
+    """장치마다 맞음 · 어림과 학습 도우미의 설정.
+
+    학습하는 층은 그 장치에 들어가는 한 많이(전체부터 LAYER_STEPS 차례로) 정한다. 사람이 다른 칸을 직접 정했으면
+    그 값으로 메모리를 잰다. 맞음 · 어림은 사람이 정한 칸까지 넣은 이번 학습의 설정으로 잰다.
+    """
+    others = {key: value for key, value in manual.items() if key != "unfreeze"}
+    rows: list[training_service.DeviceFit] = []
+    device_auto: dict[str, TrainingSettings] = {}
+    for device in devices:
+        for layers in LAYER_STEPS:
+            auto = auto_settings(
+                pool_rows=pool_rows, longest_chars=longest_chars, device=device.key, layers=layers
+            )
+            if training_service.fit_of(device, need_bytes(apply_manual(auto, others))) != "no":
+                break
+        device_auto[device.key] = auto
+        chosen = apply_manual(auto, manual)
+        kind = device.key.split(":", 1)[0]
+        seconds = estimate_seconds(pool_rows, settings=chosen)
+        rows.append(
+            training_service.device_fit(
+                device,
+                need_bytes=need_bytes(chosen),
+                seconds=seconds.get(kind, seconds["cpu"]),
+            )
+        )
+    return training_service.with_recommended(rows), device_auto
+
+
 async def training_plan(
     db: AsyncSession,
     *,
@@ -336,7 +403,7 @@ async def training_plan(
 ) -> TrainingPlan:
     """학습 도우미의 계획. 데이터셋이 없으면 NotFoundError.
 
-    manual은 사람이 직접 정한 칸(없으면 모두 자동), device는 고른 장치(없으면 권한 장치로 배치를 정한다).
+    manual은 사람이 직접 정한 칸(없으면 모두 자동), device는 고른 장치(없으면 권한 장치의 설정을 보인다).
     """
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     settings = get_settings()
@@ -345,13 +412,13 @@ async def training_plan(
     longest = max((len(row.text) for row in rows), default=0)
     labels = len({row.label_id for row in rows})
     base_ready = training_service.base_model_folder(settings) is not None
-    # 메모리 · 시간 어림은 장치와 상관없는 칸(층 · 길이 · 에폭 · 겹)으로 재고, 배치는 권한 장치로 정한다.
-    chosen = apply_manual(auto_settings(pool_rows=pool, longest_chars=longest, device=None), manual)
-    fits = training_service.device_fits(
-        need_bytes=need_bytes(chosen), seconds_by_kind=estimate_seconds(pool, settings=chosen)
+    fits, device_auto = device_plan(
+        devices_service.list_devices(), pool_rows=pool, longest_chars=longest, manual=manual or {}
     )
     recommended = next((row.key for row in fits if row.recommended), None)
-    auto = auto_settings(pool_rows=pool, longest_chars=longest, device=device or recommended)
+    auto = device_auto.get(device or recommended or "") or auto_settings(
+        pool_rows=pool, longest_chars=longest, device=device
+    )
     missing = training_service.missing_packages()
     blocked = None
     if not base_ready:
@@ -369,10 +436,7 @@ async def training_plan(
         settings=apply_manual(auto, manual),
         auto=auto,
         manual=[key for key in SETTING_KEYS if (manual or {}).get(key) is not None],
-        auto_batch={
-            row.key: auto_settings(pool_rows=pool, longest_chars=longest, device=row.key).batch
-            for row in fits
-        },
+        device_auto=device_auto,
         devices=fits,
         blocked=blocked,
     )
@@ -406,7 +470,7 @@ async def start_training(
     자동 개선인데 Jev가 없으면 InvalidInputError, 도우미(데이터 · 학습)가 도는 중이면 ConflictError.
     """
     manual = {key: value for key, value in (manual or {}).items() if value is not None}
-    plan = await training_plan(db, dataset_id=dataset_id, manual=manual)
+    plan = await training_plan(db, dataset_id=dataset_id, manual=manual, device=device)
     if plan.blocked is not None:
         raise InvalidInputError(plan.blocked)
     fit = next((row for row in plan.devices if row.key == device), None)
@@ -435,7 +499,9 @@ async def start_training(
             "device": device,
             "mode": mode,
             "minutes": minutes,
-            "settings": manual,
+            # 시작할 때 정한 설정(그 장치에서 학습 도우미의 값 + 직접 정한 칸). 모든 판이 이 설정이다.
+            "settings": asdict(plan.settings),
+            "manual": plan.manual,
         },
         dataset_id=dataset_id,
     )
@@ -639,14 +705,17 @@ class TrainingLoop:
         device: str,
         mode: str,
         minutes: int,
-        manual: dict[str, Any],
+        chosen: TrainingSettings,
+        manual_keys: list[str],
         jev_connection: Any,
         jev_transport: httpx.AsyncBaseTransport | None,
         command: list[str] | None,
     ) -> None:
         self.db = db
-        # 사람이 직접 정한 설정 칸. 자동 개선의 모든 판이 같은 설정이다(바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
-        self.manual = manual
+        # 시작할 때 정한 설정과 사람이 직접 정한 칸. 자동 개선의 모든 판이 같은 설정이다
+        # (바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
+        self.chosen = chosen
+        self.manual_keys = manual_keys
         self.run_id = run.id
         self.dataset_id = run.dataset_id
         self.job_id = job_id
@@ -770,18 +839,18 @@ class TrainingLoop:
         return ""
 
     async def _plan(self) -> None:
+        chosen = self.chosen
         plan = await training_plan(
-            self.db, dataset_id=self.dataset_id, manual=self.manual, device=self.device
+            self.db, dataset_id=self.dataset_id, manual=asdict(chosen), device=self.device
         )
         fit = next((row for row in plan.devices if row.key == self.device), None)
         minutes = f"{self.minutes}분" if self.minutes else "나아지지 않을 때까지"
         mode = "자동 개선" if self.mode == MODE_AUTO else "한 번 학습"
         estimate = f"약 {math.ceil((fit.seconds if fit else 0) / 60)}분" if fit else "—"
         await self.update_step(PLAN_KEY, status="running")
-        chosen = plan.settings
         who = (
-            f"직접 {len(plan.manual)}칸 · 나머지 학습 도우미"
-            if plan.manual
+            f"직접 {len(self.manual_keys)}칸 · 나머지 학습 도우미"
+            if self.manual_keys
             else "설정 모두 학습 도우미"
         )
         await self.say(
@@ -804,16 +873,9 @@ class TrainingLoop:
         await self.add_step(
             key, f"학습 #{number}", stage=round_no, stage_title=stage_title, who=WHO_TRAINING
         )
-        rows = await training_rows(self.db, dataset_id=self.dataset_id, folds=FOLDS_SMALL)
+        chosen = self.chosen
+        rows = await training_rows(self.db, dataset_id=self.dataset_id, folds=chosen.folds)
         pool_count = sum(1 for row in rows if row.split >= 0)
-        auto = auto_settings(
-            pool_rows=pool_count,
-            longest_chars=max((len(row.text) for row in rows), default=0),
-            device=self.device,
-        )
-        chosen = apply_manual(auto, self.manual)
-        if chosen.folds != FOLDS_SMALL:
-            rows = await training_rows(self.db, dataset_id=self.dataset_id, folds=chosen.folds)
         label_ids = sorted({row.label_id for row in rows})
         index_of = {label_id: index for index, label_id in enumerate(label_ids)}
         settings = {
@@ -822,7 +884,7 @@ class TrainingLoop:
             "seed": SPLIT_SEED,
             "eval_share": training_service.EVAL_SHARE_PERCENT,
             # 사람이 직접 정한 칸 (모델 탭의 설정 카드가 '직접'으로 보인다)
-            "manual": [key for key in SETTING_KEYS if key in self.manual],
+            "manual": [key for key in SETTING_KEYS if key in self.manual_keys],
         }
         model = TrainedModel(
             dataset_id=self.dataset_id,
@@ -912,6 +974,8 @@ class TrainingLoop:
                 "best_epochs": result.get("best_epochs") or [],
                 "final_epochs": result.get("final_epochs"),
                 "seconds": result.get("seconds"),
+                # 학습하는 동안 장치가 가장 많이 쓴 메모리(바이트, CPU는 0)
+                "peak_bytes": result.get("peak_bytes"),
                 "train_accuracy": result.get("train_accuracy"),
                 "train_minus_eval": round(
                     float(result.get("train_accuracy") or 0) - metrics["accuracy"], 4
@@ -1374,11 +1438,15 @@ async def run_training(
     device: str,
     mode: str,
     minutes: int,
-    manual: dict[str, Any] | None = None,
+    settings: dict[str, Any],
+    manual_keys: list[str] | None = None,
     jev_transport: httpx.AsyncBaseTransport | None = None,
     command: list[str] | None = None,
 ) -> None:
-    """학습 도우미 실행 한 번을 끝까지 돈다. 멈춤 · 끝내기 · 실패는 실행 상태와 알림으로 남긴다."""
+    """학습 도우미 실행 한 번을 끝까지 돈다. settings는 시작할 때 정한 설정(모든 판이 같다).
+
+    멈춤 · 끝내기 · 실패는 실행 상태와 알림으로 남긴다.
+    """
     run = await helper_service.get_run(db, run_id=run_id)
     if run.status != HelperRunStatus.RUNNING:
         return
@@ -1390,7 +1458,8 @@ async def run_training(
         device=device,
         mode=mode,
         minutes=minutes,
-        manual=manual or {},
+        chosen=TrainingSettings(**{key: settings[key] for key in SETTING_KEYS}),
+        manual_keys=list(manual_keys or []),
         jev_connection=jev_connection,
         jev_transport=jev_transport,
         command=command,

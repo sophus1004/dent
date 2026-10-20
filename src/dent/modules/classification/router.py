@@ -720,8 +720,11 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         settings=TrainingSettingsRead(**vars(plan.settings)),
         auto=TrainingSettingsRead(**vars(plan.auto)),
         manual=plan.manual,
-        auto_batch=plan.auto_batch,
+        device_auto={
+            key: TrainingSettingsRead(**vars(value)) for key, value in plan.device_auto.items()
+        },
         choices={key: list(values) for key, values in training_service.SETTING_CHOICES.items()},
+        ranges={key: list(values) for key, values in training_service.SETTING_RANGES.items()},
         devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
         blocked=plan.blocked,
     )

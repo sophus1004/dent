@@ -1134,11 +1134,12 @@ class TrainingPlanRead(BaseModel):
     auto: TrainingSettingsRead
     manual: list[str]
 
-    # 장치마다 학습 도우미가 정하는 배치 크기 (배치만 장치에 따라 다르다)
-    auto_batch: dict[str, int]
+    # 장치마다 학습 도우미의 설정 (학습하는 층은 장치 메모리, 배치는 장치 종류에 따라 다르다)
+    device_auto: dict[str, TrainingSettingsRead]
 
-    # 직접 정할 때 칸마다 화면이 보이는 값
+    # 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
     choices: dict[str, list[float]]
+    ranges: dict[str, list[float]]
 
     # 장치마다 맞음 · 어림
     devices: list[DeviceFitRead]

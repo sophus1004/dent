@@ -54,6 +54,11 @@ SPLIT_HASH_DIGITS = 12
 # 장치 맞음: 여유 메모리가 필요한 양의 이 배수 이상이면 '들어감', 필요한 양 이상이면 '빠듯'
 FIT_MARGIN = 1.25
 
+# Apple GPU는 CPU와 메모리를 함께 쓰고 macOS가 압축 · 스왑으로 자리를 만든다. 여유 메모리가 모자라도 GPU가 쓸 수 있는 한도
+# (전체 메모리의 이 몫, M4 24GB에서 잰 Metal의 권장 작업 크기 17.8GB) 안이면 '빠듯'으로 본다.
+# 여유 8.9GB일 때 전체 층 학습(최대 10.1GB)이 문제없이 돌았다.
+MPS_WORKING_SET_SHARE = 0.74
+
 # 학습 프로세스가 진행을 내지 않고 이만큼 지나면 멈춘 것으로 본다(초). 모델을 불러오는 데 오래 걸릴 수 있다.
 TRAINER_SILENCE_TIMEOUT_S = 900.0
 
@@ -179,40 +184,37 @@ def base_model_bytes() -> int:
     return sum(item.size for item in embedded_models.CATALOG[BASE_MODEL_KEY].files)
 
 
-def device_fits(
-    *,
-    need_bytes: int,
-    seconds_by_kind: dict[str, int],
-    devices: list[devices_service.Device] | None = None,
-) -> list[DeviceFit]:
-    """이 PC의 장치마다 맞음과 어림. 들어가는 GPU 가운데 여유 메모리가 가장 큰 것을 권한다(없으면 CPU).
+def fit_of(device: devices_service.Device, need_bytes: int) -> str:
+    """장치 하나에 학습이 들어가는지: fits(들어감) · tight(빠듯) · no(안 들어감) · slow(CPU)."""
+    if not device.is_gpu:
+        return "slow"
+    if device.free_bytes is None or device.free_bytes >= need_bytes * FIT_MARGIN:
+        return "fits"
+    if device.free_bytes >= need_bytes:
+        return "tight"
+    is_within_apple_limit = (
+        device.key == "mps"
+        and device.total_bytes is not None
+        and need_bytes <= device.total_bytes * MPS_WORKING_SET_SHARE
+    )
+    return "tight" if is_within_apple_limit else "no"
 
-    seconds_by_kind: 장치 종류(cuda · mps · cpu)마다 모델 하나 학습의 어림(초).
-    """
-    found = devices if devices is not None else devices_service.list_devices()
-    rows: list[DeviceFit] = []
-    for device in found:
-        kind = device.key.split(":", 1)[0]
-        seconds = seconds_by_kind.get(kind, seconds_by_kind.get("cpu", 0))
-        if not device.is_gpu:
-            fit = "slow"
-        elif device.free_bytes is None or device.free_bytes >= need_bytes * FIT_MARGIN:
-            fit = "fits"
-        elif device.free_bytes >= need_bytes:
-            fit = "tight"
-        else:
-            fit = "no"
-        rows.append(
-            DeviceFit(
-                key=device.key,
-                label=device.label,
-                name=device.name,
-                fit=fit,
-                need_bytes=need_bytes,
-                free_bytes=device.free_bytes,
-                seconds=seconds,
-            )
-        )
+
+def device_fit(device: devices_service.Device, *, need_bytes: int, seconds: int) -> DeviceFit:
+    """장치 하나의 맞음과 어림 (권함은 with_recommended가 정한다)."""
+    return DeviceFit(
+        key=device.key,
+        label=device.label,
+        name=device.name,
+        fit=fit_of(device, need_bytes),
+        need_bytes=need_bytes,
+        free_bytes=device.free_bytes,
+        seconds=seconds,
+    )
+
+
+def with_recommended(rows: list[DeviceFit]) -> list[DeviceFit]:
+    """들어가는 GPU 가운데 여유 메모리가 가장 큰 것을 권한 목록(없으면 CPU)."""
     gpus = [row for row in rows if row.fit in ("fits", "tight")]
     pick = max(gpus, key=lambda row: (row.fit == "fits", row.free_bytes or 0), default=None)
     pick = pick or next((row for row in rows if row.key == "cpu"), None)
@@ -220,6 +222,28 @@ def device_fits(
         DeviceFit(**{**row.__dict__, "recommended": pick is not None and row.key == pick.key})
         for row in rows
     ]
+
+
+def device_fits(
+    *,
+    need_bytes: int,
+    seconds_by_kind: dict[str, int],
+    devices: list[devices_service.Device] | None = None,
+) -> list[DeviceFit]:
+    """이 PC의 장치마다 맞음과 어림(모든 장치가 같은 필요 메모리일 때). 권하는 장치는 with_recommended.
+
+    seconds_by_kind: 장치 종류(cuda · mps · cpu)마다 모델 하나 학습의 어림(초).
+    """
+    found = devices if devices is not None else devices_service.list_devices()
+    rows = [
+        device_fit(
+            device,
+            need_bytes=need_bytes,
+            seconds=seconds_by_kind.get(device.key.split(":", 1)[0], seconds_by_kind.get("cpu", 0)),
+        )
+        for device in found
+    ]
+    return with_recommended(rows)
 
 
 # ---------- 모델 판 ----------

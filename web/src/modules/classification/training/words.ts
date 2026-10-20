@@ -23,7 +23,7 @@ export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
   { key: 'epochs', name: '최대 에폭' },
   { key: 'batch', name: '배치' },
   { key: 'max_len', name: '최대 길이' },
-  { key: 'folds', name: '겹' },
+  { key: 'folds', name: '교차 예측' },
 ]
 
 /** 설정 값 하나의 글: '위 4층' · '전체 24층' · '5e-5' · '6' · '65토큰' · '5겹'. allLayers는 바탕 모델의 층 수 */

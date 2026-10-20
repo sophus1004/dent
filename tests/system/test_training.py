@@ -100,6 +100,18 @@ def test_device_fits_recommends_cpu_when_no_gpu_fits():
     assert [row.key for row in fits if row.recommended] == ["cpu"]
 
 
+def test_fit_of_apple_gpu_is_tight_beyond_free_memory_within_the_metal_limit():
+    # 준비: 통합 메모리 24GB · 여유 9GB인 Apple GPU
+    apple = Device(
+        key="mps", label="Apple GPU", name="M4", total_bytes=24 * GIB, free_bytes=9 * GIB
+    )
+
+    # 실행 · 확인: 여유를 넘어도 Metal이 쓸 수 있는 한도(약 74%) 안이면 빠듯, 넘으면 안 들어감
+    assert training.fit_of(apple, 6 * GIB) == "fits"
+    assert training.fit_of(apple, 11 * GIB) == "tight"
+    assert training.fit_of(apple, 19 * GIB) == "no"
+
+
 def test_base_model_folder_is_none_when_files_are_missing():
     # 실행 · 확인 (테스트 storage에는 bge-m3가 없다)
     assert training.base_model_folder(get_settings()) is None

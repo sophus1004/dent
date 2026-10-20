@@ -93,13 +93,24 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
     # 진행 분모: 겹마다 최대 에폭 + 마지막 학습 최대 에폭 (조기 종료하면 그만큼 뺀다)
     total_steps = max_epochs * (sum(fold_steps) + final_steps_per_epoch)
     state = {"done": 0, "total": total_steps}
+    # 학습하는 동안 장치가 가장 많이 쓴 메모리(바이트). 메모리 어림을 실제 값으로 맞추려고 결과에 싣는다.
+    peak = {"bytes": 0}
+
+    def note_memory() -> None:
+        if device == "mps":
+            used = int(torch.mps.driver_allocated_memory())
+        elif device.startswith("cuda"):
+            used = int(torch.cuda.max_memory_allocated(device))
+        else:
+            used = 0
+        peak["bytes"] = max(peak["bytes"], used)
 
     def new_model() -> Any:
         model = AutoModelForSequenceClassification.from_pretrained(
             base,
             num_labels=num_labels,
             local_files_only=True,
-            # Apple GPU의 빠른 어텐션은 드롭아웃을 받지 않는다. 얼린 층은 드롭아웃이 필요 없어 끈다.
+            # Apple GPU의 빠른 어텐션은 드롭아웃을 받지 않아 어텐션 드롭아웃은 끈다(다른 드롭아웃은 그대로).
             attention_probs_dropout_prob=0.0,
         )
         for parameter in model.base_model.parameters():
@@ -137,6 +148,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
             optimizer.zero_grad()
             output.loss.backward()
             optimizer.step()
+            note_memory()
             total += float(output.loss.item()) * len(batch)
             count += len(batch)
             state["done"] += 1
@@ -232,6 +244,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         "eval_loss": round(eval_loss, 4),
         "train_accuracy": round(train_correct / max(len(train_accuracy_rows), 1), 4),
         "seconds": round(time.monotonic() - started, 1),
+        "peak_bytes": peak["bytes"],
     }
 
 

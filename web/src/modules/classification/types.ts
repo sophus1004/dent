@@ -697,10 +697,11 @@ export interface TrainingPlanRead {
   settings: TrainingSettings
   auto: TrainingSettings
   manual: TrainingSettingKey[]
-  // 장치마다 학습 도우미가 정하는 배치 크기 (배치만 장치에 따라 다르다)
-  auto_batch: Record<string, number>
-  // 직접 정할 때 칸마다 보이는 값
-  choices: Record<TrainingSettingKey, number[]>
+  // 장치마다 학습 도우미의 설정 (학습하는 층은 장치 메모리, 배치는 장치 종류에 따라 다르다)
+  device_auto: Record<string, TrainingSettings>
+  // 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
+  choices: Partial<Record<TrainingSettingKey, number[]>>
+  ranges: Record<TrainingSettingKey, [number, number]>
   devices: DeviceFitRead[]
   blocked: string | null
 }

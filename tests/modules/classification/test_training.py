@@ -24,6 +24,7 @@ from dent.system import helper as helper_service
 from dent.system import jobs
 from dent.system import training as system_training
 from dent.system.config import get_settings
+from dent.system.devices import Device
 from dent.system.models import (
     ConnectionRole,
     HelperEvent,
@@ -311,9 +312,10 @@ async def test_auto_settings_leave_the_model_record_without_manual_fields(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 학습 도우미의 값(위 4층 · cpu 배치 16)이고 직접 정한 칸이 없다
+    # 확인: 학습 도우미의 값(전체 층 · 학습률 · cpu 배치 16)이고 직접 정한 칸이 없다
     [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
-    assert model.settings["unfreeze"] == training.UNFREEZE_LAYERS
+    assert model.settings["unfreeze"] == system_training.BASE_MODEL_LAYERS
+    assert model.settings["lr"] == training.LEARNING_RATE
     assert model.settings["batch"] == training.BATCH_BY_KIND["cpu"]
     assert model.settings["manual"] == []
 
@@ -324,27 +326,59 @@ async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
     # 준비
     made = await make_dataset("학습", ROWS)
 
-    # 실행: 자동 계획과 전체 층 · 긴 길이로 직접 정한 계획
-    auto = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan")
-    manual = await client.get(
-        f"{API}/datasets/{made.dataset.id}/training/plan",
-        params={"unfreeze": 24, "max_len": 512},
-    )
+    # 실행: 자동 계획, 위 2층만으로 직접 정한 계획, 긴 길이로 직접 정한 계획
+    url = f"{API}/datasets/{made.dataset.id}/training/plan"
+    auto = await client.get(url)
+    fewer = await client.get(url, params={"unfreeze": 2})
+    longer = await client.get(url, params={"max_len": 512})
 
-    # 확인: 직접 정한 칸만 바뀌고, 메모리 · 시간 어림이 커진다
-    assert auto.status_code == manual.status_code == status.HTTP_200_OK
-    auto_plan, manual_plan = auto.json(), manual.json()
+    # 확인: 직접 정한 칸만 바뀌고, 메모리 · 시간 어림이 그만큼 줄거나 는다
+    assert auto.status_code == fewer.status_code == longer.status_code == status.HTTP_200_OK
+    auto_plan, fewer_plan, longer_plan = auto.json(), fewer.json(), longer.json()
     assert auto_plan["manual"] == [] and auto_plan["settings"] == auto_plan["auto"]
-    assert manual_plan["manual"] == ["unfreeze", "max_len"]
-    assert manual_plan["settings"]["unfreeze"] == 24
-    assert manual_plan["auto"]["unfreeze"] == training.UNFREEZE_LAYERS
-    assert manual_plan["settings"]["lr"] == auto_plan["settings"]["lr"]
-    auto_cpu = next(row for row in auto_plan["devices"] if row["key"] == "cpu")
-    manual_cpu = next(row for row in manual_plan["devices"] if row["key"] == "cpu")
-    assert manual_cpu["need_bytes"] > auto_cpu["need_bytes"]
-    assert manual_cpu["seconds"] > auto_cpu["seconds"]
-    assert set(manual_plan["choices"]) == set(training.SETTING_KEYS)
-    assert manual_plan["auto_batch"]["cpu"] == training.BATCH_BY_KIND["cpu"]
+    assert fewer_plan["manual"] == ["unfreeze"]
+    assert fewer_plan["settings"]["unfreeze"] == 2
+    assert fewer_plan["auto"]["unfreeze"] == auto_plan["auto"]["unfreeze"]
+    assert fewer_plan["settings"]["lr"] == auto_plan["settings"]["lr"]
+
+    def cpu_row(plan: dict) -> dict:
+        return next(row for row in plan["devices"] if row["key"] == "cpu")
+
+    assert cpu_row(fewer_plan)["need_bytes"] < cpu_row(auto_plan)["need_bytes"]
+    assert cpu_row(fewer_plan)["seconds"] < cpu_row(auto_plan)["seconds"]
+    assert cpu_row(longer_plan)["need_bytes"] > cpu_row(auto_plan)["need_bytes"]
+    assert cpu_row(longer_plan)["seconds"] > cpu_row(auto_plan)["seconds"]
+    manual_plan = longer_plan
+    assert set(manual_plan["choices"]) == {"unfreeze", "lr", "folds"}
+    assert set(manual_plan["ranges"]) == set(training.SETTING_KEYS)
+    assert manual_plan["ranges"]["epochs"] == list(system_training.EPOCHS_RANGE)
+    assert manual_plan["device_auto"]["cpu"]["batch"] == training.BATCH_BY_KIND["cpu"]
+    assert manual_plan["device_auto"]["cpu"]["unfreeze"] == system_training.BASE_MODEL_LAYERS
+
+
+def test_device_plan_trains_all_layers_where_they_fit_and_fewer_on_a_small_gpu():
+    # 준비: 넉넉한 GPU · 작은 GPU · CPU
+    gib = 1024**3
+    devices = [
+        Device(
+            key="cuda:0", label="GPU 0", name="큰 GPU", total_bytes=48 * gib, free_bytes=40 * gib
+        ),
+        Device(
+            key="cuda:1", label="GPU 1", name="작은 GPU", total_bytes=8 * gib, free_bytes=7 * gib
+        ),
+        Device(key="cpu", label="CPU", name="16코어", total_bytes=64 * gib, free_bytes=40 * gib),
+    ]
+
+    # 실행
+    rows, device_auto = training.device_plan(devices, pool_rows=1_000, longest_chars=60, manual={})
+
+    # 확인: 큰 GPU · CPU는 전체 층, 작은 GPU는 들어가는 만큼만이고 여전히 GPU를 권한다
+    by_key = {row.key: row for row in rows}
+    assert device_auto["cuda:0"].unfreeze == system_training.BASE_MODEL_LAYERS
+    assert device_auto["cpu"].unfreeze == system_training.BASE_MODEL_LAYERS
+    assert device_auto["cuda:1"].unfreeze < system_training.BASE_MODEL_LAYERS
+    assert by_key["cuda:1"].fit != "no"
+    assert [row.key for row in rows if row.recommended] == ["cuda:0"]
 
 
 async def test_training_returns_422_when_a_manual_setting_is_out_of_range(
