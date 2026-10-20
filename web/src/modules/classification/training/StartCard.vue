@@ -1,24 +1,38 @@
 <!--
-  학습 준비 카드 (학습 모드 · 진행 탭의 처음 · [새 학습]): 사람은 방식 · 장치 · 시간만 고르고, 나머지는 학습 도우미의 계획이다.
+  학습 준비 카드 (학습 모드 · 진행 탭의 처음 · [새 학습]): 사람은 방식 · 장치 · 시간을 고르고, 설정은 학습 도우미에 맡기거나 직접 정한다.
     방식  한 번 학습 · 자동 개선(학습 → 틀린 것 나누기 → 데이터 탓 고치기를 시간 안에서 되풀이)
     장치  이 PC의 장치마다 맞음(들어감 · 빠듯 · 안 들어감 · 느림) · 필요 / 여유 메모리 · 모델마다 어림. 학습 도우미가 권한 장치를 먼저 고른다.
           장치 표가 34rem보다 좁으면(도우미 창을 옆에 둘 때) 필요 / 여유 칸을 뺀다.
     시간  상한(10 · 30 · 60분 · 나아지지 않을 때까지). 나아지지 않으면 일찍 끝난다.
+    설정  [자동 | 직접]. 자동은 학습 도우미가 정한 값 한 줄, 직접은 칸마다(층 · 학습률 · 에폭 · 배치 · 길이 · 겹) 고르고 옆에 자동 값.
+          직접 정한 값이 바뀌면 GET …/training/plan으로 다시 재 장치마다 메모리 · 시간 어림을 바꾼다. 자동 값과 다른 칸만 보낸다.
+          자동 개선은 모든 판이 같은 설정이다(바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
     계획  바탕 모델 · 문장 · 평가셋 잠금 · 겹 · 최대 길이 · 고치는 몫 · 되돌림 (읽기만)
   [자동 개선 시작] → POST /classification/datasets/{id}/training. 시작할 수 없으면 까닭(blocked)을 보이고 버튼을 막는다.
 -->
 <script setup lang="ts">
 import { GraduationCap, LoaderCircle, OctagonAlert, Play } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { useDebounceFn } from '@vueuse/core'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import { fmt } from '@/system/format'
+import { errorMessage, isAbortError } from '@/system/http'
 import { Button } from '@/system/ui/button'
 import { Segmented, type SegmentedOption } from '@/system/ui/segmented'
 
-import { FIT_WORDS, gigabytes } from '@/modules/classification/training/words'
-import type { TrainingCreate, TrainingMinutes, TrainingMode, TrainingPlanRead } from '@/modules/classification/types'
+import { getTrainingPlan } from '@/modules/classification/api'
+import { FIT_WORDS, gigabytes, SETTING_FIELDS, settingsLine, settingText } from '@/modules/classification/training/words'
+import type {
+  TrainingCreate,
+  TrainingMinutes,
+  TrainingMode,
+  TrainingPlanRead,
+  TrainingSettingKey,
+  TrainingSettings,
+} from '@/modules/classification/types'
 
 const props = defineProps<{
+  datasetId: number
   plan: TrainingPlanRead
   // 보내는 중인지 · 실패 까닭
   busy: boolean
@@ -43,12 +57,79 @@ const MINUTES: SegmentedOption<TrainingMinutes>[] = [
   { value: 0, label: '나아지지 않을 때까지' },
 ]
 
+// 설정: 학습 도우미에 맡김 · 직접 정함
+type SettingsWay = 'auto' | 'manual'
+const WAYS: SegmentedOption<SettingsWay>[] = [
+  { value: 'auto', label: '자동' },
+  { value: 'manual', label: '직접' },
+]
+// 직접 정한 값이 바뀐 뒤 계획을 다시 재기까지 기다리는 시간(밀리초)
+const REPLAN_WAIT_MS = 300
+
 const mode = ref<TrainingMode>('auto')
 const minutes = ref<TrainingMinutes>(30)
 const device = ref<string>('')
+const way = ref<SettingsWay>('auto')
+// 직접 정하는 값. 처음엔 학습 도우미의 값으로 채운다.
+const manual = ref<TrainingSettings>({ ...props.plan.auto })
+// 학습 도우미의 값 (배치는 고른 장치에 따라 GPU · CPU가 다르다)
+const autoValues = computed<TrainingSettings>(() => ({
+  ...props.plan.auto,
+  batch: props.plan.auto_batch[device.value] ?? props.plan.auto.batch,
+}))
+// 직접 정한 값으로 다시 잰 계획. 자동이거나 아직 못 쟀으면 null(받은 계획을 쓴다)
+const replanned = ref<TrainingPlanRead | null>(null)
+const replanError = ref<string | null>(null)
+let controller: AbortController | null = null
+
+const shownPlan = computed(() => (way.value === 'manual' && replanned.value) || props.plan)
+const allLayers = computed(() => Math.max(...props.plan.choices.unfreeze))
+// 직접 정한 값 가운데 학습 도우미의 값과 다른 칸
+const changed = computed<Partial<TrainingSettings>>(() => {
+  if (way.value !== 'manual') return {}
+  const picked: Partial<TrainingSettings> = {}
+  for (const { key } of SETTING_FIELDS) {
+    if (manual.value[key] !== autoValues.value[key]) picked[key] = manual.value[key]
+  }
+  return picked
+})
+const changedCount = computed(() => Object.keys(changed.value).length)
+// 이번 학습의 설정 (계획 줄): 학습 도우미의 값 위에 직접 정한 칸
+const effective = computed<TrainingSettings>(() => ({ ...autoValues.value, ...changed.value }))
+
+/** 칸 하나의 고를 값: 화면이 보이는 값 + 학습 도우미의 값(없으면 더함), 작은 것부터. */
+function optionsOf(key: TrainingSettingKey): SegmentedOption<number>[] {
+  const values = [...new Set([...props.plan.choices[key], autoValues.value[key]])].sort((a, b) => a - b)
+  return values.map((value) => ({ value, label: settingText(key, value, allLayers.value) }))
+}
+
+const replan = useDebounceFn(async (): Promise<void> => {
+  controller?.abort()
+  if (way.value !== 'manual' || changedCount.value === 0) {
+    replanned.value = null
+    return
+  }
+  const current = new AbortController()
+  controller = current
+  try {
+    replanned.value = await getTrainingPlan(props.datasetId, changed.value, current.signal)
+    replanError.value = null
+  } catch (failure) {
+    if (!isAbortError(failure)) replanError.value = errorMessage(failure)
+  }
+}, REPLAN_WAIT_MS)
+
+watch([way, manual], () => void replan(), { deep: true })
+// 학습 도우미의 값이 바뀌면(장치를 바꿈 · 데이터가 바뀌어 다시 읽음) 아직 직접 바꾸지 않은 칸은 따라간다.
+watch(autoValues, (auto, before) => {
+  for (const { key } of SETTING_FIELDS) {
+    if (manual.value[key] === before[key]) manual.value[key] = auto[key]
+  }
+})
+onBeforeUnmount(() => controller?.abort())
 
 watch(
-  () => props.plan.devices,
+  () => shownPlan.value.devices,
   (devices) => {
     if (devices.some((row) => row.key === device.value)) return
     device.value = (devices.find((row) => row.recommended) ?? devices[0])?.key ?? ''
@@ -56,8 +137,10 @@ watch(
   { immediate: true },
 )
 
-const chosen = computed(() => props.plan.devices.find((row) => row.key === device.value) ?? null)
-const canStart = computed(() => !props.busy && !props.plan.blocked && chosen.value !== null && chosen.value.fit !== 'no')
+const chosen = computed(() => shownPlan.value.devices.find((row) => row.key === device.value) ?? null)
+const canStart = computed(
+  () => !props.busy && !props.plan.blocked && !replanError.value && chosen.value !== null && chosen.value.fit !== 'no',
+)
 const perModel = computed(() => Math.max(1, Math.ceil((chosen.value?.seconds ?? 0) / 60)))
 const plannedModels = computed(() => {
   if (mode.value === 'once') return 1
@@ -67,7 +150,12 @@ const plannedModels = computed(() => {
 
 function start(): void {
   if (!canStart.value) return
-  emit('start', { device: device.value, mode: mode.value, minutes: mode.value === 'once' ? 0 : minutes.value })
+  emit('start', {
+    device: device.value,
+    mode: mode.value,
+    minutes: mode.value === 'once' ? 0 : minutes.value,
+    settings: changedCount.value ? changed.value : null,
+  })
 }
 </script>
 
@@ -75,7 +163,7 @@ function start(): void {
   <section class="card overflow-hidden" aria-label="학습 준비" data-training-start>
     <div class="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 border-b py-2 pr-3.5 pl-[18px]">
       <h2 class="inline-flex items-center gap-2 text-body font-semibold"><GraduationCap class="size-4 text-muted-foreground" />학습 준비</h2>
-      <span class="text-meta text-muted-foreground">장치 · 시간만 고름 · 나머지는 학습 도우미가 정함</span>
+      <span class="text-meta text-muted-foreground">장치 · 시간 고름 · 설정은 자동 또는 직접</span>
     </div>
 
     <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3">
@@ -95,7 +183,7 @@ function start(): void {
           <span></span><span>장치</span><span>맞음</span><span class="@max-[34rem]:hidden">필요 / 여유</span><span class="text-right">모델마다</span><span></span>
         </div>
         <button
-          v-for="row in plan.devices"
+          v-for="row in shownPlan.devices"
           :key="row.key"
           type="button"
           role="radio"
@@ -135,12 +223,45 @@ function start(): void {
       </span>
     </div>
 
+    <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3" data-training-settings>
+      <span class="pt-1 text-ui font-semibold text-muted-foreground">설정</span>
+      <span class="grid gap-1.5">
+        <span class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <Segmented v-model="way" :options="WAYS" label="설정" />
+          <span class="text-meta text-muted-foreground">
+            {{ way === 'auto' ? '학습 도우미가 정함 · 데이터 크기 · 길이 · 장치로' : `직접 ${changedCount}칸 · 나머지 자동` }}<template
+              v-if="mode === 'auto'"
+            > · 모든 판 같은 설정</template>
+          </span>
+        </span>
+        <span v-if="way === 'auto'" class="text-ui font-[550]" data-settings-line>{{ settingsLine(autoValues, allLayers) }}</span>
+        <span v-else class="grid gap-1.5 rounded-[10px] border px-3 py-2.5" data-settings-fields>
+          <span
+            v-for="field in SETTING_FIELDS"
+            :key="field.key"
+            class="flex flex-wrap items-center gap-x-2.5 gap-y-1"
+            :data-setting="field.key"
+          >
+            <span class="w-[84px] shrink-0 text-ui text-muted-foreground">{{ field.name }}</span>
+            <Segmented v-model="manual[field.key]" :options="optionsOf(field.key)" :label="field.name" />
+            <span
+              class="text-meta text-muted-foreground"
+              :class="manual[field.key] === autoValues[field.key] ? '' : 'font-semibold text-accent-foreground'"
+            >
+              {{ manual[field.key] === autoValues[field.key] ? '자동' : `직접 · 자동 ${settingText(field.key, autoValues[field.key], allLayers)}` }}
+            </span>
+          </span>
+          <span v-if="replanError" class="text-ui text-danger-ink" data-settings-error>{{ replanError }}</span>
+        </span>
+      </span>
+    </div>
+
     <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3">
       <span class="pt-1 text-ui font-semibold text-muted-foreground">계획</span>
       <ol class="m-0 grid list-none gap-1 rounded-[10px] border bg-[color-mix(in_oklab,var(--muted)_45%,var(--card))] px-3 py-2.5 text-ui" data-training-plan>
-        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">1</span><span><b class="font-semibold">{{ plan.base_model }}</b> 위 {{ plan.unfreeze }}층 · 문장 {{ fmt(plan.rows) }} · 라벨 {{ plan.labels }}</span></li>
+        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">1</span><span><b class="font-semibold">{{ plan.base_model }}</b> {{ settingText('unfreeze', effective.unfreeze, allLayers) }} + 분류 머리 · 학습률 {{ settingText('lr', effective.lr) }} · 문장 {{ fmt(plan.rows) }} · 라벨 {{ plan.labels }}</span></li>
         <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">2</span><span>평가셋 <b class="font-semibold">{{ fmt(plan.eval_rows) }} 잠금</b> · 묶음째 · 두 도우미 모두 못 봄</span></li>
-        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">3</span><span>{{ plan.folds }}겹 교차 예측 · 최대 {{ plan.max_len }}토큰 · 에폭은 검증 손실로 멈춤(최대 {{ plan.epochs }})</span></li>
+        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">3</span><span>{{ effective.folds }}겹 교차 예측 · 최대 {{ effective.max_len }}토큰 · 배치 {{ effective.batch }} · 에폭은 검증 손실로 멈춤(최대 {{ effective.epochs }})</span></li>
         <li v-if="mode === 'auto'" class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">4</span><span>틀린 것을 데이터 탓 · 모델 탓 · 애매로 · 데이터 탓 절반까지 고치고 다시 학습</span></li>
         <li v-if="mode === 'auto'" class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">5</span><span>나빠지면 그 고치기를 되돌림 · 애매는 사람 확인 · 영구 삭제 없음</span></li>
       </ol>

@@ -71,6 +71,8 @@ from dent.modules.classification.schemas import (
     TrainingCreate,
     TrainingPlanRead,
     TrainingProgressRead,
+    TrainingSettingsInput,
+    TrainingSettingsRead,
     TrainingStateRead,
 )
 from dent.system import helper as helper_service
@@ -604,10 +606,7 @@ async def get_training(dataset_id: int, db: Db) -> TrainingStateRead:
     best = max(done, key=lambda model: model.score or 0, default=None)
     used = next((model for model in models if model.is_used), None)
     return TrainingStateRead(
-        plan=TrainingPlanRead(
-            **{key: value for key, value in vars(plan).items() if key != "devices"},
-            devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
-        ),
+        plan=_plan_read(plan),
         models=[_trained_model_read(model) for model in models],
         used=used.number if used is not None else None,
         best=best.number if best is not None else None,
@@ -617,12 +616,28 @@ async def get_training(dataset_id: int, db: Db) -> TrainingStateRead:
     )
 
 
+@router.get("/datasets/{dataset_id}/training/plan")
+async def get_training_plan(
+    dataset_id: int, db: Db, settings: Annotated[TrainingSettingsInput, Query()]
+) -> TrainingPlanRead:
+    """직접 정한 설정으로 다시 잰 계획(장치마다 메모리 · 시간 어림). 없으면 404, 범위를 넘으면 422."""
+    plan = await training_service.training_plan(
+        db, dataset_id=dataset_id, manual=settings.model_dump(exclude_none=True)
+    )
+    return _plan_read(plan)
+
+
 @router.post("/datasets/{dataset_id}/training", status_code=status.HTTP_201_CREATED)
 async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> HelperRunRead:
-    """학습 시작(한 번 학습 · 자동 개선). 바탕 모델 · 문장이 모자라거나 장치가 맞지 않거나
-    자동 개선인데 Jev가 없으면 422, 도우미가 도는 중이면 409."""
+    """학습 시작(한 번 학습 · 자동 개선, 설정은 자동 또는 직접). 바탕 모델 · 문장이 모자라거나 장치가 맞지 않거나
+    자동 개선인데 Jev가 없거나 설정이 범위를 넘으면 422, 도우미가 도는 중이면 409."""
     run = await training_service.start_training(
-        db, dataset_id=dataset_id, device=data.device, mode=data.mode, minutes=data.minutes
+        db,
+        dataset_id=dataset_id,
+        device=data.device,
+        mode=data.mode,
+        minutes=data.minutes,
+        manual=data.settings.model_dump(exclude_none=True) if data.settings else None,
     )
     return HelperRunRead.model_validate(run)
 
@@ -691,6 +706,24 @@ async def list_model_rows(
     )
     return ModelRowPageRead(
         items=[ModelRowRead(**vars(row)) for row in rows], total=total, limit=limit, offset=offset
+    )
+
+
+def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
+    """학습 계획을 응답 모양으로."""
+    return TrainingPlanRead(
+        base_model=plan.base_model,
+        base_ready=plan.base_ready,
+        rows=plan.rows,
+        labels=plan.labels,
+        eval_rows=plan.eval_rows,
+        settings=TrainingSettingsRead(**vars(plan.settings)),
+        auto=TrainingSettingsRead(**vars(plan.auto)),
+        manual=plan.manual,
+        auto_batch=plan.auto_batch,
+        choices={key: list(values) for key, values in training_service.SETTING_CHOICES.items()},
+        devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
+        blocked=plan.blocked,
     )
 
 

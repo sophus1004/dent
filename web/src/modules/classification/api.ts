@@ -39,6 +39,8 @@ import type {
   TrainedModelDetailRead,
   TrainedModelRead,
   TrainingCreate,
+  TrainingPlanRead,
+  TrainingSettings,
   TrainingStateRead,
 } from '@/modules/classification/types'
 
@@ -258,7 +260,16 @@ export function getTraining(datasetId: number, signal?: AbortSignal): Promise<Tr
   return request('GET', `${BASE}/datasets/${datasetId}/training`, { signal })
 }
 
-/** 학습 시작(한 번 학습 · 자동 개선). 조건이 맞지 않으면 422, 도우미가 도는 중이면 409 */
+/** 직접 정한 설정 칸으로 다시 잰 계획(장치마다 메모리 · 시간 어림). 범위를 넘으면 422 */
+export function getTrainingPlan(
+  datasetId: number,
+  settings: Partial<TrainingSettings>,
+  signal?: AbortSignal,
+): Promise<TrainingPlanRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/plan`, { query: settings, signal })
+}
+
+/** 학습 시작(한 번 학습 · 자동 개선, 설정은 자동 또는 직접). 조건이 맞지 않으면 422, 도우미가 도는 중이면 409 */
 export function startTraining(datasetId: number, data: TrainingCreate): Promise<HelperRunRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/training`, { body: data })
 }

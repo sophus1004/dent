@@ -204,6 +204,7 @@ async def run_training_job(
                 device=str(job.params["device"]),
                 mode=str(job.params["mode"]),
                 minutes=int(job.params["minutes"]),
+                manual=dict(job.params.get("settings") or {}),
                 jev_transport=jev_transport,
                 command=command,
             )

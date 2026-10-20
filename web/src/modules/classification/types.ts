@@ -658,11 +658,18 @@ export type TrainingMinutes = 10 | 30 | 60 | 0
 // 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 export type ModelBucket = 'data' | 'model' | 'unsure'
 
-// POST /classification/datasets/{id}/training
+// 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습하는 위 층 · 학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹
+export type TrainingSettingKey = 'unfreeze' | 'lr' | 'epochs' | 'batch' | 'max_len' | 'folds'
+
+// 한 판을 학습하는 설정
+export type TrainingSettings = Record<TrainingSettingKey, number>
+
+// POST /classification/datasets/{id}/training. settings는 직접 정한 칸만(없으면 학습 도우미가 모두 정함)
 export interface TrainingCreate {
   device: string
   mode: TrainingMode
   minutes: TrainingMinutes
+  settings?: Partial<TrainingSettings> | null
 }
 
 // 장치 하나와 맞음
@@ -686,11 +693,14 @@ export interface TrainingPlanRead {
   rows: number
   labels: number
   eval_rows: number
-  max_len: number
-  epochs: number
-  folds: number
-  unfreeze: number
-  learning_rate: number
+  // 이번 학습의 설정 · 학습 도우미가 정한 값 · 직접 정한 칸
+  settings: TrainingSettings
+  auto: TrainingSettings
+  manual: TrainingSettingKey[]
+  // 장치마다 학습 도우미가 정하는 배치 크기 (배치만 장치에 따라 다르다)
+  auto_batch: Record<string, number>
+  // 직접 정할 때 칸마다 보이는 값
+  choices: Record<TrainingSettingKey, number[]>
   devices: DeviceFitRead[]
   blocked: string | null
 }

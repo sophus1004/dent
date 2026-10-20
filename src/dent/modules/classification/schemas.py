@@ -18,6 +18,14 @@ from dent.modules.classification.models import (
 )
 from dent.system.models import DATASET_NAME_MAX_LENGTH
 from dent.system.schemas import DESCRIPTION_MAX_LENGTH, HelperRunRead, SourceCreate
+from dent.system.training import (
+    BASE_MODEL_LAYERS,
+    BATCH_RANGE,
+    EPOCHS_RANGE,
+    FOLDS_RANGE,
+    LEARNING_RATE_RANGE,
+    MAX_LEN_RANGE,
+)
 
 # 한 번에 고칠 수 있는 문장 수. 이보다 많은 일은 작업으로 돌려야 API 서버가 버틴다.
 BULK_MAX_RECORDS = 1_000
@@ -1035,8 +1043,30 @@ ModelBucketName = Literal["data", "model", "unsure"]
 DEVICE_MAX_LENGTH = 16
 
 
+class TrainingSettingsInput(BaseModel):
+    """사람이 직접 정한 학습 설정. 비운 칸(null)은 학습 도우미가 정한다."""
+
+    # 학습하는 위 층 수 (24는 전체 층)
+    unfreeze: int | None = Field(default=None, ge=1, le=BASE_MODEL_LAYERS)
+
+    # 학습률
+    lr: float | None = Field(default=None, ge=LEARNING_RATE_RANGE[0], le=LEARNING_RATE_RANGE[1])
+
+    # 최대 에폭 (검증 손실이 나빠지면 일찍 멈춘다)
+    epochs: int | None = Field(default=None, ge=EPOCHS_RANGE[0], le=EPOCHS_RANGE[1])
+
+    # 배치 크기
+    batch: int | None = Field(default=None, ge=BATCH_RANGE[0], le=BATCH_RANGE[1])
+
+    # 최대 토큰 길이
+    max_len: int | None = Field(default=None, ge=MAX_LEN_RANGE[0], le=MAX_LEN_RANGE[1])
+
+    # 교차 예측 겹 수
+    folds: int | None = Field(default=None, ge=FOLDS_RANGE[0], le=FOLDS_RANGE[1])
+
+
 class TrainingCreate(BaseModel):
-    """학습 시작 입력. 사람은 장치 · 방식 · 시간만 고르고 나머지는 학습 도우미가 정한다."""
+    """학습 시작 입력. 사람은 장치 · 방식 · 시간을 고르고, 설정은 학습 도우미에 맡기거나 칸마다 직접 정한다."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -1048,6 +1078,9 @@ class TrainingCreate(BaseModel):
 
     # 시간 상한(분). 0은 나아지지 않을 때까지(최대 판 수에서 멈춘다)
     minutes: TrainingMinutes = 30
+
+    # 직접 정한 설정. 없으면(null) 학습 도우미가 모두 정한다. 자동 개선은 모든 판이 이 설정이다.
+    settings: TrainingSettingsInput | None = None
 
 
 class DeviceFitRead(BaseModel):
@@ -1072,6 +1105,18 @@ class DeviceFitRead(BaseModel):
     recommended: bool
 
 
+class TrainingSettingsRead(BaseModel):
+    """한 판을 학습하는 설정."""
+
+    # 학습하는 위 층 수 · 학습률 · 최대 에폭 · 배치 크기 · 최대 토큰 길이 · 겹 수
+    unfreeze: int
+    lr: float
+    epochs: int
+    batch: int
+    max_len: int
+    folds: int
+
+
 class TrainingPlanRead(BaseModel):
     """학습 도우미가 정한 계획 (시작 화면의 '계획')."""
 
@@ -1084,12 +1129,16 @@ class TrainingPlanRead(BaseModel):
     labels: int
     eval_rows: int
 
-    # 최대 토큰 길이 · 최대 에폭 · 겹 수 · 학습하는 위 층 수 · 학습률
-    max_len: int
-    epochs: int
-    folds: int
-    unfreeze: int
-    learning_rate: float
+    # 이번 학습의 설정 · 학습 도우미가 정한 값 · 사람이 직접 정한 칸 이름
+    settings: TrainingSettingsRead
+    auto: TrainingSettingsRead
+    manual: list[str]
+
+    # 장치마다 학습 도우미가 정하는 배치 크기 (배치만 장치에 따라 다르다)
+    auto_batch: dict[str, int]
+
+    # 직접 정할 때 칸마다 화면이 보이는 값
+    choices: dict[str, list[float]]
 
     # 장치마다 맞음 · 어림
     devices: list[DeviceFitRead]

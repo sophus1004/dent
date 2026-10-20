@@ -1,5 +1,5 @@
 // 학습 모드의 낱말 · 작은 계산 (모델 목록 · 머리 · 세 칸이 같이 쓴다).
-import type { ModelBucket, TrainedModelRead } from '@/modules/classification/types'
+import type { ModelBucket, TrainedModelRead, TrainingSettingKey, TrainingSettings } from '@/modules/classification/types'
 
 // 틀린 것의 칸: 이름 · 뜻 · 누가 고치나
 export const BUCKETS: { key: ModelBucket; name: string; meaning: string; who: '데이터' | '학습' | '사람' }[] = [
@@ -14,6 +14,37 @@ export const FIT_WORDS: Record<string, { name: string; tone: string }> = {
   tight: { name: '빠듯', tone: 'text-warning-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]' },
   no: { name: '안 들어감', tone: 'text-danger-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--danger)_38%,transparent)]' },
   slow: { name: '느림', tone: 'text-warning-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]' },
+}
+
+// 설정 칸마다 이름 · 값 글 (학습 준비 카드 · 모델 탭의 설정 카드). 전체 층은 가장 큰 층 수(바탕 모델의 층 수)
+export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
+  { key: 'unfreeze', name: '학습하는 층' },
+  { key: 'lr', name: '학습률' },
+  { key: 'epochs', name: '최대 에폭' },
+  { key: 'batch', name: '배치' },
+  { key: 'max_len', name: '최대 길이' },
+  { key: 'folds', name: '겹' },
+]
+
+/** 설정 값 하나의 글: '위 4층' · '전체 24층' · '5e-5' · '6' · '65토큰' · '5겹'. allLayers는 바탕 모델의 층 수 */
+export function settingText(key: TrainingSettingKey, value: number, allLayers = 24): string {
+  if (key === 'unfreeze') return value >= allLayers ? `전체 ${value}층` : `위 ${value}층`
+  if (key === 'lr') return value.toExponential(0)
+  if (key === 'max_len') return `${value}토큰`
+  if (key === 'folds') return `${value}겹`
+  return String(value)
+}
+
+/** 설정 한 줄: '위 4층 · 학습률 5e-5 · 최대 6에폭 · 배치 32 · 65토큰 · 5겹' */
+export function settingsLine(settings: TrainingSettings, allLayers = 24): string {
+  return [
+    settingText('unfreeze', settings.unfreeze, allLayers),
+    `학습률 ${settingText('lr', settings.lr)}`,
+    `최대 ${settings.epochs}에폭`,
+    `배치 ${settings.batch}`,
+    settingText('max_len', settings.max_len),
+    settingText('folds', settings.folds),
+  ].join(' · ')
 }
 
 /** 점수 글 (소수 셋째 자리). 없으면 '—' */

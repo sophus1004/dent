@@ -2,7 +2,7 @@
   학습 모드 · 모델 탭 (#/classification/<id>/training/models): 판을 골라 자세히 본다.
     왼쪽   모델 판 목록 (진행 탭과 같다)
     오른쪽 머리(F1 · 가장 좋은 판과의 차 · 학습 − 평가) → 손실 곡선(첫 겹, 겹들이 고른 에폭) · 헷갈린 쌍(라벨 → 예측)
-           → 라벨별(평가셋: 정밀 · 재현 · F1 · 틀림, F1 0.9 아래는 호박) · 설정(학습 도우미가 정한 값)
+           → 라벨별(평가셋: 정밀 · 재현 · F1 · 틀림, F1 0.9 아래는 호박) · 설정(학습 도우미가 정한 값, 사람이 직접 정한 칸은 '직접')
 -->
 <script setup lang="ts">
 import { ArrowRight, ChartLine, Repeat2, SlidersHorizontal, Tags } from '@lucide/vue'
@@ -17,7 +17,8 @@ import LossCurve from '@/modules/classification/training/LossCurve.vue'
 import ModelHead from '@/modules/classification/training/ModelHead.vue'
 import ModelList from '@/modules/classification/training/ModelList.vue'
 import { useTraining } from '@/modules/classification/training/useTraining'
-import type { DatasetRead } from '@/modules/classification/types'
+import { settingText } from '@/modules/classification/training/words'
+import type { DatasetRead, TrainingSettingKey } from '@/modules/classification/types'
 
 const props = defineProps<{
   dataset: DatasetRead
@@ -41,14 +42,30 @@ const selectedNumber = computed<number | null>(() => {
 const selected = computed(() => models.value.find((model) => model.number === selectedNumber.value) ?? null)
 const metrics = computed(() => selected.value?.metrics ?? {})
 const bestEpoch = computed(() => metrics.value.best_epochs?.[0] ?? null)
+// 사람이 직접 정한 칸 (판의 settings.manual)
+const manualKeys = computed(() => new Set((selected.value?.settings.manual as string[] | undefined) ?? []))
 const settingRows = computed(() => {
   const settings = selected.value?.settings ?? {}
+  const value = (key: TrainingSettingKey) => (typeof settings[key] === 'number' ? (settings[key] as number) : null)
+  const text = (key: TrainingSettingKey) => {
+    const number = value(key)
+    return number === null ? '—' : settingText(key, number)
+  }
+  const isManual = (...keys: TrainingSettingKey[]) => keys.some((key) => manualKeys.value.has(key))
   return [
-    ['에폭', `최대 ${settings.epochs ?? '—'} · 마지막 ${metrics.value.final_epochs ?? '—'}`],
-    ['배치 · 길이', `${settings.batch ?? '—'} · ${settings.max_len ?? '—'}토큰`],
-    ['학습률', String(settings.lr ?? '—')],
-    ['나누기', `${settings.folds ?? '—'}겹 · 평가셋 ${settings.eval_share ?? '—'}% · 씨앗 ${settings.seed ?? '—'}`],
-    ['학습하는 층', `위 ${settings.unfreeze ?? '—'}층 + 분류 머리`],
+    { name: '학습하는 층', value: `${text('unfreeze')} + 분류 머리`, manual: isManual('unfreeze') },
+    { name: '학습률', value: text('lr'), manual: isManual('lr') },
+    {
+      name: '에폭',
+      value: `최대 ${text('epochs')} · 마지막 ${metrics.value.final_epochs ?? '—'}`,
+      manual: isManual('epochs'),
+    },
+    { name: '배치 · 길이', value: `${text('batch')} · ${text('max_len')}`, manual: isManual('batch', 'max_len') },
+    {
+      name: '나누기',
+      value: `${text('folds')} · 평가셋 ${settings.eval_share ?? '—'}% · 씨앗 ${settings.seed ?? '—'}`,
+      manual: isManual('folds'),
+    },
   ]
 })
 
@@ -141,12 +158,20 @@ async function use(): Promise<void> {
           <section class="card overflow-hidden" aria-label="설정">
             <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
               <h2 class="inline-flex items-center gap-2 text-body font-semibold"><SlidersHorizontal class="size-4 text-muted-foreground" />설정</h2>
-              <span class="text-meta text-muted-foreground">학습 도우미가 정함</span>
+              <span class="text-meta text-muted-foreground">
+                {{ manualKeys.size ? `직접 ${manualKeys.size}칸 · 나머지 학습 도우미` : '학습 도우미가 정함' }}
+              </span>
             </div>
             <dl class="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 px-[18px] py-3 text-ui">
-              <template v-for="[name, value] in settingRows" :key="name">
-                <dt class="text-muted-foreground">{{ name }}</dt>
-                <dd class="m-0 font-semibold">{{ value }}</dd>
+              <template v-for="row in settingRows" :key="row.name">
+                <dt class="text-muted-foreground">{{ row.name }}</dt>
+                <dd class="m-0 flex flex-wrap items-center gap-1.5 font-semibold" :data-setting-manual="row.manual || undefined">
+                  {{ row.value }}
+                  <span
+                    v-if="row.manual"
+                    class="inline-flex h-[18px] items-center rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-accent-foreground"
+                  >직접</span>
+                </dd>
               </template>
             </dl>
           </section>

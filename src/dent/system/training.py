@@ -76,6 +76,16 @@ MODEL_NOT_FOUND_MESSAGE = "학습한 모델을 찾을 수 없습니다."
 BASE_MODEL_KEY = "bge-m3"
 BASE_MODEL_NAME = "BAAI/bge-m3"
 
+# 바탕 모델(bge-m3 = XLM-R large)의 층 수. 학습하는 층을 이만큼 고르면 전체 층을 학습한다(임베딩은 얼린 채).
+BASE_MODEL_LAYERS = 24
+
+# 사람이 직접 정하는 학습 설정의 범위 (화면은 이 안의 몇 값을 보인다). 넘으면 422.
+LEARNING_RATE_RANGE = (1e-6, 1e-3)
+EPOCHS_RANGE = (1, 20)
+BATCH_RANGE = (1, 128)
+MAX_LEN_RANGE = (16, 512)
+FOLDS_RANGE = (2, 10)
+
 
 class TrainingStopped(Exception):
     """사람이 멈추라고 해서 학습 프로세스를 끝냈다."""

@@ -137,6 +137,7 @@ function use(): void {
 
     <template v-else-if="isFirst || showStart">
       <StartCard
+        :dataset-id="dataset.id"
         :plan="state.plan"
         :busy="busy"
         :error="actionError"

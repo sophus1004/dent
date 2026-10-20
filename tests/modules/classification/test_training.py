@@ -278,6 +278,93 @@ async def test_once_training_makes_one_model_without_fixing(
     assert models[0].metrics["per_label"]
 
 
+async def test_manual_settings_reach_the_trainer_and_the_model_record(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 층 · 학습률 · 에폭 · 배치 · 길이 · 겹을 직접 정하고 한 번 학습
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    manual = {"unfreeze": 8, "lr": 2e-5, "epochs": 3, "batch": 8, "max_len": 128, "folds": 3}
+    run_id = await _start(client, made.dataset.id, mode="once", settings=manual)
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 판의 설정과 학습 프로세스에 넘긴 설정이 직접 정한 값이다
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert {key: model.settings[key] for key in manual} == manual
+    assert model.settings["manual"] == list(manual)
+    folder = system_training.model_folder(get_settings(), dataset_id=made.dataset.id, number=1)
+    spec = json.loads((folder / system_training.SPEC_FILE_NAME).read_text())
+    assert {key: spec[key] for key in manual} == manual
+    assert set(spec["split"]) == {-1, 0, 1, 2}
+
+
+async def test_auto_settings_leave_the_model_record_without_manual_fields(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 설정을 비우고(자동) 한 번 학습
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    run_id = await _start(client, made.dataset.id, mode="once", settings=None)
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 학습 도우미의 값(위 4층 · cpu 배치 16)이고 직접 정한 칸이 없다
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert model.settings["unfreeze"] == training.UNFREEZE_LAYERS
+    assert model.settings["batch"] == training.BATCH_BY_KIND["cpu"]
+    assert model.settings["manual"] == []
+
+
+async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
+    client, make_dataset, fake_base
+):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+
+    # 실행: 자동 계획과 전체 층 · 긴 길이로 직접 정한 계획
+    auto = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan")
+    manual = await client.get(
+        f"{API}/datasets/{made.dataset.id}/training/plan",
+        params={"unfreeze": 24, "max_len": 512},
+    )
+
+    # 확인: 직접 정한 칸만 바뀌고, 메모리 · 시간 어림이 커진다
+    assert auto.status_code == manual.status_code == status.HTTP_200_OK
+    auto_plan, manual_plan = auto.json(), manual.json()
+    assert auto_plan["manual"] == [] and auto_plan["settings"] == auto_plan["auto"]
+    assert manual_plan["manual"] == ["unfreeze", "max_len"]
+    assert manual_plan["settings"]["unfreeze"] == 24
+    assert manual_plan["auto"]["unfreeze"] == training.UNFREEZE_LAYERS
+    assert manual_plan["settings"]["lr"] == auto_plan["settings"]["lr"]
+    auto_cpu = next(row for row in auto_plan["devices"] if row["key"] == "cpu")
+    manual_cpu = next(row for row in manual_plan["devices"] if row["key"] == "cpu")
+    assert manual_cpu["need_bytes"] > auto_cpu["need_bytes"]
+    assert manual_cpu["seconds"] > auto_cpu["seconds"]
+    assert set(manual_plan["choices"]) == set(training.SETTING_KEYS)
+    assert manual_plan["auto_batch"]["cpu"] == training.BATCH_BY_KIND["cpu"]
+
+
+async def test_training_returns_422_when_a_manual_setting_is_out_of_range(
+    client, make_dataset, fake_base
+):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+
+    # 실행
+    plan = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan", params={"lr": 0.5})
+    start = await client.post(
+        f"{API}/datasets/{made.dataset.id}/training",
+        json={"device": "cpu", "mode": "once", "settings": {"unfreeze": 30}},
+    )
+
+    # 확인
+    assert plan.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert start.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 async def test_deleting_the_dataset_removes_its_model_files(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
