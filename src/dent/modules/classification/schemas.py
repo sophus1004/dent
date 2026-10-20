@@ -1018,3 +1018,215 @@ class ExportPreviewRead(BaseModel):
 
     # 남은 심각 · 주의 (막지 않는다)
     checks: list[ExportCheckRead]
+
+
+# ---------- 학습 (학습 모드) ----------
+
+# 학습 방식: 한 번 학습 · 자동 개선
+TrainingMode = Literal["once", "auto"]
+
+# 시간 상한(분). 0은 '나아지지 않을 때까지'
+TrainingMinutes = Literal[10, 30, 60, 0]
+
+# 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
+ModelBucketName = Literal["data", "model", "unsure"]
+
+# 장치 글자의 최대 길이 (cuda:0 · mps · cpu)
+DEVICE_MAX_LENGTH = 16
+
+
+class TrainingCreate(BaseModel):
+    """학습 시작 입력. 사람은 장치 · 방식 · 시간만 고르고 나머지는 학습 도우미가 정한다."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 학습할 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
+    device: str = Field(min_length=1, max_length=DEVICE_MAX_LENGTH)
+
+    # 방식: 한 번 학습 · 자동 개선
+    mode: TrainingMode = "auto"
+
+    # 시간 상한(분). 0은 나아지지 않을 때까지(최대 판 수에서 멈춘다)
+    minutes: TrainingMinutes = 30
+
+
+class DeviceFitRead(BaseModel):
+    """학습에 쓸 수 있는 장치 하나와 맞음."""
+
+    # 장치 글자 · 보이는 이름 · 자세한 이름
+    key: str
+    label: str
+    name: str
+
+    # 맞음: fits(들어감) · tight(빠듯) · no(안 들어감) · slow(CPU라 느림)
+    fit: Literal["fits", "tight", "no", "slow"]
+
+    # 필요한 메모리 · 여유 메모리(바이트). 모르면 null
+    need_bytes: int
+    free_bytes: int | None
+
+    # 모델 하나 학습의 어림(초)
+    seconds: int
+
+    # 학습 도우미가 고른 장치인지
+    recommended: bool
+
+
+class TrainingPlanRead(BaseModel):
+    """학습 도우미가 정한 계획 (시작 화면의 '계획')."""
+
+    # 바탕 모델 이름 · 이 PC에 파일이 있는지
+    base_model: str
+    base_ready: bool
+
+    # 학습에 쓰는 문장 수 · 라벨 수 · 잠근 평가셋 문장 수
+    rows: int
+    labels: int
+    eval_rows: int
+
+    # 최대 토큰 길이 · 최대 에폭 · 겹 수 · 학습하는 위 층 수 · 학습률
+    max_len: int
+    epochs: int
+    folds: int
+    unfreeze: int
+    learning_rate: float
+
+    # 장치마다 맞음 · 어림
+    devices: list[DeviceFitRead]
+
+    # 시작할 수 없는 까닭. 시작할 수 있으면 null
+    blocked: str | None
+
+
+class TrainedModelRead(BaseModel):
+    """학습한 모델 판 하나 (모델 목록 · 머리)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # 데이터셋 안의 판 번호 (#1, #2 …)
+    number: int
+
+    # 상태: queued · running · done · failed · stopped
+    status: str
+
+    # 평가셋 매크로 F1. 끝나기 전이면 null
+    score: float | None
+
+    # 학습 도우미의 결정: 유지(true) · 데이터 되돌림(false) · 아직(null)
+    kept: bool | None
+
+    # 쓰는 모델인지
+    is_used: bool
+
+    # 바탕 모델 · 장치 · 설정
+    base_model: str
+    device: str
+    settings: dict[str, Any]
+
+    # 잰 것: 정확도 · 매크로 F1 · 라벨별 · 헷갈린 쌍 · 모자람 · 곡선 · 틀린 것 수 · 학습 전 기준 · 새로 맞힘/틀림
+    metrics: dict[str, Any]
+
+    # 이 판 뒤에 데이터 도우미가 고친 것 (라벨 바꾸기 수 · 되돌린 수 …)
+    fixes: dict[str, Any]
+
+    # 학습에 쓴 문장 수 · 잠근 평가셋 문장 수
+    train_count: int
+    eval_count: int
+
+    # 모델 파일이 남아 있는지 (쓰는 모델 · 가장 좋은 판만 남긴다)
+    has_files: bool
+
+    # 실패 까닭
+    error: str | None
+
+    # 만든 · 시작한 · 끝난 시각
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class TrainingProgressRead(BaseModel):
+    """도는 학습의 작업 진행."""
+
+    # 작업 상태 · 단계 이름(예: '학습 #3') · 단계 시작 시각
+    status: str
+    phase: str | None
+    phase_started_at: str | None
+
+    # 진행: 한 걸음 · 전체 걸음
+    done: int | None
+    total: int | None
+
+    # 시작할 때 고른 것 (장치 · 방식 · 시간)
+    params: dict[str, Any]
+
+    # 작업이 시작한 시각
+    started_at: str | None
+
+
+class StaleRead(BaseModel):
+    """쓰는 모델을 학습한 뒤 바뀐 학습 문장 수 (데이터 모드의 '다시 학습 권함')."""
+
+    # 판 번호
+    number: int
+
+    # 그 뒤 바뀐 문장 수 · 휴지통 밖 전체
+    changed: int
+    total: int
+
+
+class TrainingStateRead(BaseModel):
+    """학습 모드의 상태: 계획 · 모델 판 · 도는 학습 · 쓰는 모델 뒤 바뀐 것."""
+
+    plan: TrainingPlanRead
+    models: list[TrainedModelRead]
+
+    # 쓰는 모델 · 가장 좋은 판 번호. 없으면 null
+    used: int | None
+    best: int | None
+
+    # 마지막 학습 도우미 실행과 (도는 중이면) 작업 진행
+    run: HelperRunRead | None
+    progress: TrainingProgressRead | None
+
+    # 쓰는 모델 뒤 바뀐 것. 판이 없으면 null
+    stale: StaleRead | None
+
+
+class ModelRowRead(BaseModel):
+    """판이 예측한 문장 하나 (틀린 것 · 평가셋 탭)."""
+
+    record_id: int
+    text: str
+
+    # 학습할 때의 라벨 · 모델이 고른 라벨 · 그 확률 · 그때 라벨의 확률
+    label: str | None
+    predicted: str | None
+    predicted_prob: float
+    label_prob: float
+
+    # Jev가 고른 라벨과 확률 (물어본 문장만)
+    jev_label: str | None
+    jev_prob: float | None
+
+    # 틀린 문장의 칸. 맞혔거나 평가셋이면 null
+    bucket: ModelBucketName | None
+
+    # 맞혔는지
+    correct: bool
+
+
+class ModelRowPageRead(BaseModel):
+    """판의 예측 한 쪽."""
+
+    items: list[ModelRowRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class TrainedModelDetailRead(TrainedModelRead):
+    """판 하나 자세히: 칸마다 확신이 큰 보기 몇 개를 더한다."""
+
+    # 칸(data · model · unsure)마다 보기
+    samples: dict[str, list[ModelRowRead]]

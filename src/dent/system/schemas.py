@@ -520,6 +520,9 @@ class HelperRunRead(BaseModel):
     # running · asking · done · stopped · failed
     status: HelperRunStatus
 
+    # 종류: data(데이터 도우미) · training(학습 도우미)
+    kind: str
+
     # 단계 줄: [{key, no, title, status, facts, delta, plan}]
     steps: list[dict[str, Any]]
 

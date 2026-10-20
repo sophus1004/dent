@@ -15,7 +15,13 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.system.exceptions import ConflictError, NotFoundError
-from dent.system.models import HelperEvent, HelperEventKind, HelperRun, HelperRunStatus
+from dent.system.models import (
+    HelperEvent,
+    HelperEventKind,
+    HelperRun,
+    HelperRunKind,
+    HelperRunStatus,
+)
 
 RUN_NOT_FOUND_MESSAGE = "도우미 실행을 찾을 수 없습니다."
 NOT_RUNNING_MESSAGE = "도는 중인 도우미가 아닙니다."
@@ -28,7 +34,12 @@ FINISHED_STATUSES = (HelperRunStatus.DONE, HelperRunStatus.STOPPED, HelperRunSta
 
 
 def new_run(
-    *, module: str, dataset_id: int, model: str | None, steps: list[dict[str, Any]]
+    *,
+    module: str,
+    dataset_id: int,
+    model: str | None,
+    steps: list[dict[str, Any]],
+    kind: HelperRunKind = HelperRunKind.DATA,
 ) -> HelperRun:
     """저장하지 않은 실행 한 줄. 부른 쪽이 작업과 함께 넣고 커밋한다."""
     return HelperRun(
@@ -37,6 +48,7 @@ def new_run(
         model=model,
         steps=steps,
         status=HelperRunStatus.RUNNING.value,
+        kind=kind.value,
     )
 
 
@@ -49,11 +61,21 @@ async def get_run(db: AsyncSession, *, run_id: int) -> HelperRun:
     return run
 
 
-async def latest_run(db: AsyncSession, *, module: str, dataset_id: int) -> HelperRun | None:
-    """데이터셋의 가장 최근 실행. 없으면 None."""
+async def latest_run(
+    db: AsyncSession,
+    *,
+    module: str,
+    dataset_id: int,
+    kind: HelperRunKind = HelperRunKind.DATA,
+) -> HelperRun | None:
+    """데이터셋의 가장 최근 실행(그 종류의). 없으면 None."""
     return await db.scalar(
         select(HelperRun)
-        .where(HelperRun.module == module, HelperRun.dataset_id == dataset_id)
+        .where(
+            HelperRun.module == module,
+            HelperRun.dataset_id == dataset_id,
+            HelperRun.kind == kind.value,
+        )
         # 같은 시각이면 나중 번호가 최근이다.
         .order_by(HelperRun.id.desc())
         .limit(1)

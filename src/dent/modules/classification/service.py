@@ -28,6 +28,8 @@ from dent.modules.classification.schemas import (
 from dent.system import datasets as datasets_service
 from dent.system import imports as imports_service
 from dent.system import sources
+from dent.system import training as training_service
+from dent.system.config import get_settings as get_app_settings
 from dent.system.db import flush_or_conflict
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
 from dent.system.models import IMPORTING_STATUSES, Dataset, Import
@@ -118,7 +120,7 @@ async def get_dataset(db: AsyncSession, *, dataset_id: int) -> Dataset:
 
 
 async def delete_dataset(db: AsyncSession, *, dataset_id: int) -> None:
-    """데이터셋과 그 안의 문장 · 라벨 · 의미 지도 · 가져오기 기록을 모두 지운다.
+    """데이터셋과 그 안의 문장 · 라벨 · 의미 지도 · 가져오기 기록 · 학습한 모델(기록과 파일)을 모두 지운다.
 
     없으면 NotFoundError, 가져오거나 의미 지도를 만드는 중이면 ConflictError.
     임베딩 캐시는 다른 데이터셋과 같이 쓰므로 남긴다.
@@ -132,6 +134,8 @@ async def delete_dataset(db: AsyncSession, *, dataset_id: int) -> None:
     # 문장 · 라벨 · 지도(점까지)는 데이터셋을 참조하는 외래 키(CASCADE)로 함께 지워진다.
     await datasets_service.delete_dataset(db, dataset_id=dataset_id, module=MODULE_NAME)
     await db.commit()
+    # 파일은 지우기를 확정한 뒤에 지운다. 도는 학습이 뒤늦게 쓴 것은 정리 작업이 치운다.
+    training_service.remove_dataset_models(get_app_settings(), dataset_id=dataset_id)
 
 
 async def get_dataset_detail(db: AsyncSession, *, dataset_id: int) -> DatasetDetail:

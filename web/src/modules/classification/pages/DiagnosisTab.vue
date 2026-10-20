@@ -1,5 +1,6 @@
 <!--
   진단 탭 (#/classification/<id>/diagnosis): 데이터셋 화면의 첫 탭. 보고서처럼 낱말 · 숫자로만 보인다.
+    학습          TrainingLine. 쓰는 모델 · 그 뒤 고친 것 · 도는 자동 개선 · [학습 화면] (판이 있거나 학습이 돌 때만)
     종합 상태     StatusCard. 검사 7종(글자 4 · 뜻 3)의 등급을 센다 · 가장 급한 검사로 가는 주 버튼 · 잠긴 줄 한 줄
     글자 검사     CheckGroup. 라벨 충돌 · 짧은 문장 · 중복 · 라벨 균형
     뜻 검사       MeaningCard. 오라벨 의심 · 근접 중복 · 의미 쏠림. 머리에 모델 · 만든 시각 · Jev · [의미 지도] · 만들기 칸
@@ -28,6 +29,7 @@ import LabelDistribution from '@/modules/classification/diagnosis/LabelDistribut
 import LengthHistogram from '@/modules/classification/diagnosis/LengthHistogram.vue'
 import MeaningCard from '@/modules/classification/diagnosis/MeaningCard.vue'
 import StatusCard from '@/modules/classification/diagnosis/StatusCard.vue'
+import TrainingLine from '@/modules/classification/training/TrainingLine.vue'
 import { useSemanticMap } from '@/modules/classification/map/useSemanticMap'
 import type { DatasetRead, OverviewRead } from '@/modules/classification/types'
 
@@ -125,6 +127,7 @@ async function loadOverview(): Promise<void> {
     </template>
 
     <template v-else>
+      <TrainingLine :dataset-id="datasetId" />
       <StatusCard :overview="overview" :checks="allChecks" :meaning-count="meaningChecks.length" />
 
       <CheckGroup :icon="ListChecks" name="글자 검사" :checks="textChecks" :words="CHECK_WORDS" data-text-card>

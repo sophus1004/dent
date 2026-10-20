@@ -351,6 +351,8 @@ export interface HelperRunRead {
   dataset_id: number
   job_id: number | null
   status: HelperRunStatus
+  // 종류: data(데이터 도우미) · training(학습 도우미)
+  kind: string
   steps: HelperStep[]
   // 지금 단계 번호 (0 = 계획)
   step_now: number

@@ -97,7 +97,8 @@ interface ReportPayload {
   title: string
   overall: [string, string]
   overall_grade: [Grade, Grade]
-  counts: [{ bad: number; warn: number }, { bad: number; warn: number }]
+  // 처음 → 끝의 심각 · 주의 검사 수. 검사 등급이 없는 보고(학습 도우미)는 null
+  counts: [{ bad: number; warn: number }, { bad: number; warn: number }] | null
   kpi: { name: string; from: string; to: string }[]
   rows: { name: string; from: string; to: string; grade: Grade }[]
   more: number
@@ -113,7 +114,9 @@ function downloadReport(): void {
   const lines = [
     `# ${data.title}`,
     '',
-    `- 종합: ${data.overall[0]} → ${data.overall[1]} (심각 ${data.counts[0].bad} → ${data.counts[1].bad} · 주의 ${data.counts[0].warn} → ${data.counts[1].warn})`,
+    data.counts
+      ? `- 종합: ${data.overall[0]} → ${data.overall[1]} (심각 ${data.counts[0].bad} → ${data.counts[1].bad} · 주의 ${data.counts[0].warn} → ${data.counts[1].warn})`
+      : `- 종합: ${data.overall[0]} → ${data.overall[1]}`,
     ...data.kpi.map((item) => `- ${item.name}: ${item.from} → ${item.to}`),
     `- 바꿈: ${data.changed || '—'}`,
     `- 비용: LLM ${data.cost.llm}토큰 · Jev ${data.cost.jev} · ${data.cost.time}`,
@@ -409,7 +412,7 @@ const CELL = 'border-b px-2.5 py-1.5 align-middle group-last:border-b-0'
         <s :class="GRADES[report.overall_grade[0]].textClass" class="opacity-70">{{ report.overall[0] }}</s>
         <ArrowRight class="size-3 text-subtle-foreground" />
         <b class="font-semibold" :class="GRADES[report.overall_grade[1]].textClass">{{ report.overall[1] }}</b>
-        <span class="text-meta text-muted-foreground tabular-nums">
+        <span v-if="report.counts" class="text-meta text-muted-foreground tabular-nums">
           · 심각 <s>{{ report.counts[0].bad }}</s> {{ report.counts[1].bad }} · 주의 <s>{{ report.counts[0].warn }}</s> {{ report.counts[1].warn }}
         </span>
       </dd>

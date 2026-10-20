@@ -26,6 +26,8 @@ const classification: DentModule = {
     // 도우미 실행 · 허락 뒤 새 문장 만들기. 다시 하기는 도우미 창의 [다시 시작]으로 한다.
     helper: { name: '도우미' },
     helper_generate: { name: '도우미 새 문장' },
+    // 학습 도우미의 학습 · 자동 개선. 단계 이름('학습 #2' · '틀린 것 나누기' …)은 백엔드가 적는다. 다시 하기는 학습 화면의 [새 학습]으로 한다.
+    train: { name: '학습 도우미' },
     // 내보내기는 창에서 다시 만든다.
     export: { name: '내보내기', phases: { writing: '쓰기' } },
     map: {

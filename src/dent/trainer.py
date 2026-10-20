@@ -1,0 +1,239 @@
+"""학습 프로세스 (python -m dent.trainer <spec.json>): 문장 분류 모델을 이 PC의 장치에서 미세 조정한다.
+
+PyTorch는 여기와 모델 서버에서만 불러온다. 작업 실행기(system/training.run_trainer)가 이 프로세스를 띄우고,
+여기는 진행을 한 줄에 JSON 하나로 낸다({"phase", "done", "total", …}). 실패하면 'error: 까닭' 한 줄을 내고 1로 끝난다.
+
+하는 일 (spec이 정한다):
+1. 겹마다: 다른 겹으로 학습하고 그 겹을 검증으로 써서 검증 손실이 나빠지면 멈춘다(조기 종료).
+   그 겹의 예측(교차 예측)을 모은다. 모델이 틀린 문장을 찾는 데 쓴다.
+2. 마지막: 평가셋 밖 모든 줄로, 겹들이 고른 에폭 수(중간값)만큼 학습하고 잠근 평가셋을 예측한다. 모델 파일을 남긴다.
+바탕 모델의 아래 층은 얼리고 위 층(unfreeze)과 분류 머리만 학습한다(빠르고, 적은 데이터에서 덜 넘친다).
+"""
+
+import json
+import math
+import random
+import statistics
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+# 결과 파일 이름 (system/training.RESULT_FILE_NAME과 같다)
+RESULT_FILE_NAME = "result.json"
+
+# 진행을 내는 간격(학습 걸음 수). 너무 잦으면 작업 기록이 바빠진다.
+PROGRESS_EVERY_STEPS = 5
+
+# 예측할 때 한 번에 넣는 줄 수
+PREDICT_BATCH = 64
+
+
+def emit(message: dict[str, Any]) -> None:
+    """진행 한 줄을 낸다(작업 실행기가 한 줄씩 읽는다)."""
+    print(json.dumps(message, ensure_ascii=False), flush=True)
+
+
+def fail(reason: str) -> int:
+    """실패 한 줄을 내고 끝남 코드 1을 돌려준다."""
+    print(f"error: {reason}", flush=True)
+    return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    if len(args) != 1:
+        return fail("학습 설정 파일을 주세요.")
+    spec_path = Path(args[0])
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    try:
+        result = train(spec, out_dir=spec_path.parent)
+    except Exception as error:  # noqa: BLE001 - 어떤 오류든 까닭 한 줄로 알린다
+        message = str(error)
+        if "out of memory" in message.lower():
+            return fail(f"장치 메모리가 모자랍니다({spec.get('device')}). 다른 장치를 고르세요.")
+        return fail(message.splitlines()[0][:300] if message else type(error).__name__)
+    (spec_path.parent / RESULT_FILE_NAME).write_text(json.dumps(result), encoding="utf-8")
+    return 0
+
+
+def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
+    """spec대로 학습하고 결과(겹 예측 · 평가셋 예측 · 곡선 · 에폭 · 시간)를 돌려준다."""
+    import torch
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    from transformers.utils import logging as transformers_logging
+
+    transformers_logging.disable_progress_bar()
+    transformers_logging.set_verbosity_error()
+
+    started = time.monotonic()
+    device = str(spec["device"])
+    seed = int(spec.get("seed", 42))
+    random.seed(seed)
+    torch.manual_seed(seed)
+    texts: list[str] = spec["texts"]
+    labels: list[int] = spec["labels"]
+    split: list[int] = spec["split"]
+    folds = int(spec["folds"])
+    num_labels = int(spec["num_labels"])
+    base = spec["base"]
+
+    emit({"phase": "load", "done": 0, "total": 1})
+    tokenizer = AutoTokenizer.from_pretrained(base, local_files_only=True)
+    encoded = tokenizer(texts, truncation=True, max_length=int(spec["max_len"]))["input_ids"]
+
+    pool = [i for i, part in enumerate(split) if part >= 0]
+    eval_rows = [i for i, part in enumerate(split) if part < 0]
+    batch_size = int(spec["batch"])
+    max_epochs = int(spec["epochs"])
+    fold_steps = [
+        math.ceil(sum(1 for i in pool if split[i] != fold) / batch_size) for fold in range(folds)
+    ]
+    final_steps_per_epoch = math.ceil(len(pool) / batch_size)
+    # 진행 분모: 겹마다 최대 에폭 + 마지막 학습 최대 에폭 (조기 종료하면 그만큼 뺀다)
+    total_steps = max_epochs * (sum(fold_steps) + final_steps_per_epoch)
+    state = {"done": 0, "total": total_steps}
+
+    def new_model() -> Any:
+        model = AutoModelForSequenceClassification.from_pretrained(
+            base,
+            num_labels=num_labels,
+            local_files_only=True,
+            # Apple GPU의 빠른 어텐션은 드롭아웃을 받지 않는다. 얼린 층은 드롭아웃이 필요 없어 끈다.
+            attention_probs_dropout_prob=0.0,
+        )
+        for parameter in model.base_model.parameters():
+            parameter.requires_grad = False
+        layers = model.base_model.encoder.layer
+        for layer in layers[len(layers) - int(spec["unfreeze"]) :]:
+            for parameter in layer.parameters():
+                parameter.requires_grad = True
+        for parameter in model.classifier.parameters():
+            parameter.requires_grad = True
+        return model.to(device)
+
+    def batches(rows: list[int], *, shuffle: bool) -> list[list[int]]:
+        order = list(rows)
+        if shuffle:
+            random.shuffle(order)
+        else:
+            # 예측은 길이가 비슷한 줄끼리 묶어 패딩을 줄인다.
+            order.sort(key=lambda i: len(encoded[i]))
+        size = batch_size if shuffle else PREDICT_BATCH
+        return [order[start : start + size] for start in range(0, len(order), size)]
+
+    def tensors(rows: list[int]) -> tuple[Any, Any]:
+        padded = tokenizer.pad({"input_ids": [encoded[i] for i in rows]}, return_tensors="pt")
+        return padded["input_ids"].to(device), padded["attention_mask"].to(device)
+
+    def run_epoch(model: Any, optimizer: Any, rows: list[int], phase: str) -> float:
+        model.train()
+        total = 0.0
+        count = 0
+        for batch in batches(rows, shuffle=True):
+            ids, mask = tensors(batch)
+            target = torch.tensor([labels[i] for i in batch], device=device)
+            output = model(input_ids=ids, attention_mask=mask, labels=target)
+            optimizer.zero_grad()
+            output.loss.backward()
+            optimizer.step()
+            total += float(output.loss.item()) * len(batch)
+            count += len(batch)
+            state["done"] += 1
+            if state["done"] % PROGRESS_EVERY_STEPS == 0:
+                emit({"phase": phase, "done": state["done"], "total": state["total"]})
+        return total / max(count, 1)
+
+    def predict(model: Any, rows: list[int]) -> tuple[dict[int, list[float]], float]:
+        model.eval()
+        probabilities: dict[int, list[float]] = {}
+        loss_sum = 0.0
+        with torch.inference_mode():
+            for batch in batches(rows, shuffle=False):
+                ids, mask = tensors(batch)
+                logits = model(input_ids=ids, attention_mask=mask).logits.float()
+                target = torch.tensor([labels[i] for i in batch], device=device)
+                loss_sum += float(
+                    torch.nn.functional.cross_entropy(logits, target, reduction="sum")
+                )
+                for i, row in zip(batch, torch.softmax(logits, dim=-1).cpu().tolist(), strict=True):
+                    probabilities[i] = [round(value, 5) for value in row]
+        return probabilities, loss_sum / max(len(rows), 1)
+
+    def optimizer_for(model: Any) -> Any:
+        trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
+        return torch.optim.AdamW(trainable, lr=float(spec["lr"]), weight_decay=0.01)
+
+    def release(model: Any) -> None:
+        del model
+        if device == "mps":
+            torch.mps.empty_cache()
+        elif device.startswith("cuda"):
+            torch.cuda.empty_cache()
+
+    oof: dict[int, list[float]] = {}
+    best_epochs: list[int] = []
+    curve: dict[str, list[float]] = {"train": [], "valid": []}
+    patience = int(spec.get("patience", 1))
+    for fold in range(folds):
+        train_rows = [i for i in pool if split[i] != fold]
+        valid_rows = [i for i in pool if split[i] == fold]
+        model = new_model()
+        optimizer = optimizer_for(model)
+        best_loss = math.inf
+        best_probs: dict[int, list[float]] = {}
+        best_epoch = 1
+        bad = 0
+        for epoch in range(1, max_epochs + 1):
+            train_loss = run_epoch(model, optimizer, train_rows, f"fold {fold + 1}/{folds}")
+            probs, valid_loss = predict(model, valid_rows)
+            if fold == 0:
+                curve["train"].append(round(train_loss, 4))
+                curve["valid"].append(round(valid_loss, 4))
+            if valid_loss < best_loss:
+                best_loss, best_probs, best_epoch, bad = valid_loss, probs, epoch, 0
+            else:
+                bad += 1
+                if bad > patience:
+                    # 남은 에폭의 걸음은 하지 않으므로 진행 분모에서 뺀다.
+                    state["total"] -= (max_epochs - epoch) * fold_steps[fold]
+                    break
+        oof.update(best_probs)
+        best_epochs.append(best_epoch)
+        release(model)
+
+    final_epochs = max(1, round(statistics.median(best_epochs))) if best_epochs else max_epochs
+    state["total"] -= (max_epochs - final_epochs) * final_steps_per_epoch
+    model = new_model()
+    optimizer = optimizer_for(model)
+    train_accuracy_rows = pool
+    for _epoch in range(final_epochs):
+        run_epoch(model, optimizer, pool, "final")
+    eval_probs, eval_loss = predict(model, eval_rows) if eval_rows else ({}, 0.0)
+    train_probs, _ = predict(model, train_accuracy_rows)
+    train_correct = sum(
+        1
+        for i, row in train_probs.items()
+        if max(range(num_labels), key=row.__getitem__) == labels[i]
+    )
+    if spec.get("save_model", True):
+        # 반 정밀도로 남겨 파일을 절반으로 줄인다(분류 예측에는 차이가 없다).
+        target = out_dir / "model"
+        model.to(torch.float16).save_pretrained(target)
+        tokenizer.save_pretrained(target)
+    release(model)
+    emit({"phase": "done", "done": state["total"], "total": state["total"]})
+    probabilities = [oof.get(i) or eval_probs.get(i) for i in range(len(texts))]
+    return {
+        "probabilities": probabilities,
+        "curve": curve,
+        "best_epochs": best_epochs,
+        "final_epochs": final_epochs,
+        "eval_loss": round(eval_loss, 4),
+        "train_accuracy": round(train_correct / max(len(train_accuracy_rows), 1), 4),
+        "seconds": round(time.monotonic() - started, 1),
+    }
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -31,6 +31,7 @@ from dent.modules.classification.models import (
     LabelSuspect,
     Map,
     MapStatus,
+    ModelPrediction,
     NearDuplicate,
     Record,
 )
@@ -42,6 +43,7 @@ from dent.modules.classification.schemas import (
 )
 from dent.system import datasets as datasets_service
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
+from dent.system.models import TrainedModel
 from dent.system.text import make_text_hash
 
 # 한 쪽에 보여 줄 수 있는 최대 문장 수
@@ -105,6 +107,7 @@ async def list_records(
     same_as: int | None,
     limit: int,
     offset: int,
+    model_bucket: str | None = None,
 ) -> RecordPage:
     """조건에 맞는 문장 한 쪽을 돌려준다. 데이터셋이 없으면 NotFoundError.
 
@@ -127,6 +130,8 @@ async def list_records(
             Record.id == same_as, Record.dataset_id == dataset_id
         )
         conditions.append(Record.text_hash == same_text.scalar_subquery())
+    if model_bucket is not None:
+        conditions.append(Record.id.in_(_model_bucket_ids(dataset_id, model_bucket)))
 
     total = await db.scalar(select(func.count()).select_from(Record).where(*conditions))
     is_grouped = problem in GROUPED_PROBLEMS or same_as is not None
@@ -448,3 +453,15 @@ async def _bulk_change(
         raise InvalidInputError("붙일 라벨(label_id)을 주세요.")
     await check_label_belongs(db, label_id=data.label_id, dataset_id=dataset_id)
     return Record.label_id.is_distinct_from(data.label_id), {"label_id": data.label_id}
+
+
+def _model_bucket_ids(dataset_id: int, bucket: str) -> Select[tuple[int]]:
+    """쓰는 모델이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)의 문장 번호들. 쓰는 모델이 없으면 없음."""
+    used = (
+        select(TrainedModel.id)
+        .where(TrainedModel.dataset_id == dataset_id, TrainedModel.is_used)
+        .scalar_subquery()
+    )
+    return select(ModelPrediction.record_id).where(
+        ModelPrediction.model_id == used, ModelPrediction.bucket == bucket
+    )

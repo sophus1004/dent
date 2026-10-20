@@ -34,6 +34,12 @@ import type {
   SuspectAccept,
   SuspectPageRead,
   SuspectQuery,
+  ModelBucket,
+  ModelRowPageRead,
+  TrainedModelDetailRead,
+  TrainedModelRead,
+  TrainingCreate,
+  TrainingStateRead,
 } from '@/modules/classification/types'
 
 const BASE = '/api/v1/classification'
@@ -243,4 +249,50 @@ export function previewExport(datasetId: number, data: ExportCreate): Promise<Ex
 /** 내보내기 시작(고른 파일 모양마다 하나). 파일은 /api/v1/exports/{id}/file로 받는다. 넣을 문장이 없으면 422. */
 export function createExport(datasetId: number, data: ExportCreate): Promise<ExportRead[]> {
   return request('POST', `${BASE}/datasets/${datasetId}/exports`, { body: data })
+}
+
+// ---------- 학습 (학습 모드) ----------
+
+/** 학습 모드의 상태: 계획(장치마다 맞음 · 어림) · 모델 판 · 도는 학습 · 쓰는 모델 뒤 바뀐 것 */
+export function getTraining(datasetId: number, signal?: AbortSignal): Promise<TrainingStateRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training`, { signal })
+}
+
+/** 학습 시작(한 번 학습 · 자동 개선). 조건이 맞지 않으면 422, 도우미가 도는 중이면 409 */
+export function startTraining(datasetId: number, data: TrainingCreate): Promise<HelperRunRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/training`, { body: data })
+}
+
+/** [지금 끝내기]: 도는 학습을 끊고 지금까지 가장 좋은 판으로 끝낸다 */
+export function finishTraining(datasetId: number): Promise<HelperRunRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/training/finish`)
+}
+
+/** 학습 도우미의 가장 최근 실행 (학습 모드의 도우미 창) */
+export function getTrainingHelper(datasetId: number, signal?: AbortSignal): Promise<HelperStateRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/helper`, { signal })
+}
+
+/** 판 하나 자세히(칸마다 보기) */
+export function getTrainedModel(
+  datasetId: number,
+  number: number,
+  signal?: AbortSignal,
+): Promise<TrainedModelDetailRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}`, { signal })
+}
+
+/** 판을 쓰는 모델로 둔다 */
+export function setUsedModel(datasetId: number, number: number): Promise<TrainedModelRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/training/models/${number}/use`)
+}
+
+/** 판이 예측한 문장들: 틀린 것(칸으로 거름) 또는 잠근 평가셋(eval) */
+export function listModelRows(
+  datasetId: number,
+  number: number,
+  query: { bucket?: ModelBucket | null; eval?: boolean; wrong?: boolean; limit?: number; offset?: number },
+  signal?: AbortSignal,
+): Promise<ModelRowPageRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}/rows`, { query, signal })
 }

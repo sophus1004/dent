@@ -1,10 +1,18 @@
 <!--
-  데이터셋 화면의 틀 (#/classification/<id>/…):
-    상단 바   분류 › 데이터셋 이름 › 지금 탭 · [도우미 ⌘J] · [+ 데이터 추가](#/classification/<id>/add) · [내보내기](ExportDialog)
-    머리      이름 / 문장 n / 라벨 n / 수정 시각 · 오른쪽 끝 [⋯] → [데이터셋 지우기]
+  데이터셋 화면의 틀 (#/classification/<id>/…). 두 모드가 있고 상단 바 끝의 [데이터 | 학습]으로 페이지째 오간다
+  (주소의 meta.mode, 모드마다 마지막에 본 탭으로 돌아간다):
+  데이터 모드
+    상단 바   분류 › 데이터셋 이름 › 지금 탭 · [데이터 도우미 ⌘J] · [+ 데이터 추가](#/classification/<id>/add) · [내보내기](ExportDialog)
+              · [데이터 | 학습](학습 칸에 도는 자동 개선의 시간)
+    머리      이름 / 문장 n / 라벨 n / 수정 시각 / 모델 #k · F1(쓰는 모델이 있으면) · 오른쪽 끝 [⋯] → [데이터셋 지우기]
               머리 칸이 51.25rem보다 좁으면(도우미 창을 옆에 둘 때) 수는 이름 아래 줄로 내리고 [⋯]는 이름 줄 끝에 둔다(@container).
     탭        진단 · 데이터 · 제안 · 라벨 · 휴지통 · 가져온 기록. 이름 옆은 건수(데이터 · 라벨 · 휴지통),
               제안은 판단을 기다리는 오라벨 의심 수(보라 알약, 뜻 분석 상태에서 읽는다. 0이거나 분석이 없으면 없음).
+  학습 모드 (머리는 옅은 보라 바탕 · 학습 태그)
+    상단 바   분류 › 데이터셋 이름 › 학습 › 지금 탭 · [학습 도우미 ⌘J] · [데이터 | 학습]
+    머리      이름 / 모델 n / 쓰는 모델 #k · F1 / 평가셋 잠금 n
+    탭        진행 · 모델 · 틀린 것 · 평가셋. 건수는 학습 상태(useTraining)에서 읽는다.
+    도우미    학습 도우미(trainingHelperApi). 데이터 모드는 데이터 도우미. 두 도우미는 같은 데이터셋에서 함께 돌지 않는다.
     본문      지금 탭(RouterView). 데이터셋을 읽은 뒤에 그리고, 읽은 데이터셋을 dataset으로 넘긴다.
               (없는 번호면 탭이 문장 목록을 괜히 묻지 않는다. 다른 데이터셋으로 가면 탭을 새로 그린다.)
   탭이 문장을 바꾸면 datasetRefresh로 머리를 다시 읽는다(보이는 것은 그대로 두고 건수만 바꿔 끼운다).
@@ -16,7 +24,20 @@
   데이터셋은 GET /api/v1/classification/datasets/{id}로 읽고, 없는 번호면 '없는 데이터셋'을 보인다.
 -->
 <script setup lang="ts">
-import { Database, Download, Ellipsis, House, Plus, SearchX, Sparkles, Tags, Trash2, TriangleAlert } from '@lucide/vue'
+import {
+  Database,
+  Download,
+  Ellipsis,
+  GraduationCap,
+  House,
+  Plus,
+  SearchX,
+  Sparkles,
+  Tags,
+  Trash2,
+  TriangleAlert,
+} from '@lucide/vue'
+import { useIntervalFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
@@ -26,6 +47,7 @@ import { helperEnter, helperLeave } from '@/system/helper/helperMotion'
 import { dateTimeText, fmt } from '@/system/format'
 import { ApiError, errorMessage, isAbortError } from '@/system/http'
 import DatasetJobs from '@/system/layout/DatasetJobs.vue'
+import ModeSwitch, { type ModeItem } from '@/system/layout/ModeSwitch.vue'
 import TopBar from '@/system/layout/TopBar.vue'
 import { Button } from '@/system/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/system/ui/dropdown-menu'
@@ -38,6 +60,9 @@ import DatasetDeleteDialog from '@/modules/classification/DatasetDeleteDialog.vu
 import ExportDialog from '@/modules/classification/ExportDialog.vue'
 import { provideDatasetRefresh } from '@/modules/classification/datasetRefresh'
 import { loadDatasets } from '@/modules/classification/datasets'
+import { TRAINING_PLAN_STEPS, trainingHelperApi } from '@/modules/classification/training/trainingHelperApi'
+import { trainingClock, useTraining } from '@/modules/classification/training/useTraining'
+import { scoreText } from '@/modules/classification/training/words'
 import type { DatasetRead } from '@/modules/classification/types'
 
 // 데이터셋 화면의 탭. count는 탭 이름 옆의 건수
@@ -46,6 +71,13 @@ interface DatasetTab {
   name: string
   routeName: string
   count?: (dataset: DatasetRead) => number
+}
+
+// 학습 모드의 탭. 건수는 학습 상태에서 읽는다(trainingCounts)
+interface TrainingTab {
+  key: 'run' | 'models' | 'wrong' | 'eval'
+  name: string
+  routeName: string
 }
 
 const TABS: DatasetTab[] = [
@@ -72,6 +104,16 @@ const TABS: DatasetTab[] = [
   { key: 'imports', name: '가져온 기록', routeName: 'classification-imports' },
 ]
 
+const TRAINING_TABS: TrainingTab[] = [
+  { key: 'run', name: '진행', routeName: 'classification-training' },
+  { key: 'models', name: '모델', routeName: 'classification-training-models' },
+  { key: 'wrong', name: '틀린 것', routeName: 'classification-training-wrong' },
+  { key: 'eval', name: '평가셋', routeName: 'classification-training-eval' },
+]
+
+// 모드 바꾸기의 학습 칸 시간을 다시 그리는 간격(밀리초)
+const CLOCK_MS = 30_000
+
 // 탭 한 칸의 모양. 지금 탭은 아래에 보라 줄
 const TAB_CLASS =
   'relative inline-flex h-10 items-center gap-1.5 px-2.5 text-body font-[550] whitespace-nowrap transition-colors'
@@ -91,7 +133,20 @@ const exportOpen = ref(false)
 const openSuggestions = ref<number | null>(null)
 let controller: AbortController | null = null
 
-const currentTab = computed(() => TABS.find((tab) => tab.routeName === route.name) ?? null)
+const isTraining = computed(() => route.meta.mode === 'training')
+const training = useTraining(() => datasetId.value)
+const now = ref(Date.now())
+useIntervalFn(() => (now.value = Date.now()), CLOCK_MS)
+// 모드마다 마지막에 본 탭(쪽 · 거르기 포함). 모드를 바꾸면 그 자리로 돌아간다.
+const lastPath = ref<{ data: string | null; training: string | null; datasetId: number }>({
+  data: null,
+  training: null,
+  datasetId: datasetId.value,
+})
+
+const currentTab = computed(
+  () => [...TABS, ...TRAINING_TABS].find((tab) => tab.routeName === route.name) ?? null,
+)
 
 const crumbs = computed(() => {
   const home = { label: '분류', icon: Tags, to: '/' }
@@ -99,8 +154,63 @@ const crumbs = computed(() => {
   const name = dataset.value?.name ?? '…'
   const tabName = currentTab.value?.name
   const datasetCrumb = { label: name, to: tabName ? `/classification/${datasetId.value}` : undefined }
+  if (isTraining.value) {
+    const trainingCrumb = { label: '학습', to: `/classification/${datasetId.value}/training` }
+    return [home, datasetCrumb, trainingCrumb, { label: tabName ?? '진행' }]
+  }
   return tabName ? [home, datasetCrumb, { label: tabName }] : [home, datasetCrumb]
 })
+
+const doneModels = computed(() => (training.state.value?.models ?? []).filter((model) => model.status === 'done'))
+// 틀린 것 · 평가셋 탭이 먼저 보이는 판: 쓰는 모델 → 가장 최근에 끝난 판
+const shownModel = computed(() => training.usedModel.value ?? doneModels.value[0] ?? null)
+const trainingCounts = computed<Record<TrainingTab['key'], number | null>>(() => {
+  const counts = shownModel.value?.metrics.counts
+  return {
+    run: null,
+    models: training.state.value ? doneModels.value.length : null,
+    wrong: counts ? counts.data + counts.model + counts.unsure : null,
+    eval: shownModel.value?.eval_count ?? training.state.value?.plan.eval_rows ?? null,
+  }
+})
+
+const modes = computed<ModeItem[]>(() => {
+  const base = `/classification/${datasetId.value}`
+  const sameDataset = lastPath.value.datasetId === datasetId.value
+  return [
+    {
+      key: 'data',
+      label: '데이터',
+      icon: Database,
+      to: (sameDataset && lastPath.value.data) || `${base}/diagnosis`,
+      active: !isTraining.value,
+    },
+    {
+      key: 'training',
+      label: '학습',
+      icon: GraduationCap,
+      to: (sameDataset && lastPath.value.training) || `${base}/training`,
+      active: isTraining.value,
+      busy: trainingClock(training.state.value, now.value),
+    },
+  ]
+})
+
+const helperApi = computed(() => (isTraining.value ? trainingHelperApi : classificationHelperApi))
+const helperSteps = computed(() => (isTraining.value ? TRAINING_PLAN_STEPS : CLASSIFICATION_PLAN_STEPS))
+const helperTitle = computed(() => (isTraining.value ? '학습 도우미' : '데이터 도우미'))
+
+watch(
+  () => route.fullPath,
+  (path) => {
+    if (lastPath.value.datasetId !== datasetId.value) {
+      lastPath.value = { data: null, training: null, datasetId: datasetId.value }
+    }
+    if (isTraining.value) lastPath.value.training = path
+    else if (currentTab.value) lastPath.value.data = path
+  },
+  { immediate: true },
+)
 
 watch(datasetId, loadDataset, { immediate: true })
 watch([datasetId, () => analysisFinished(datasetId.value)], loadSuggestionCount, { immediate: true })
@@ -182,14 +292,22 @@ function onDeleted(): void {
       data-action="helper-toggle"
       @click="toggleHelper"
     >
-      <Sparkles />도우미<span class="kbd ml-0.5">⌘J</span>
+      <Sparkles />{{ helperTitle }}<span class="kbd ml-0.5">⌘J</span>
     </Button>
-    <Button v-if="!notFound" variant="outline" size="sm" as-child>
+    <Button v-if="!notFound && !isTraining" variant="outline" size="sm" as-child>
       <RouterLink :to="`/classification/${datasetId}/add`" data-action="add-data"><Plus />데이터 추가</RouterLink>
     </Button>
-    <Button v-if="dataset" type="button" variant="outline" size="sm" data-action="open-export" @click="exportOpen = true">
+    <Button
+      v-if="dataset && !isTraining"
+      type="button"
+      variant="outline"
+      size="sm"
+      data-action="open-export"
+      @click="exportOpen = true"
+    >
       <Download />내보내기
     </Button>
+    <ModeSwitch v-if="!notFound" :modes="modes" />
   </TopBar>
 
   <div v-if="notFound" class="page">
@@ -217,16 +335,54 @@ function onDeleted(): void {
 
   <div v-else class="flex flex-1 items-start" data-helper-region>
     <div class="min-w-0 flex-1">
-      <div class="border-b bg-card/60">
+      <div
+        class="border-b"
+        :class="isTraining ? 'bg-[color-mix(in_oklab,var(--accent)_60%,var(--card))]' : 'bg-card/60'"
+        :data-mode-head="isTraining ? 'training' : 'data'"
+      >
         <div class="@container px-6 pt-4 xl:px-8">
           <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1">
-            <span class="grid size-8 shrink-0 place-items-center rounded-lg border bg-card">
+            <span
+              v-if="isTraining"
+              class="grid size-8 shrink-0 place-items-center rounded-lg border border-[color-mix(in_oklab,var(--primary)_55%,var(--border))] bg-card text-primary"
+            >
+              <GraduationCap class="size-4" />
+            </span>
+            <span v-else class="grid size-8 shrink-0 place-items-center rounded-lg border bg-card">
               <Database class="size-4 text-muted-foreground" />
             </span>
             <template v-if="dataset">
               <h1 class="text-title font-semibold tracking-[-0.01em]">{{ dataset.name }}</h1>
+              <span
+                v-if="isTraining"
+                class="inline-flex h-5 items-center rounded-md bg-primary px-1.5 text-meta font-semibold text-primary-foreground"
+              >
+                학습
+              </span>
               <DatasetJobs :dataset-id="dataset.id" @finished="refreshDataset" />
               <div
+                v-if="isTraining"
+                class="order-2 flex flex-wrap items-center gap-x-2 text-ui text-muted-foreground @max-[51.25rem]:order-4 @max-[51.25rem]:basis-full @max-[51.25rem]:pl-11 @max-[51.25rem]:[&>span:first-child]:hidden"
+                data-training-facts
+              >
+                <span class="text-border-strong">/</span>
+                <span>모델 <b class="font-semibold text-foreground">{{ fmt(doneModels.length) }}</b></span>
+                <template v-if="training.usedModel.value">
+                  <span class="text-border-strong">/</span>
+                  <span>
+                    쓰는 모델
+                    <b class="font-semibold text-foreground">
+                      #{{ training.usedModel.value.number }} · F1 {{ scoreText(training.usedModel.value.score) }}
+                    </b>
+                  </span>
+                </template>
+                <template v-if="trainingCounts.eval !== null">
+                  <span class="text-border-strong">/</span>
+                  <span>평가셋 <b class="font-semibold text-foreground">잠금 {{ fmt(trainingCounts.eval) }}</b></span>
+                </template>
+              </div>
+              <div
+                v-else
                 class="order-2 flex flex-wrap items-center gap-x-2 text-ui text-muted-foreground @max-[51.25rem]:order-4 @max-[51.25rem]:basis-full @max-[51.25rem]:pl-11 @max-[51.25rem]:[&>span:first-child]:hidden"
               >
                 <span class="text-border-strong">/</span>
@@ -235,6 +391,15 @@ function onDeleted(): void {
                 <span>라벨 <b class="font-semibold text-foreground">{{ fmt(dataset.label_count) }}</b></span>
                 <span class="text-border-strong">/</span>
                 <span>수정 <b class="font-semibold text-foreground">{{ dateTimeText(dataset.updated_at) }}</b></span>
+                <template v-if="training.usedModel.value">
+                  <span class="text-border-strong">/</span>
+                  <span>
+                    모델
+                    <b class="font-semibold text-foreground">
+                      #{{ training.usedModel.value.number }} · F1 {{ scoreText(training.usedModel.value.score) }}
+                    </b>
+                  </span>
+                </template>
               </div>
               <DropdownMenu>
                 <DropdownMenuTrigger as-child>
@@ -257,7 +422,20 @@ function onDeleted(): void {
             </template>
           </div>
 
-          <nav class="mt-2 -mb-px -ml-2.5 flex gap-0.5 overflow-x-auto" aria-label="데이터셋 화면">
+          <nav v-if="isTraining" class="mt-2 -mb-px -ml-2.5 flex gap-0.5 overflow-x-auto" aria-label="학습 화면">
+            <RouterLink
+              v-for="tab in TRAINING_TABS"
+              :key="tab.key"
+              :to="{ name: tab.routeName, params: { datasetId: route.params.datasetId } }"
+              :class="[TAB_CLASS, tab.routeName === route.name ? ACTIVE_TAB_CLASS : 'text-muted-foreground hover:text-foreground']"
+              :aria-current="tab.routeName === route.name ? 'page' : undefined"
+              :data-tab="`training-${tab.key}`"
+            >
+              {{ tab.name }}
+              <span v-if="trainingCounts[tab.key] !== null" class="count-pill">{{ fmt(trainingCounts[tab.key] ?? 0) }}</span>
+            </RouterLink>
+          </nav>
+          <nav v-else class="mt-2 -mb-px -ml-2.5 flex gap-0.5 overflow-x-auto" aria-label="데이터셋 화면">
             <RouterLink
               v-for="tab in TABS"
               :key="tab.key"
@@ -289,9 +467,11 @@ function onDeleted(): void {
     <Transition :css="false" @enter="helperEnter" @leave="helperLeave">
       <HelperPanel
         v-if="isHelperOpen && dataset"
+        :key="isTraining ? 'training' : 'data'"
         :dataset-id="datasetId"
-        :api="classificationHelperApi"
-        :plan-steps="CLASSIFICATION_PLAN_STEPS"
+        :api="helperApi"
+        :plan-steps="helperSteps"
+        :title="helperTitle"
         @close="setHelperOpen(false)"
       />
     </Transition>

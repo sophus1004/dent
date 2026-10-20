@@ -35,7 +35,7 @@ from dent.modules.generation import service as generation_service
 from dent.modules.retrieval import examples as retrieval_examples
 from dent.modules.retrieval import jobs as retrieval_jobs
 from dent.modules.retrieval import service as retrieval_service
-from dent.system import connections, embedded_models, embedding, examples, exports, jobs
+from dent.system import connections, embedded_models, embedding, examples, exports, jobs, training
 from dent.system.checks import check_database, check_storage
 from dent.system.config import get_settings
 from dent.system.connections import ConnectionCheck
@@ -304,13 +304,17 @@ async def _clean_if_due() -> None:
             if await jobs.is_cleanup_due(session):
                 cleaned = await jobs.run_cleanup(session)
                 deleted_exports = await exports.discard_expired_exports(session)
+                deleted_models = await training.discard_orphan_models(
+                    session, settings=get_settings()
+                )
                 await session.commit()
                 logger.info(
                     "정리 작업을 마쳤습니다: 오래된 작업 기록 %d건 · 가져오지 않은 올린 파일 %d개 · "
-                    "보관 기간이 지난 내보낸 파일 %d개 삭제.",
+                    "보관 기간이 지난 내보낸 파일 %d개 · 지운 데이터셋의 모델 폴더 %d개 삭제.",
                     cleaned.deleted_jobs,
                     cleaned.deleted_uploads,
                     deleted_exports,
+                    deleted_models,
                 )
     except Exception:  # 정리는 실패해도 실행을 막지 않는다. 다음에 다시 한다.
         logger.warning("정리 작업을 하지 못했습니다. 다음에 다시 합니다.", exc_info=True)

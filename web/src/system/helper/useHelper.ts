@@ -6,7 +6,7 @@ import { computed, onBeforeUnmount, ref, toValue, watch, type Component, type Ma
 import type { RouteLocationRaw } from 'vue-router'
 
 import { getHelperRun, listHelperEvents, stopHelperRun } from '@/system/api'
-import { notifyHelperChanged } from '@/system/helper/helperSignals'
+import { helperStarted, notifyHelperChanged, notifyHelperStarted } from '@/system/helper/helperSignals'
 import { errorMessage, isAbortError } from '@/system/http'
 import type { HelperEventRead, HelperLeftItem, HelperLeftRead, HelperRunRead, HelperStateRead } from '@/system/types'
 
@@ -38,6 +38,12 @@ export interface HelperApi {
   holdRoute(datasetId: number, text: string): RouteLocationRaw
   // 남은 것 줄의 →: 그 문제만 보는 곳
   leftRoute(datasetId: number, item: HelperLeftItem): RouteLocationRaw
+  // LLM 연결이 있어야 시작하는지 (없으면 true로 본다). 학습 도우미는 LLM 없이 돈다.
+  needsLlm?: boolean
+  // 끝난 뒤 '남은 것'(사람이 골라 AI로 고치기)이 있는지 (없으면 true로 본다). 학습 도우미는 없다.
+  hasLeft?: boolean
+  // 실행 전 창의 소개(하는 일 · 반영 · 보이는 연결). 없으면 데이터 도우미의 소개
+  intro?: { does: string; applies: string; connections: ('llm' | 'jev')[] }
 }
 
 // 도는 동안 묻는 간격(밀리초)
@@ -66,6 +72,10 @@ export function useHelper(datasetId: MaybeRefOrGetter<number>, api: HelperApi) {
   const isRunning = computed(() => run.value?.status === 'running')
 
   watch(() => toValue(datasetId), load, { immediate: true })
+  // 창 밖에서 실행을 시작했으면 다시 읽어 그 실행을 잇는다(창에서 시작한 실행은 이미 보고 있다).
+  watch(helperStarted, () => {
+    if (!isRunning.value) void load()
+  })
   onBeforeUnmount(stopPolling)
 
   function stopPolling(): void {
@@ -156,6 +166,7 @@ export function useHelper(datasetId: MaybeRefOrGetter<number>, api: HelperApi) {
       undone.value = new Set()
       lastId = 0
       schedule()
+      notifyHelperStarted()
     })
   }
 

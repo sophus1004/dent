@@ -29,6 +29,8 @@ import {
   Circle,
   CircleCheck,
   CircleMinus,
+  Database,
+  GraduationCap,
   Hand,
   LoaderCircle,
   Lock,
@@ -71,6 +73,8 @@ const props = defineProps<{
   api: HelperApi
   // 처음 화면에 보일 한 번 실행의 단계 (백엔드의 initial_steps와 같은 순서)
   planSteps: PlanStep[]
+  // 창 머리의 이름 (예: 데이터 도우미 · 학습 도우미). 없으면 '도우미'
+  title?: string
 }>()
 
 const emit = defineEmits<{
@@ -241,13 +245,17 @@ const clock = setInterval(() => {
 onBeforeUnmount(() => clearInterval(clock))
 
 const llmConnected = computed(() => isConnected('llm'))
+// 시작에 필요한 연결이 있는지 (LLM이 필요 없는 도우미는 늘 있다)
+const canStartConnected = computed(() => props.api.needsLlm === false || llmConnected.value)
 const jevConnected = computed(() => isConnected('jev'))
 // 문에 걸려 끝난 실행 (AI로 고치기를 붙여 끝나면 까닭이 지워져 끝남으로 돌아간다)
 const isBlocked = computed(
   () => run.value?.status === 'done' && Boolean(run.value.error) && run.value.steps.some((step) => step.status === 'blocked'),
 )
-// 남은 것을 보일 때: 실행이 끝났을 때(돌거나 허락을 기다리는 동안은 숨긴다)
-const showsLeft = computed(() => Boolean(run.value) && !['running', 'asking'].includes(run.value?.status ?? ''))
+// 남은 것을 보일 때: 실행이 끝났을 때(돌거나 허락을 기다리는 동안은 숨긴다). 남은 것이 없는 도우미(학습)는 늘 숨긴다.
+const showsLeft = computed(
+  () => props.api.hasLeft !== false && Boolean(run.value) && !['running', 'asking'].includes(run.value?.status ?? ''),
+)
 const stateWord = computed(() => {
   if (!run.value) return null
   return isBlocked.value ? BLOCKED_WORD : STATE_WORDS[run.value.status]
@@ -331,6 +339,15 @@ function dotTone(step: HelperStep): string {
 function factChips(step: HelperStep): { key: string; icon?: LucideIcon; text: string; tone?: string }[] {
   const facts = step.facts ?? {}
   const chips = []
+  // 누구의 일인지 (학습 도우미가 데이터 도우미의 일을 함께 돌릴 때)
+  if (facts.who) {
+    chips.push({
+      key: 'who',
+      icon: facts.who === '학습' ? GraduationCap : Database,
+      text: `${String(facts.who)} 도우미`,
+      tone: 'bg-accent text-accent-foreground',
+    })
+  }
   if (facts.changed) chips.push({ key: 'changed', icon: Pencil, text: fmt(Number(facts.changed)) })
   if (facts.held) chips.push({ key: 'held', icon: Hand, text: fmt(Number(facts.held)), tone: 'text-warning-ink bg-warning/12' })
   if (facts.kept) chips.push({ key: 'kept', icon: Pin, text: fmt(Number(facts.kept)) })
@@ -414,7 +431,7 @@ function deltaGrade(step: HelperStep): Grade {
   >
     <div class="grid gap-2 border-b px-4 pt-3 pb-2.5">
       <div class="flex items-center gap-2">
-        <span class="inline-flex items-center gap-1.5 text-[15px] font-[650]"><Sparkles class="size-4 text-primary" />도우미</span>
+        <span class="inline-flex items-center gap-1.5 text-[15px] font-[650]"><Sparkles class="size-4 text-primary" />{{ title ?? '도우미' }}</span>
         <Tooltip v-if="stateWord && run">
           <TooltipTrigger as-child>
             <span
@@ -459,7 +476,7 @@ function deltaGrade(step: HelperStep): Grade {
             <Pause />{{ run?.stop_requested ? '멈추는 중' : '멈추기' }}
           </Button>
           <Button
-            v-else-if="!loading && llmConnected && (run || !api.settingsCard)"
+            v-else-if="!loading && canStartConnected && (run || !api.settingsCard)"
             type="button"
             :variant="run ? 'outline' : 'default'"
             size="sm"
@@ -471,7 +488,7 @@ function deltaGrade(step: HelperStep): Grade {
             <RotateCcw v-else-if="run" /><Play v-else />{{ run ? '다시 시작' : '시작' }}
           </Button>
           <Button
-            v-else-if="!loading && !llmConnected"
+            v-else-if="!loading && !canStartConnected"
             type="button"
             variant="outline"
             size="sm"
@@ -554,22 +571,22 @@ function deltaGrade(step: HelperStep): Grade {
           class="mb-4"
           :dataset-id="datasetId"
           :startable="true"
-          :can-start="llmConnected && busy === null"
+          :can-start="canStartConnected && busy === null"
           :closable="false"
           @start="helper.start"
           @summary="planValues = $event"
         />
         <dl class="m-0 grid grid-cols-[52px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-ui">
           <dt class="text-muted-foreground">하는 일</dt>
-          <dd class="m-0">진단 읽기 → 규칙 · Jev · LLM으로 고치기</dd>
+          <dd class="m-0">{{ api.intro?.does ?? '진단 읽기 → 규칙 · Jev · LLM으로 고치기' }}</dd>
           <dt class="text-muted-foreground">반영</dt>
-          <dd class="m-0">바로 · 단계마다 되돌리기 · 영구 삭제 없음</dd>
+          <dd class="m-0">{{ api.intro?.applies ?? '바로 · 단계마다 되돌리기 · 영구 삭제 없음' }}</dd>
           <dt class="text-muted-foreground">연결</dt>
           <dd class="m-0 flex items-center gap-3">
-            <span class="inline-flex items-center gap-1.5">
+            <span v-if="(api.intro?.connections ?? ['llm', 'jev']).includes('llm')" class="inline-flex items-center gap-1.5">
               <span class="size-1.5 rounded-full" :class="llmConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'" />LLM
             </span>
-            <span class="inline-flex items-center gap-1.5">
+            <span v-if="(api.intro?.connections ?? ['llm', 'jev']).includes('jev')" class="inline-flex items-center gap-1.5">
               <span class="size-1.5 rounded-full" :class="jevConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'" />Jev
             </span>
           </dd>

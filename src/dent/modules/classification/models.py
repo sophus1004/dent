@@ -1,4 +1,4 @@
-"""분류 모듈 테이블 (classification_): 라벨과 문장, 의미 지도 · 뜻 분석, 도우미의 변경 기록.
+"""분류 모듈 테이블 (classification_): 라벨과 문장, 의미 지도 · 뜻 분석, 도우미의 변경 기록, 학습한 모델의 예측.
 
 데이터셋(system_datasets)과 가져오기 기록(system_imports)은 시스템 층의 것이고, 분류 테이블이 참조한다.
 분류 테이블은 시스템 테이블만 참조하고, 다른 모듈의 테이블은 모른다.
@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import (
     REAL,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Double,
@@ -430,3 +431,67 @@ class HelperChange(Base):
 
     # 되돌린 시각. 아직이면 null
     undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ModelBucket(StrEnum):
+    """학습한 모델이 틀린 문장을 누가 고칠지로 나눈 칸."""
+
+    # 데이터 탓: 모델이 다른 라벨을 확신하고 Jev도 그 라벨을 골랐다 → 데이터 도우미가 라벨을 고친다
+    DATA = "data"
+    # 모델 탓: 라벨이 맞다(Jev가 지금 라벨을 골랐다) → 다음 학습이 어려운 예로 배운다
+    MODEL = "model"
+    # 애매: 모델 · Jev가 엇갈리거나 확신이 낮다 → 사람 확인
+    UNSURE = "unsure"
+
+
+class ModelPrediction(Base):
+    """학습한 모델 판이 문장 하나를 예측한 것.
+
+    평가셋 밖 문장은 그 문장을 학습하지 않은 겹의 모델이 예측한 값(교차 예측)이고,
+    평가셋 문장은 마지막 모델이 예측한 값이다. 틀린 문장은 누가 고칠지(bucket)로 나눈다.
+    """
+
+    __tablename__ = "classification_model_predictions"
+    __table_args__ = (
+        CheckConstraint(check_in("bucket", ModelBucket), name="bucket"),
+        UniqueConstraint("model_id", "record_id"),
+        # 데이터 탭의 '모델이 틀린 것' 거르기는 판과 칸으로 찾는다.
+        Index("ix_classification_model_predictions_bucket", "model_id", "bucket"),
+    )
+
+    # 예측 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+
+    # 학습한 모델 판. 판을 지우면 예측도 지운다.
+    model_id: Mapped[int] = mapped_column(
+        ForeignKey("system_trained_models.id", ondelete="CASCADE")
+    )
+
+    # 문장. 문장을 영구히 지우면 예측도 지운다. 문장의 예측 이력을 찾는다.
+    record_id: Mapped[int] = mapped_column(
+        ForeignKey("classification_records.id", ondelete="CASCADE"), index=True
+    )
+
+    # 잠근 평가셋 문장인지 (데이터 도우미는 이 문장을 고치지 않는다)
+    in_eval: Mapped[bool] = mapped_column(Boolean, server_default="false")
+
+    # 학습할 때의 라벨 · 모델이 고른 라벨. 라벨을 지우면 비운다.
+    label_id: Mapped[int | None] = mapped_column(
+        ForeignKey("classification_labels.id", ondelete="SET NULL")
+    )
+    predicted_label_id: Mapped[int | None] = mapped_column(
+        ForeignKey("classification_labels.id", ondelete="SET NULL")
+    )
+
+    # 모델이 고른 라벨의 확률 · 그때 라벨의 확률
+    predicted_prob: Mapped[float] = mapped_column(REAL)
+    label_prob: Mapped[float] = mapped_column(REAL)
+
+    # 틀린 문장의 칸: data · model · unsure. 맞힌 문장 · 평가셋 문장은 비운다.
+    bucket: Mapped[str | None] = mapped_column(String(EXCLUDE_REASON_MAX_LENGTH))
+
+    # Jev가 고른 라벨과 그 확률 (물어본 문장만)
+    jev_label_id: Mapped[int | None] = mapped_column(
+        ForeignKey("classification_labels.id", ondelete="SET NULL")
+    )
+    jev_prob: Mapped[float | None] = mapped_column(REAL)

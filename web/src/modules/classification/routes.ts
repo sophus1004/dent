@@ -8,6 +8,11 @@
 //   #/classification/<id>/labels       라벨 탭
 //   #/classification/<id>/trash        휴지통 탭. 쪽은 ?page=
 //   #/classification/<id>/imports      가져온 기록 탭
+//   학습 모드 (머리 줄의 [데이터 | 학습]으로 오간다, meta.mode = 'training'):
+//   #/classification/<id>/training         진행 탭(학습 준비 · 자동 개선 · 판 목록). 고른 판은 ?model=
+//   #/classification/<id>/training/models  모델 탭(판 자세히: 곡선 · 헷갈린 쌍 · 라벨별 · 설정)
+//   #/classification/<id>/training/wrong   틀린 것 탭. 판은 ?model=, 칸은 ?bucket=(data · model · unsure)
+//   #/classification/<id>/training/eval    평가셋 탭(잠근 평가셋과 판의 예측)
 // 번호가 숫자가 아니면 '없는 화면'으로 간다.
 import type { RouteRecordRaw } from 'vue-router'
 
@@ -18,7 +23,13 @@ import ImportPage from '@/modules/classification/pages/ImportPage.vue'
 import ImportsTab from '@/modules/classification/pages/ImportsTab.vue'
 import LabelsTab from '@/modules/classification/pages/LabelsTab.vue'
 import SuggestionsTab from '@/modules/classification/pages/SuggestionsTab.vue'
+import TrainingModelsTab from '@/modules/classification/pages/TrainingModelsTab.vue'
+import TrainingRunTab from '@/modules/classification/pages/TrainingRunTab.vue'
+import TrainingWrongTab from '@/modules/classification/pages/TrainingWrongTab.vue'
 import TrashTab from '@/modules/classification/pages/TrashTab.vue'
+
+// 학습 모드의 탭 표시 (DatasetLayout이 머리 · 탭 · 도우미를 학습 모드로 바꾼다)
+const TRAINING = { mode: 'training' }
 
 export const routes: RouteRecordRaw[] = [
   { path: '/classification/new', name: 'classification-new', component: ImportPage },
@@ -34,6 +45,22 @@ export const routes: RouteRecordRaw[] = [
       { path: 'labels', name: 'classification-labels', component: LabelsTab },
       { path: 'trash', name: 'classification-trash', component: TrashTab },
       { path: 'imports', name: 'classification-imports', component: ImportsTab },
+      { path: 'training', name: 'classification-training', component: TrainingRunTab, meta: TRAINING },
+      { path: 'training/models', name: 'classification-training-models', component: TrainingModelsTab, meta: TRAINING },
+      {
+        path: 'training/wrong',
+        name: 'classification-training-wrong',
+        component: TrainingWrongTab,
+        props: { mode: 'wrong' },
+        meta: TRAINING,
+      },
+      {
+        path: 'training/eval',
+        name: 'classification-training-eval',
+        component: TrainingWrongTab,
+        props: { mode: 'eval' },
+        meta: TRAINING,
+      },
     ],
   },
 ]

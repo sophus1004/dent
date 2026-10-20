@@ -1,0 +1,157 @@
+<!--
+  학습 모드 · 모델 탭 (#/classification/<id>/training/models): 판을 골라 자세히 본다.
+    왼쪽   모델 판 목록 (진행 탭과 같다)
+    오른쪽 머리(F1 · 가장 좋은 판과의 차 · 학습 − 평가) → 손실 곡선(첫 겹, 겹들이 고른 에폭) · 헷갈린 쌍(라벨 → 예측)
+           → 라벨별(평가셋: 정밀 · 재현 · F1 · 틀림, F1 0.9 아래는 호박) · 설정(학습 도우미가 정한 값)
+-->
+<script setup lang="ts">
+import { ArrowRight, ChartLine, Repeat2, SlidersHorizontal, Tags } from '@lucide/vue'
+import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+
+import { errorMessage } from '@/system/http'
+import { Skeleton } from '@/system/ui/skeleton'
+
+import { setUsedModel } from '@/modules/classification/api'
+import LossCurve from '@/modules/classification/training/LossCurve.vue'
+import ModelHead from '@/modules/classification/training/ModelHead.vue'
+import ModelList from '@/modules/classification/training/ModelList.vue'
+import { useTraining } from '@/modules/classification/training/useTraining'
+import type { DatasetRead } from '@/modules/classification/types'
+
+const props = defineProps<{
+  dataset: DatasetRead
+}>()
+
+// 라벨별 F1이 이보다 낮으면 호박(약한 라벨)
+const WEAK_F1 = 0.9
+
+const route = useRoute()
+const router = useRouter()
+const { state, refresh } = useTraining(() => props.dataset.id)
+const busy = ref(false)
+const actionError = ref<string | null>(null)
+
+const models = computed(() => state.value?.models ?? [])
+const selectedNumber = computed<number | null>(() => {
+  const asked = Number(route.query.model)
+  if (asked && models.value.some((model) => model.number === asked)) return asked
+  return state.value?.used ?? state.value?.best ?? models.value[0]?.number ?? null
+})
+const selected = computed(() => models.value.find((model) => model.number === selectedNumber.value) ?? null)
+const metrics = computed(() => selected.value?.metrics ?? {})
+const bestEpoch = computed(() => metrics.value.best_epochs?.[0] ?? null)
+const settingRows = computed(() => {
+  const settings = selected.value?.settings ?? {}
+  return [
+    ['에폭', `최대 ${settings.epochs ?? '—'} · 마지막 ${metrics.value.final_epochs ?? '—'}`],
+    ['배치 · 길이', `${settings.batch ?? '—'} · ${settings.max_len ?? '—'}토큰`],
+    ['학습률', String(settings.lr ?? '—')],
+    ['나누기', `${settings.folds ?? '—'}겹 · 평가셋 ${settings.eval_share ?? '—'}% · 씨앗 ${settings.seed ?? '—'}`],
+    ['학습하는 층', `위 ${settings.unfreeze ?? '—'}층 + 분류 머리`],
+  ]
+})
+
+function select(number: number): void {
+  void router.replace({ query: { ...route.query, model: String(number) } })
+}
+
+async function use(): Promise<void> {
+  const model = selected.value
+  if (!model) return
+  busy.value = true
+  actionError.value = null
+  try {
+    await setUsedModel(props.dataset.id, model.number)
+    await refresh()
+  } catch (failure) {
+    actionError.value = errorMessage(failure)
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="max-w-[1320px] space-y-3 px-6 py-6 xl:px-8" data-training-models>
+    <Skeleton v-if="!state" class="h-72 w-full rounded-xl" />
+    <section v-else-if="!models.length" class="card px-6 py-10 text-center text-ui text-muted-foreground">모델 없음 · 진행 탭에서 학습</section>
+    <div v-else class="@container">
+      <div class="grid items-start gap-3 @min-[56rem]:grid-cols-[290px_minmax(0,1fr)]">
+        <ModelList :models="models" :selected="selectedNumber" :percent="null" @select="select" />
+        <div v-if="selected" class="grid content-start gap-3">
+          <ModelHead :model="selected" :models="models" :busy="busy" @use="use" />
+          <p v-if="actionError" class="text-ui text-danger-ink">{{ actionError }}</p>
+          <div class="grid gap-3 @min-[62.5rem]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+            <section class="card overflow-hidden" aria-label="손실 곡선">
+              <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
+                <h2 class="inline-flex items-center gap-2 text-body font-semibold"><ChartLine class="size-4 text-muted-foreground" />손실 곡선</h2>
+                <span class="text-meta text-muted-foreground">첫 겹 · 에폭</span>
+                <span class="ml-auto flex items-center gap-3 text-meta text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><span class="w-3.5 border-t-2 border-(--chart-bar)" />학습</span>
+                  <span class="inline-flex items-center gap-1.5"><span class="w-3.5 border-t-2 border-primary" />검증</span>
+                </span>
+              </div>
+              <div class="px-[18px] pt-3 pb-2">
+                <LossCurve
+                  v-if="metrics.curve?.train?.length"
+                  :train="metrics.curve.train ?? []"
+                  :valid="metrics.curve.valid ?? []"
+                  :best-epoch="bestEpoch"
+                />
+                <p v-else class="py-8 text-center text-ui text-muted-foreground">—</p>
+              </div>
+            </section>
+            <section class="card overflow-hidden" aria-label="헷갈린 쌍">
+              <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
+                <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Repeat2 class="size-4 text-muted-foreground" />헷갈린 쌍</h2>
+                <span class="text-meta text-muted-foreground">라벨 → 예측 · 교차 예측</span>
+              </div>
+              <div
+                v-for="pair in metrics.confusions ?? []"
+                :key="`${pair.label}-${pair.predicted}`"
+                class="flex items-center gap-2 border-b px-[18px] py-2 text-ui last:border-b-0"
+              >
+                <span class="font-medium">{{ pair.label }}</span><ArrowRight class="size-3 text-subtle-foreground" /><span class="font-medium">{{ pair.predicted }}</span>
+                <b class="ml-auto font-semibold">{{ pair.count }}</b><span class="text-meta text-muted-foreground">건</span>
+              </div>
+              <p v-if="!metrics.confusions?.length" class="px-[18px] py-6 text-center text-ui text-muted-foreground">없음</p>
+            </section>
+          </div>
+          <section class="card overflow-hidden" aria-label="라벨별">
+            <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
+              <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Tags class="size-4 text-muted-foreground" />라벨별</h2>
+              <span class="text-meta text-muted-foreground">평가셋 {{ selected.eval_count }}</span>
+            </div>
+            <div class="grid grid-cols-[minmax(0,1fr)_72px_72px_72px_64px] border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] py-2 text-meta font-semibold text-muted-foreground">
+              <span>라벨</span><span class="text-right">정밀</span><span class="text-right">재현</span><span class="text-right">F1</span><span class="text-right">틀림</span>
+            </div>
+            <div
+              v-for="row in metrics.per_label ?? []"
+              :key="row.label_id"
+              class="grid grid-cols-[minmax(0,1fr)_72px_72px_72px_64px] items-center border-b px-[18px] py-2 text-ui tabular-nums last:border-b-0"
+            >
+              <span class="truncate font-medium">{{ row.name }}</span>
+              <span class="text-right">{{ row.precision.toFixed(2) }}</span>
+              <span class="text-right">{{ row.recall.toFixed(2) }}</span>
+              <b class="text-right font-semibold" :class="row.support && row.f1 < WEAK_F1 ? 'text-warning-ink' : ''">{{ row.support ? row.f1.toFixed(2) : '—' }}</b>
+              <span class="text-right" :class="row.wrong ? '' : 'text-subtle-foreground'">{{ row.wrong }}</span>
+            </div>
+          </section>
+          <section class="card overflow-hidden" aria-label="설정">
+            <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
+              <h2 class="inline-flex items-center gap-2 text-body font-semibold"><SlidersHorizontal class="size-4 text-muted-foreground" />설정</h2>
+              <span class="text-meta text-muted-foreground">학습 도우미가 정함</span>
+            </div>
+            <dl class="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 px-[18px] py-3 text-ui">
+              <template v-for="[name, value] in settingRows" :key="name">
+                <dt class="text-muted-foreground">{{ name }}</dt>
+                <dd class="m-0 font-semibold">{{ value }}</dd>
+              </template>
+            </dl>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

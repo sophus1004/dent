@@ -169,6 +169,8 @@ export interface RecordQuery {
   q?: string | null
   // 이 번호의 문장과 글자까지 같은 문장만
   same_as?: number | null
+  // 쓰는 모델이 틀린 문장의 칸(데이터 탓 · 모델 탓 · 애매)만
+  model_bucket?: ModelBucket | null
   // 1~200, 기본 50
   limit?: number
   offset?: number
@@ -643,4 +645,150 @@ export interface ExportPreviewRead {
   unlabeled: number
   // 남은 심각 · 주의 (막지 않는다)
   checks: ExportCheckRead[]
+}
+
+// ---------- 학습 (학습 모드) ----------
+
+// 학습 방식: 한 번 학습 · 자동 개선
+export type TrainingMode = 'once' | 'auto'
+
+// 시간 상한(분). 0은 나아지지 않을 때까지
+export type TrainingMinutes = 10 | 30 | 60 | 0
+
+// 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
+export type ModelBucket = 'data' | 'model' | 'unsure'
+
+// POST /classification/datasets/{id}/training
+export interface TrainingCreate {
+  device: string
+  mode: TrainingMode
+  minutes: TrainingMinutes
+}
+
+// 장치 하나와 맞음
+export interface DeviceFitRead {
+  key: string
+  label: string
+  name: string
+  // fits(들어감) · tight(빠듯) · no(안 들어감) · slow(CPU라 느림)
+  fit: 'fits' | 'tight' | 'no' | 'slow'
+  need_bytes: number
+  free_bytes: number | null
+  // 모델 하나 학습의 어림(초)
+  seconds: number
+  recommended: boolean
+}
+
+// 학습 도우미의 계획
+export interface TrainingPlanRead {
+  base_model: string
+  base_ready: boolean
+  rows: number
+  labels: number
+  eval_rows: number
+  max_len: number
+  epochs: number
+  folds: number
+  unfreeze: number
+  learning_rate: number
+  devices: DeviceFitRead[]
+  blocked: string | null
+}
+
+// 라벨 하나의 평가셋 점수
+export interface LabelScore {
+  label_id: number
+  name: string
+  precision: number
+  recall: number
+  f1: number
+  support: number
+  wrong: number
+}
+
+// 판이 잰 것 (백엔드 classification/training._metrics + 학습 프로세스의 결과)
+export interface ModelMetrics {
+  accuracy?: number
+  macro_f1?: number
+  per_label?: LabelScore[]
+  confusions?: { label: string; predicted: string; count: number }[]
+  lack?: { label: string; count: number; recall: number }[]
+  curve?: { train?: number[]; valid?: number[] }
+  best_epochs?: number[]
+  final_epochs?: number
+  seconds?: number
+  train_accuracy?: number
+  train_minus_eval?: number
+  baseline?: number
+  counts?: Record<ModelBucket, number>
+  newly?: { against: number; right: number; wrong: number }
+}
+
+// 학습한 모델 판 하나
+export interface TrainedModelRead {
+  number: number
+  status: 'queued' | 'running' | 'done' | 'failed' | 'stopped'
+  score: number | null
+  // 유지(true) · 데이터 되돌림(false) · 아직(null)
+  kept: boolean | null
+  is_used: boolean
+  base_model: string
+  device: string
+  settings: Record<string, unknown>
+  metrics: ModelMetrics
+  fixes: { relabel?: number; found?: number; reverted?: number; records?: number[]; source?: number }
+  train_count: number
+  eval_count: number
+  has_files: boolean
+  error: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+// 판이 예측한 문장 하나
+export interface ModelRowRead {
+  record_id: number
+  text: string
+  label: string | null
+  predicted: string | null
+  predicted_prob: number
+  label_prob: number
+  jev_label: string | null
+  jev_prob: number | null
+  bucket: ModelBucket | null
+  correct: boolean
+}
+
+export interface ModelRowPageRead {
+  items: ModelRowRead[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface TrainedModelDetailRead extends TrainedModelRead {
+  samples: Record<ModelBucket, ModelRowRead[]>
+}
+
+// 도는 학습의 작업 진행
+export interface TrainingProgressRead {
+  status: string
+  phase: string | null
+  phase_started_at: string | null
+  done: number | null
+  total: number | null
+  params: { device?: string; mode?: TrainingMode; minutes?: TrainingMinutes }
+  started_at: string | null
+}
+
+// GET /classification/datasets/{id}/training
+export interface TrainingStateRead {
+  plan: TrainingPlanRead
+  models: TrainedModelRead[]
+  used: number | null
+  best: number | null
+  run: HelperRunRead | null
+  progress: TrainingProgressRead | null
+  stale: { number: number; changed: number; total: number } | null
 }

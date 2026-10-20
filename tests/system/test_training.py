@@ -1,0 +1,237 @@
+"""학습의 바탕 테스트: 해시 나누기(평가셋 몫 · 겹 · 늘 같음), 장치 맞음 · 권함, 학습 프로세스 띄우기
+(진행 넘기기 · 결과 읽기 · 실패 까닭 · 멈추면 프로세스 끝내기), 바탕 모델 폴더 찾기, 지운 데이터셋의 모델 파일 정리.
+
+학습 프로세스는 PyTorch 없이 도는 가짜 파이썬 글(-c)로 바꿔 잰다.
+"""
+
+import json
+import sys
+
+import pytest
+
+from dent.system import training
+from dent.system.config import get_settings
+from dent.system.devices import Device
+from dent.system.exceptions import ExternalServiceError
+from dent.system.models import Dataset
+
+GIB = 1024**3
+
+
+# ---------- 나누기 ----------
+
+
+def test_split_puts_about_fifteen_percent_in_eval_and_is_stable():
+    # 준비
+    keys = [f"g{index}" for index in range(4_000)]
+
+    # 실행
+    eval_share = sum(training.is_eval_key(key) for key in keys) / len(keys)
+    again = [training.is_eval_key(key) for key in keys]
+
+    # 확인
+    assert 0.12 < eval_share < 0.18
+    assert again == [training.is_eval_key(key) for key in keys]
+
+
+def test_fold_of_spreads_keys_over_folds():
+    # 준비
+    keys = [f"g{index}" for index in range(2_000)]
+
+    # 실행
+    folds = [training.fold_of(key, 5) for key in keys]
+
+    # 확인
+    assert set(folds) == {0, 1, 2, 3, 4}
+    assert min(folds.count(fold) for fold in range(5)) > 300
+
+
+# ---------- 장치 ----------
+
+
+def test_device_fits_marks_memory_and_recommends_the_roomiest_gpu():
+    # 준비
+    devices = [
+        Device(
+            key="cuda:0", label="GPU 0", name="RTX 4090", total_bytes=24 * GIB, free_bytes=20 * GIB
+        ),
+        Device(
+            key="cuda:1",
+            label="GPU 1",
+            name="RTX 4090",
+            total_bytes=24 * GIB,
+            free_bytes=int(4.5 * GIB),
+        ),
+        Device(
+            key="cuda:2", label="GPU 2", name="RTX 3060", total_bytes=12 * GIB, free_bytes=2 * GIB
+        ),
+        Device(key="cpu", label="CPU", name="16코어", total_bytes=64 * GIB, free_bytes=40 * GIB),
+    ]
+
+    # 실행
+    fits = training.device_fits(
+        need_bytes=4 * GIB, seconds_by_kind={"cuda": 60, "cpu": 900}, devices=devices
+    )
+
+    # 확인
+    by_key = {row.key: row for row in fits}
+    assert by_key["cuda:0"].fit == "fits"
+    assert by_key["cuda:1"].fit == "tight"
+    assert by_key["cuda:2"].fit == "no"
+    assert by_key["cpu"].fit == "slow"
+    assert by_key["cuda:0"].seconds == 60
+    assert by_key["cpu"].seconds == 900
+    assert [row.key for row in fits if row.recommended] == ["cuda:0"]
+
+
+def test_device_fits_recommends_cpu_when_no_gpu_fits():
+    # 준비
+    devices = [
+        Device(
+            key="cuda:0", label="GPU 0", name="GT 1030", total_bytes=2 * GIB, free_bytes=1 * GIB
+        ),
+        Device(key="cpu", label="CPU", name="8코어", total_bytes=16 * GIB, free_bytes=8 * GIB),
+    ]
+
+    # 실행
+    fits = training.device_fits(need_bytes=4 * GIB, seconds_by_kind={"cpu": 900}, devices=devices)
+
+    # 확인
+    assert [row.key for row in fits if row.recommended] == ["cpu"]
+
+
+def test_base_model_folder_is_none_when_files_are_missing():
+    # 실행 · 확인 (테스트 storage에는 bge-m3가 없다)
+    assert training.base_model_folder(get_settings()) is None
+
+
+# ---------- 학습 프로세스 ----------
+
+FAKE_OK = """
+import json, sys
+from pathlib import Path
+spec_path = Path(sys.argv[1])
+spec = json.loads(spec_path.read_text())
+print("loading weights...", flush=True)
+for step in range(1, 4):
+    print(json.dumps({"phase": "fold 1/1", "done": step, "total": 3}), flush=True)
+(spec_path.parent / "result.json").write_text(json.dumps({"rows": len(spec["texts"]), "seconds": 1.0}))
+"""
+
+FAKE_FAIL = """
+import sys
+print("error: 장치 메모리가 모자랍니다(cuda:0). 다른 장치를 고르세요.", flush=True)
+sys.exit(1)
+"""
+
+FAKE_SLOW = """
+import json, sys, time
+for step in range(1, 1000):
+    print(json.dumps({"phase": "fold 1/1", "done": step, "total": 1000}), flush=True)
+    time.sleep(0.05)
+"""
+
+
+def _command(script: str) -> list[str]:
+    """가짜 학습 프로세스 (설정 파일 경로는 run_trainer가 뒤에 붙인다)."""
+    return [sys.executable, "-c", script]
+
+
+async def test_run_trainer_passes_progress_and_returns_result(tmp_path):
+    # 준비
+    seen: list[dict] = []
+
+    async def on_progress(message: dict) -> None:
+        seen.append(message)
+
+    async def never() -> bool:
+        return False
+
+    # 실행
+    result = await training.run_trainer(
+        {"texts": ["가", "나"]},
+        work_dir=tmp_path,
+        on_progress=on_progress,
+        should_stop=never,
+        command=_command(FAKE_OK),
+    )
+
+    # 확인
+    assert result == {"rows": 2, "seconds": 1.0}
+    assert [message["done"] for message in seen] == [1, 2, 3]
+    assert json.loads((tmp_path / training.SPEC_FILE_NAME).read_text()) == {"texts": ["가", "나"]}
+
+
+async def test_run_trainer_raises_the_trainer_reason_when_it_fails(tmp_path):
+    # 준비
+    async def ignore(_message: dict) -> None:
+        return None
+
+    async def never() -> bool:
+        return False
+
+    # 실행
+    with pytest.raises(ExternalServiceError) as caught:
+        await training.run_trainer(
+            {"texts": []},
+            work_dir=tmp_path,
+            on_progress=ignore,
+            should_stop=never,
+            command=_command(FAKE_FAIL),
+        )
+
+    # 확인
+    assert caught.value.message == (
+        "학습이 실패했습니다 · 장치 메모리가 모자랍니다(cuda:0). 다른 장치를 고르세요."
+    )
+
+
+async def test_run_trainer_stops_the_process_when_asked(tmp_path):
+    # 준비
+    seen: list[int] = []
+
+    async def on_progress(message: dict) -> None:
+        seen.append(message["done"])
+
+    async def after_three() -> bool:
+        return len(seen) >= 3
+
+    # 실행
+    with pytest.raises(training.TrainingStopped):
+        await training.run_trainer(
+            {"texts": []},
+            work_dir=tmp_path,
+            on_progress=on_progress,
+            should_stop=after_three,
+            command=_command(FAKE_SLOW),
+        )
+
+    # 확인: 멈춘 뒤 더 진행하지 않는다
+    assert len(seen) == 3
+    assert not (tmp_path / training.RESULT_FILE_NAME).exists()
+
+
+# ---------- 모델 파일 정리 ----------
+
+
+async def test_discard_orphan_models_removes_only_folders_of_deleted_datasets(db_session):
+    # 준비: 살아 있는 데이터셋과 지운 데이터셋의 모델 폴더
+    settings = get_settings()
+    alive = Dataset(module="classification", name="살아 있음")
+    db_session.add(alive)
+    await db_session.flush()
+    gone_id = alive.id + 1_000
+    for dataset_id in (alive.id, gone_id):
+        folder = training.model_folder(settings, dataset_id=dataset_id, number=1)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "model.safetensors").write_bytes(b"0")
+
+    # 실행
+    removed = await training.discard_orphan_models(db_session, settings=settings)
+
+    # 확인
+    assert removed == 1
+    assert training.model_folder(settings, dataset_id=alive.id, number=1).is_dir()
+    assert not training.model_folder(settings, dataset_id=gone_id, number=1).parent.exists()
+    training.remove_dataset_models(settings, dataset_id=alive.id)
+    assert not training.model_folder(settings, dataset_id=alive.id, number=1).exists()

@@ -1,5 +1,6 @@
 """분류 모듈이 작업 실행기에 맡기는 일: 가져오기(import), 뜻 분석(map, 의미 지도 포함),
-LLM 도우미(helper: 진단을 읽고 고치기 · 사람이 고른 남은 것을 AI로 고치기), 내보내기(export).
+LLM 도우미(helper: 진단을 읽고 고치기 · 사람이 고른 남은 것을 AI로 고치기), 내보내기(export),
+학습(train: 학습 도우미가 학습하고 모델이 틀린 데이터를 고친 뒤 다시 학습한다).
 
 작업 실행기(dent.worker)가 HANDLERS와 FAILURE_HANDLERS를 가져가 쓴다.
 
@@ -12,7 +13,7 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
-from dent.modules.classification import exporting, helper, importing, semantic_map
+from dent.modules.classification import exporting, helper, importing, semantic_map, training
 from dent.modules.classification import service as classification_service
 from dent.system import exports as exports_service
 from dent.system import helper as helper_service
@@ -32,6 +33,7 @@ HELPER_UNEXPECTED_ERROR_MESSAGE = "도우미가 일하는 중 뜻밖의 오류�
 HELPER_INTERRUPTED_MESSAGE = "도우미가 여러 번 중간에 끊겨 멈췄습니다. 다시 시작해 주세요."
 EXPORT_UNEXPECTED_ERROR_MESSAGE = "파일을 만드는 중 뜻밖의 오류가 났습니다. 로그를 확인하세요."
 EXPORT_INTERRUPTED_MESSAGE = "내보내기가 여러 번 중간에 끊겨 멈췄습니다. 다시 만들어 주세요."
+TRAINING_INTERRUPTED_MESSAGE = "학습이 여러 번 중간에 끊겨 멈췄습니다. 다시 시작해 주세요."
 
 
 async def run_import_job(job: Job, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -182,6 +184,64 @@ async def fail_interrupted_helper(job: Job) -> None:
         )
 
 
+async def run_training_job(
+    job: Job,
+    *,
+    jev_transport: httpx.AsyncBaseTransport | None = None,
+    command: list[str] | None = None,
+) -> None:
+    """학습 도우미 실행 하나(한 번 학습 · 자동 개선)를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
+
+    jev_transport · command는 테스트가 Jev 서버 · 학습 프로세스 대신 가짜를 줄 때만.
+    """
+    run_id = int(job.params["run_id"])
+    try:
+        async with get_sessionmaker()() as session:
+            await training.run_training(
+                session,
+                run_id=run_id,
+                job_id=job.id,
+                device=str(job.params["device"]),
+                mode=str(job.params["mode"]),
+                minutes=int(job.params["minutes"]),
+                jev_transport=jev_transport,
+                command=command,
+            )
+    except Exception:
+        # 다시 던지지 않는다. 던지면 작업 실행기가 작업의 문장을 자기 문장으로 덮어쓴다.
+        logger.exception("학습 도우미 실행 %d번이 뜻밖의 오류로 멈췄습니다.", run_id)
+        async with get_sessionmaker()() as session:
+            await training.fail_training(
+                session, run_id=run_id, message=training.UNEXPECTED_MESSAGE
+            )
+    async with get_sessionmaker()() as session:
+        run = await helper_service.get_run(session, run_id=run_id)
+        if run.status == HelperRunStatus.FAILED:
+            await jobs.fail_job(
+                session, job_id=job.id, message=run.error or training.UNEXPECTED_MESSAGE
+            )
+        elif run.status == HelperRunStatus.STOPPED:
+            await jobs.cancel_job(session, job_id=job.id)
+        else:
+            await jobs.finish_job(
+                session,
+                job_id=job.id,
+                result={"status": run.status, "changed": run.changed, "jev_calls": run.jev_calls},
+            )
+        # fail_job은 스스로 커밋하고, 취소 · 끝내기는 부른 쪽이 커밋한다.
+        await session.commit()
+
+
+async def fail_interrupted_training(job: Job) -> None:
+    """너무 여러 번 끊겨 실패로 둔 학습을 실패로 맞춘다. 고친 것은 변경 기록으로 되돌릴 수 있다."""
+    async with get_sessionmaker()() as session:
+        await training.fail_training(
+            session,
+            run_id=int(job.params["run_id"]),
+            message=job.error or TRAINING_INTERRUPTED_MESSAGE,
+        )
+
+
 async def run_export_job(job: Job) -> None:
     """내보낼 파일 하나를 만든다. 실패하면 내보내기와 작업을 같은 문장으로 실패로 적고 반쯤 쓴 파일을 지운다."""
     export_id = int(job.params["export_id"])
@@ -215,11 +275,12 @@ async def _fail_export(*, export_id: int, job_id: int, message: str) -> None:
         )
 
 
-# 이 모듈의 작업 (모듈 이름, 작업 종류): 가져오기 · 의미 지도 · 도우미 · 내보내기
+# 이 모듈의 작업 (모듈 이름, 작업 종류): 가져오기 · 의미 지도 · 도우미 · 내보내기 · 학습
 IMPORT_JOB = (classification_service.MODULE_NAME, imports_service.IMPORT_JOB_KIND)
 MAP_JOB = (classification_service.MODULE_NAME, semantic_map.MAP_JOB_KIND)
 HELPER_JOB = (classification_service.MODULE_NAME, helper.HELPER_JOB_KIND)
 EXPORT_JOB = (classification_service.MODULE_NAME, exports_service.EXPORT_JOB_KIND)
+TRAINING_JOB = (classification_service.MODULE_NAME, training.TRAINING_JOB_KIND)
 
 # (모듈 이름, 작업 종류)별 처리 함수. 작업 실행기의 HANDLERS에 그대로 더해진다.
 HANDLERS: dict[tuple[str, str], Callable[[Job], Awaitable[None]]] = {
@@ -227,6 +288,7 @@ HANDLERS: dict[tuple[str, str], Callable[[Job], Awaitable[None]]] = {
     MAP_JOB: run_map_job,
     HELPER_JOB: run_helper_job,
     EXPORT_JOB: run_export_job,
+    TRAINING_JOB: run_training_job,
 }
 
 # (모듈 이름, 작업 종류)별 뒷정리 함수. 작업 실행기가 실행될 때, 너무 여러 번 끊겨 실패로 둔 작업을
@@ -236,4 +298,5 @@ FAILURE_HANDLERS: dict[tuple[str, str], Callable[[Job], Awaitable[None]]] = {
     MAP_JOB: fail_interrupted_map,
     HELPER_JOB: fail_interrupted_helper,
     EXPORT_JOB: fail_interrupted_export,
+    TRAINING_JOB: fail_interrupted_training,
 }

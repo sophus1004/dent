@@ -12,6 +12,7 @@
 - system_exports: 내보낸 파일 (모듈이 모양을 정해 쓰고, 시스템이 보관 · 내려받기 · 정리를 한다)
 - system_flags: 설치한 DB에서 한 번만 하는 일을 했다는 표시
 - system_settings: 실행 중에 화면에서 바꾸는 시스템 설정 (예: 작업 실행기 수)
+- system_trained_models: 이 PC에서 학습한 모델 판 (데이터셋마다 #1, #2 …). 무엇을 재는지는 모듈이 정한다
 
 모듈 테이블은 이 테이블을 참조해도 되지만, 시스템 테이블은 모듈 테이블을 모른다.
 상태 같은 고정된 값은 text + CHECK 제약으로 저장한다.
@@ -27,6 +28,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Identity,
     Index,
@@ -133,6 +135,26 @@ class HelperRunStatus(StrEnum):
     # 사람이 멈춤
     STOPPED = "stopped"
     FAILED = "failed"
+
+
+class HelperRunKind(StrEnum):
+    """도우미 실행의 종류. 데이터 모드와 학습 모드의 도우미가 따로 보인다."""
+
+    # 데이터 도우미: 진단을 읽고 데이터를 고친다
+    DATA = "data"
+    # 학습 도우미: 학습하고, 모델이 틀린 것을 데이터 도우미의 일로 넘겨 고친 뒤 다시 학습한다
+    TRAINING = "training"
+
+
+class TrainingStatus(StrEnum):
+    """학습한 모델 판 하나의 상태."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    # 사람이 멈춤 (반쯤 학습한 것은 남기지 않는다)
+    STOPPED = "stopped"
 
 
 class HelperEventKind(StrEnum):
@@ -490,6 +512,7 @@ class HelperRun(Base):
     __tablename__ = "system_helper_runs"
     __table_args__ = (
         CheckConstraint(check_in("status", HelperRunStatus), name="status"),
+        CheckConstraint(check_in("kind", HelperRunKind), name="kind"),
         # 데이터셋마다 도는 도우미는 하나뿐이다. 두 창에서 동시에 눌러도 둘이 돌지 않게 DB가 막는다.
         Index(
             "uq_system_helper_runs_running",
@@ -516,6 +539,11 @@ class HelperRun(Base):
     # 상태: running · asking · done · stopped · failed
     status: Mapped[str] = mapped_column(
         String(STATUS_MAX_LENGTH), server_default=HelperRunStatus.RUNNING.value
+    )
+
+    # 종류: data(데이터 도우미) · training(학습 도우미). 모드마다 자기 종류의 마지막 실행을 보인다.
+    kind: Mapped[str] = mapped_column(
+        String(STATUS_MAX_LENGTH), server_default=HelperRunKind.DATA.value
     )
 
     # 단계 목록과 단계마다 상태 · 사실 (화면의 단계 줄). [{key, no, title, status, facts, delta, plan}]
@@ -660,3 +688,87 @@ class Setting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class TrainedModel(Base):
+    """이 PC에서 학습한 모델 판 하나 (데이터셋마다 #1, #2 …).
+
+    학습 도우미가 회차마다 하나씩 만든다. 무엇을 쟀는지(지표 · 라벨별 · 틀린 것)는 모듈이 metrics에 적고,
+    문장마다 예측은 모듈이 자기 표에 둔다. 모델 파일은 storage/models/trained/<데이터셋>/<번호>에 둔다.
+    """
+
+    __tablename__ = "system_trained_models"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "number"),
+        CheckConstraint(check_in("status", TrainingStatus), name="status"),
+        # 데이터셋마다 쓰는 모델은 하나뿐이다.
+        Index(
+            "uq_system_trained_models_used",
+            "dataset_id",
+            unique=True,
+            postgresql_where=text("is_used"),
+        ),
+    )
+
+    # 모델 번호 (모든 데이터셋에서 하나)
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+
+    # 데이터셋 번호. 데이터셋을 지우면 모델 기록도 지운다. 데이터셋별로 모델 목록을 읽는다.
+    dataset_id: Mapped[int] = mapped_column(
+        ForeignKey("system_datasets.id", ondelete="CASCADE"), index=True
+    )
+
+    # 모듈 이름. 예: classification
+    module: Mapped[str] = mapped_column(String(MODULE_NAME_MAX_LENGTH))
+
+    # 데이터셋 안의 판 번호 (#1, #2 …). 화면은 이 번호로 부른다.
+    number: Mapped[int] = mapped_column(Integer)
+
+    # 이 모델을 만든 학습 도우미 실행. 실행 기록이 지워지면 비운다.
+    run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("system_helper_runs.id", ondelete="SET NULL")
+    )
+
+    # 상태: queued · running · done · failed · stopped
+    status: Mapped[str] = mapped_column(
+        String(STATUS_MAX_LENGTH), server_default=TrainingStatus.QUEUED.value
+    )
+
+    # 바탕 모델 이름 (예: BAAI/bge-m3)
+    base_model: Mapped[str] = mapped_column(Text)
+
+    # 학습한 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
+    device: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
+
+    # 학습 도우미가 정한 설정 (에폭 · 배치 · 학습률 · 최대 길이 · 겹 수 · 씨앗 …)
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+
+    # 잰 것 (모듈이 정한다). 예: 분류는 F1 · 정확도 · 라벨별 · 헷갈린 쌍 · 손실 곡선 · 틀린 것 수
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+
+    # 학습에 쓴 줄 수 · 잠근 평가셋 줄 수
+    train_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    eval_count: Mapped[int] = mapped_column(Integer, server_default="0")
+
+    # 평가셋 점수 (모듈이 정한 주 지표, 예: 분류는 매크로 F1). 모델끼리 견주는 값이다.
+    score: Mapped[float | None] = mapped_column(Float)
+
+    # 학습 도우미의 결정: 유지(True) · 데이터 되돌림(False, 앞 회차의 고치기를 되돌렸다) · 아직(None)
+    kept: Mapped[bool | None] = mapped_column(Boolean)
+
+    # 이 모델 뒤에 데이터 도우미가 고친 것 (되돌릴 때 쓰는 사건 번호 · 동작마다 수)
+    fixes: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+
+    # 쓰는 모델인지 (데이터셋마다 하나)
+    is_used: Mapped[bool] = mapped_column(Boolean, server_default="false")
+
+    # 모델 파일 폴더 (storage 안의 상대 경로). 학습이 끝나기 전이면 None
+    folder: Mapped[str | None] = mapped_column(Text)
+
+    # 실패 까닭. 사용자에게 보여줄 한국어 문장이다.
+    error: Mapped[str | None] = mapped_column(Text)
+
+    # 만든 시각 · 학습을 시작한 시각 · 끝난 시각
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

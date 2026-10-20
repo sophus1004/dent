@@ -1,5 +1,5 @@
 // 도우미 창과 다른 화면을 잇는 작은 신호(모든 모듈). 도우미 창이 열렸는지(⌘J) · 겹친 창을 레일로 접었는지,
-// 도우미가 데이터를 바꿨는지.
+// 도우미가 데이터를 바꿨는지, 창 밖(예: 학습 모드의 [자동 개선 시작])에서 도우미 실행을 시작했는지.
 // 데이터를 바꾸면(바꾼 카드 · 결과 · 되돌리기) 진단 탭과 데이터셋 머리가 이 값을 보고 다시 읽는다.
 import { ref } from 'vue'
 
@@ -64,4 +64,12 @@ export const helperChanged = ref(0)
 /** 도우미가 데이터를 바꿨다(또는 되돌렸다). */
 export function notifyHelperChanged(): void {
   helperChanged.value += 1
+}
+
+// 도우미 실행을 시작할 때마다 1씩 는다. 열린 도우미 창과 그 실행을 보이는 화면이 이 값을 보고 다시 읽는다.
+export const helperStarted = ref(0)
+
+/** 도우미 실행을 시작했다(창에서든 창 밖에서든). */
+export function notifyHelperStarted(): void {
+  helperStarted.value += 1
 }

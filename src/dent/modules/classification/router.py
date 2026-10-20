@@ -19,11 +19,13 @@ from dent.modules.classification import records as records_service
 from dent.modules.classification import semantic_checks as checks_service
 from dent.modules.classification import semantic_map as map_service
 from dent.modules.classification import service as classification_service
+from dent.modules.classification import training as training_service
 from dent.modules.classification.models import Map
 from dent.modules.classification.schemas import (
     ChangedRead,
     DatasetRead,
     DatasetSummaryRead,
+    DeviceFitRead,
     ExportCreate,
     ExportPreviewRead,
     FieldMappingRead,
@@ -42,6 +44,9 @@ from dent.modules.classification.schemas import (
     MapPointsRead,
     MapRead,
     MapStateRead,
+    ModelBucketName,
+    ModelRowPageRead,
+    ModelRowRead,
     NearDuplicateCountsRead,
     NearDuplicateRead,
     OverviewRead,
@@ -55,14 +60,24 @@ from dent.modules.classification.schemas import (
     SettingsRead,
     SettingsUpdate,
     SkewLabelRead,
+    StaleRead,
     SuspectAccept,
     SuspectCountsRead,
     SuspectDecisionFilter,
     SuspectPageRead,
     SuspectRead,
+    TrainedModelDetailRead,
+    TrainedModelRead,
+    TrainingCreate,
+    TrainingPlanRead,
+    TrainingProgressRead,
+    TrainingStateRead,
 )
 from dent.system import helper as helper_service
+from dent.system import training as system_training
+from dent.system.config import get_settings
 from dent.system.db import get_db
+from dent.system.models import TrainedModel
 from dent.system.schemas import (
     ExampleRead,
     ExportRead,
@@ -175,10 +190,12 @@ async def list_records(
     problem: ProblemFilter | None = None,
     q: Annotated[str | None, Query(max_length=SEARCH_MAX_LENGTH)] = None,
     same_as: int | None = None,
+    model_bucket: ModelBucketName | None = None,
     limit: Annotated[int, Query(ge=1, le=records_service.MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> RecordPageRead:
-    """문장 목록. 상태·라벨·문제·검색어로, same_as를 주면 그 문장과 같은 문장만 거른다."""
+    """문장 목록. 상태·라벨·문제·검색어로, same_as를 주면 그 문장과 같은 문장만,
+    model_bucket을 주면 쓰는 모델이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)만 거른다."""
     page = await records_service.list_records(
         db,
         dataset_id=dataset_id,
@@ -187,6 +204,7 @@ async def list_records(
         problem=problem,
         q=q,
         same_as=same_as,
+        model_bucket=model_bucket,
         limit=limit,
         offset=offset,
     )
@@ -569,3 +587,132 @@ async def create_export(dataset_id: int, data: ExportCreate, db: Db) -> list[Exp
     """내보내기 시작 (고른 모양마다 하나). 넣을 문장이 없으면 422. 파일은 /api/v1/exports/{id}/file."""
     exports = await exporting_service.create_exports(db, dataset_id=dataset_id, data=data)
     return [ExportRead.model_validate(export) for export in exports]
+
+
+# ---------- 학습 (학습 모드) ----------
+
+
+@router.get("/datasets/{dataset_id}/training")
+async def get_training(dataset_id: int, db: Db) -> TrainingStateRead:
+    """학습 모드의 상태: 계획(장치마다 맞음 · 어림) · 모델 판 · 도는 학습 · 쓰는 모델 뒤 바뀐 것. 없으면 404."""
+    plan = await training_service.training_plan(db, dataset_id=dataset_id)
+    models = await system_training.list_models(db, dataset_id=dataset_id)
+    run = await training_service.latest_training_run(db, dataset_id=dataset_id)
+    progress = await training_service.job_progress(db, run=run)
+    stale = await training_service.stale_info(db, dataset_id=dataset_id)
+    done = [model for model in models if model.score is not None and model.kept is not False]
+    best = max(done, key=lambda model: model.score or 0, default=None)
+    used = next((model for model in models if model.is_used), None)
+    return TrainingStateRead(
+        plan=TrainingPlanRead(
+            **{key: value for key, value in vars(plan).items() if key != "devices"},
+            devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
+        ),
+        models=[_trained_model_read(model) for model in models],
+        used=used.number if used is not None else None,
+        best=best.number if best is not None else None,
+        run=HelperRunRead.model_validate(run) if run is not None else None,
+        progress=TrainingProgressRead(**progress) if progress is not None else None,
+        stale=StaleRead(**vars(stale)) if stale is not None else None,
+    )
+
+
+@router.post("/datasets/{dataset_id}/training", status_code=status.HTTP_201_CREATED)
+async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> HelperRunRead:
+    """학습 시작(한 번 학습 · 자동 개선). 바탕 모델 · 문장이 모자라거나 장치가 맞지 않거나
+    자동 개선인데 Jev가 없으면 422, 도우미가 도는 중이면 409."""
+    run = await training_service.start_training(
+        db, dataset_id=dataset_id, device=data.device, mode=data.mode, minutes=data.minutes
+    )
+    return HelperRunRead.model_validate(run)
+
+
+@router.post("/datasets/{dataset_id}/training/finish")
+async def finish_training(dataset_id: int, db: Db) -> HelperRunRead:
+    """[지금 끝내기]: 도는 학습을 끊고 지금까지 가장 좋은 판으로 끝낸다. 도는 학습이 없으면 409."""
+    run = await training_service.finish_training(db, dataset_id=dataset_id)
+    return HelperRunRead.model_validate(run)
+
+
+@router.get("/datasets/{dataset_id}/training/helper")
+async def get_training_helper(dataset_id: int, db: Db) -> HelperStateRead:
+    """학습 도우미의 가장 최근 실행과 되돌린 카드 번호들 (학습 모드의 도우미 창). 데이터셋이 없으면 404."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    run = await training_service.latest_training_run(db, dataset_id=dataset_id)
+    if run is None:
+        return HelperStateRead(run=None, undone_events=[])
+    undone = await helper_tools.undone_event_ids(db, run_id=run.id)
+    return HelperStateRead(run=HelperRunRead.model_validate(run), undone_events=undone)
+
+
+@router.get("/datasets/{dataset_id}/training/models/{number}")
+async def get_trained_model(dataset_id: int, number: int, db: Db) -> TrainedModelDetailRead:
+    """판 하나 자세히(칸마다 보기). 판이 없으면 404."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    model = await system_training.get_model(db, dataset_id=dataset_id, number=number)
+    samples = await training_service.bucket_samples(db, dataset_id=dataset_id, number=number)
+    return TrainedModelDetailRead(
+        **_trained_model_read(model).model_dump(),
+        samples={
+            bucket: [ModelRowRead(**vars(row)) for row in rows] for bucket, rows in samples.items()
+        },
+    )
+
+
+@router.post("/datasets/{dataset_id}/training/models/{number}/use")
+async def use_trained_model(dataset_id: int, number: int, db: Db) -> TrainedModelRead:
+    """판을 쓰는 모델로 둔다. 판이 없으면 404, 다 학습하지 않았으면 409."""
+    model = await training_service.use_model(db, dataset_id=dataset_id, number=number)
+    return _trained_model_read(model)
+
+
+@router.get("/datasets/{dataset_id}/training/models/{number}/rows")
+async def list_model_rows(
+    dataset_id: int,
+    number: int,
+    db: Db,
+    bucket: ModelBucketName | None = None,
+    in_eval: Annotated[bool, Query(alias="eval")] = False,
+    wrong: bool = True,
+    limit: Annotated[int, Query(ge=1, le=training_service.MAX_WRONG_PAGE)] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ModelRowPageRead:
+    """판이 예측한 문장들: 틀린 것(칸으로 거름) 또는 잠근 평가셋(eval=true). 판이 없으면 404."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    rows, total = await training_service.model_rows(
+        db,
+        dataset_id=dataset_id,
+        number=number,
+        bucket=bucket,
+        in_eval=in_eval,
+        wrong_only=wrong,
+        limit=limit,
+        offset=offset,
+    )
+    return ModelRowPageRead(
+        items=[ModelRowRead(**vars(row)) for row in rows], total=total, limit=limit, offset=offset
+    )
+
+
+def _trained_model_read(model: TrainedModel) -> TrainedModelRead:
+    """판 한 줄. 모델 파일이 남아 있는지 함께 본다."""
+    has_files = model.folder is not None and (get_settings().storage_path / model.folder).is_dir()
+    return TrainedModelRead(
+        number=model.number,
+        status=model.status,
+        score=model.score,
+        kept=model.kept,
+        is_used=model.is_used,
+        base_model=model.base_model,
+        device=model.device,
+        settings=model.settings,
+        metrics=model.metrics,
+        fixes=model.fixes,
+        train_count=model.train_count,
+        eval_count=model.eval_count,
+        has_files=has_files,
+        error=model.error,
+        created_at=model.created_at,
+        started_at=model.started_at,
+        finished_at=model.finished_at,
+    )

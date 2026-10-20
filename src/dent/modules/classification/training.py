@@ -1,0 +1,1424 @@
+"""분류 학습: 학습 도우미가 문장 분류 모델을 학습하고, 모델이 틀린 문장을 데이터 도우미의 일로 넘겨 고친 뒤
+다시 학습한다(자동 개선). 데이터셋 화면의 학습 모드(진행 · 모델 · 틀린 것 · 평가셋)가 읽는다.
+
+사람은 장치(와 시간)만 고른다. 나머지는 학습 도우미가 정한다:
+- 바탕 모델: 내장 임베딩 모델 bge-m3(이 PC의 파일)의 위 UNFREEZE_LAYERS층과 분류 머리를 미세 조정한다.
+- 나누기: 묶음(같은 글 · 근접 중복, 내보내기의 group과 같다)째 해시로 잠근 평가셋 15%를 떼고 나머지를 겹으로 나눈다.
+  저장하지 않고 학습할 때마다 같은 결과가 나온다(system/training). 평가셋은 두 도우미 모두 보지 않는다.
+- 에폭: 겹마다 검증 손실이 나빠지면 멈추고, 마지막 학습은 겹들이 고른 에폭(중간값)만큼 한다.
+
+회차 하나 (모델 판 #n):
+1. 학습 → 잠근 평가셋 점수(매크로 F1)
+2. 결정: 가장 좋은 판보다 MIN_GAIN 넘게 나쁘고, 평가셋에서 두 판이 엇갈린 문장의 부호 검정으로도 우연이라 보기 어려우면
+   앞 회차의 고치기를 되돌린다(데이터 되돌림). 되돌린 문장은 사람 확인으로.
+3. 틀린 것 나누기(평가셋 밖, 교차 예측): 모델이 다른 라벨을 확신하고 Jev도 그 라벨을 고르면 데이터 탓,
+   Jev가 지금 라벨을 고르거나 모델이 확신하지 않으면 모델 탓, 나머지는 애매(사람 확인).
+4. 데이터 탓 가운데 확신이 큰 것부터 절반까지만 라벨을 고친다(데이터 도우미의 일, 되돌리기 카드 단위).
+   한 번에 다 고치지 않는 것은 고친 효과를 다음 모델로 재기 위해서다.
+멈춤: 시간 상한 · 나아지지 않은 판 NO_GAIN_LIMIT번 · 고칠 것 없음 · 최대 판 수 · [지금 끝내기](가장 좋은 판으로 끝냄) · [멈추기].
+끝나면 가장 좋은 판을 쓰는 모델로 두고, 쓰는 모델 · 가장 좋은 판 밖의 모델 파일은 지운다(기록은 남긴다).
+"""
+
+import asyncio
+import logging
+import math
+import statistics
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+from sqlalchemy import func, insert, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dent.modules.classification import exporting, helper_tools, semantic_checks
+from dent.modules.classification import service as classification_service
+from dent.modules.classification.models import (
+    Label,
+    Map,
+    MapStatus,
+    ModelBucket,
+    ModelPrediction,
+    Record,
+)
+from dent.system import connections, embedding, jev, jobs
+from dent.system import helper as helper_service
+from dent.system import training as training_service
+from dent.system.agent import end_run
+from dent.system.config import get_settings
+from dent.system.db import flush_or_conflict
+from dent.system.exceptions import (
+    ConflictError,
+    ExternalServiceError,
+    InvalidInputError,
+)
+from dent.system.models import (
+    ConnectionRole,
+    EmbeddingModel,
+    HelperEvent,
+    HelperEventKind,
+    HelperRun,
+    HelperRunKind,
+    HelperRunStatus,
+    Job,
+    TrainedModel,
+    TrainingStatus,
+)
+
+logger = logging.getLogger("dent.classification.training")
+
+TRAINING_JOB_KIND = "train"
+
+# 방식: 한 번 학습 · 자동 개선
+MODE_ONCE = "once"
+MODE_AUTO = "auto"
+MODES = (MODE_ONCE, MODE_AUTO)
+
+# 시간 상한(분)으로 고를 수 있는 값. 0은 '나아지지 않을 때까지'(그래도 MAX_MODELS에서 멈춘다)
+MINUTE_CHOICES = (10, 30, 60, 0)
+DEFAULT_MINUTES = 30
+
+# 자동 개선이 만드는 최대 판 수 (시간 상한이 없을 때도 끝이 있게)
+MAX_MODELS = 8
+
+# 나아짐 문턱(평가셋 매크로 F1). 이보다 작게 오르면 나아지지 않은 것, 이보다 크게 내리면 나빠진 것이다.
+MIN_GAIN = 0.003
+
+# 되돌림 문턱: 가장 좋은 판과 견줘 평가셋에서 새로 틀린 문장이 새로 맞힌 문장보다 많은 것이 우연일 확률
+# (엇갈린 문장의 한쪽 부호 검정, 정확한 McNemar 검정)이 이 값 이하일 때만 나빠졌다고 본다.
+# 평가셋이 작으면 F1이 한두 문장으로 흔들린다: 백과 문장 평가셋 178에서 새로 맞힘 1 · 새로 틀림 2로 F1이 0.006 내려
+# 맞게 고친 라벨까지 되돌린 일이 있었다.
+ROLLBACK_P = 0.1
+
+# 나아지지 않은 판이 이만큼 이어지면 멈춘다.
+NO_GAIN_LIMIT = 2
+
+# 틀린 것 나누기: 모델이 다른 라벨을 이 확률 이상으로 고르면 '확신', 이 확률 미만이면 '확신 없음'(모델 탓)
+CONFIDENT_PROB = 0.9
+UNSURE_PROB = 0.5
+
+# Jev가 라벨을 이 확률 이상으로 고르면 그 판정을 믿는다(진단 · 도우미와 같은 문턱).
+JEV_MIN = 0.8
+
+# 회차마다 Jev에 묻는 최대 문장 수 (확신이 큰 것부터). 넘으면 나머지는 애매로 둔다.
+MAX_JEV_PER_ROUND = 300
+
+# 한 회차에 고치는 몫: 찾은 데이터 탓의 이 몫까지만 (나머지는 다음 모델로 다시 잰다)
+FIX_SHARE = 0.5
+
+# 모자람: 교차 예측 재현율이 이보다 낮고 문장 수가 라벨 중간값보다 적은 라벨
+LACK_RECALL = 0.9
+
+# 학습에 필요한 최소 문장 수 · 라벨 수
+MIN_TRAIN_ROWS = 30
+MIN_LABELS = 2
+
+# 학습 도우미가 정하는 설정
+UNFREEZE_LAYERS = 4
+LEARNING_RATE = 5e-5
+MAX_EPOCHS = 6
+EARLY_STOP_PATIENCE = 1
+SPLIT_SEED = 42
+# 겹 수: 평가셋 밖 문장이 이보다 많으면 3겹(빠르게), 아니면 5겹
+FOLDS_SMALL = 5
+FOLDS_LARGE = 3
+LARGE_POOL_ROWS = 5_000
+# 장치마다 배치 크기 (CPU는 메모리 · 속도 때문에 작게)
+BATCH_BY_KIND = {"cuda": 32, "mps": 32, "cpu": 16}
+# 최대 길이(토큰): 가장 긴 문장의 글자 수 + 2(시작 · 끝 토큰), 이 범위 안에서
+MIN_MAX_LEN = 32
+MAX_MAX_LEN = 256
+
+# 어림: 최대 길이 ESTIMATE_BASE_LEN토큰인 문장 하나 · 에폭 하나에 걸리는 초 (bge-m3 위 4층).
+# mps는 Apple M4에서 잰 값(백과 문장 1,057줄 · 최대 65토큰 · 5겹: 327초), cuda는 그 1/3, cpu는 10배 남짓.
+# 걸리는 시간은 최대 길이에 거의 비례해 그 비로 늘린다.
+SECONDS_PER_ROW_EPOCH = {"cuda": 0.003, "mps": 0.009, "cpu": 0.1}
+ESTIMATE_BASE_LEN = 32
+# 어림에 쓰는 평균 에폭 수 · 불러오기 · Jev 몫(초)
+ESTIMATE_EPOCHS = 3.5
+ESTIMATE_OVERHEAD_S = 20
+
+# 필요한 메모리 어림: 바탕 모델 파일 × 이 배수 (학습할 층의 기울기 · 옵티마이저 · 활성값 몫)
+MEMORY_FACTOR = 1.7
+
+# 진행을 작업 기록에 적는 간격(초)
+PROGRESS_WRITE_S = 2.0
+
+# 화면에 보이는 수
+SAMPLES_PER_BUCKET = 3
+MAX_CONFUSIONS = 6
+MAX_WRONG_PAGE = 200
+
+# 끝냄 표시: [지금 끝내기]가 실행의 permission 칸에 남긴다(멈춤과 같이 학습을 끊되 가장 좋은 판으로 끝낸다).
+FINISH_FLAG = "finish"
+
+# 변경 카드의 도구 이름
+FIX_TOOL = "학습 도우미 · 모델 + Jev"
+
+BASE_MISSING_MESSAGE = training_service.BASE_MODEL_MISSING_MESSAGE
+TOO_FEW_MESSAGE = f"학습할 문장이 모자랍니다(문장 {MIN_TRAIN_ROWS} · 라벨 {MIN_LABELS} 이상)."
+UNKNOWN_DEVICE_MESSAGE = "이 PC에 없는 장치입니다: {device}"
+NO_FIT_MESSAGE = "이 장치에는 모델이 들어가지 않습니다({device}). 다른 장치를 고르세요."
+JEV_NEEDED_MESSAGE = "자동 개선에는 Jev 연결이 필요합니다(틀린 것을 누가 고칠지 Jev가 함께 본다)."
+ALREADY_RUNNING_MESSAGE = "도우미가 이미 일하는 중입니다."
+NOT_RUNNING_MESSAGE = "도는 학습이 없습니다."
+MODEL_NOT_DONE_MESSAGE = "다 학습한 모델만 쓸 수 있습니다."
+UNEXPECTED_MESSAGE = "학습 중 뜻밖의 오류가 났습니다. 로그를 확인하세요."
+
+# 단계 열쇠
+PLAN_KEY = "plan"
+REPORT_KEY = "report"
+
+# 학습 도우미 · 데이터 도우미 (단계 칩)
+WHO_TRAINING = "학습"
+WHO_DATA = "데이터"
+
+
+# ---------- 계획 ----------
+
+
+@dataclass(frozen=True)
+class TrainingRow:
+    """학습에 쓰는 문장 하나."""
+
+    record_id: int
+    text: str
+    label_id: int
+    # 나누기: -1 평가셋, 0 이상 겹 번호
+    split: int
+
+
+@dataclass(frozen=True)
+class TrainingPlan:
+    """학습 도우미가 정한 계획 (화면의 '계획' · 시작 화면)."""
+
+    base_model: str
+    base_ready: bool
+    rows: int
+    labels: int
+    eval_rows: int
+    max_len: int
+    epochs: int
+    folds: int
+    unfreeze: int
+    learning_rate: float
+    devices: list[training_service.DeviceFit]
+    # 시작할 수 없는 까닭. 시작할 수 있으면 None
+    blocked: str | None
+
+
+async def training_rows(db: AsyncSession, *, dataset_id: int, folds: int) -> list[TrainingRow]:
+    """학습에 쓰는 문장(학습 포함 · 라벨 있음)과 나누기. 같은 묶음은 같은 쪽에 간다.
+
+    나누기 열쇠는 묶음 안 문장 해시 가운데 가장 작은 것이다(문장 번호가 아니라 글로 정해, 같은 데이터를
+    다시 가져와도 같은 평가셋이 된다).
+    """
+    groups = await exporting.group_numbers(db, dataset_id=dataset_id)
+    result = (
+        await db.execute(
+            select(Record.id, Record.text, Record.text_hash, Record.label_id)
+            .where(
+                Record.dataset_id == dataset_id,
+                classification_service.IS_INCLUDED,
+                Record.label_id.is_not(None),
+            )
+            .order_by(Record.id)
+        )
+    ).all()
+    group_keys: dict[int, str] = {}
+    for record_id, _, text_hash, _ in result:
+        group = groups.get(record_id, record_id)
+        group_keys[group] = min(group_keys.get(group, text_hash), text_hash)
+    rows: list[TrainingRow] = []
+    for record_id, text, _, label_id in result:
+        key = group_keys[groups.get(record_id, record_id)]
+        split = -1 if training_service.is_eval_key(key) else training_service.fold_of(key, folds)
+        rows.append(TrainingRow(record_id=record_id, text=text, label_id=label_id, split=split))
+    return rows
+
+
+def folds_for(pool_rows: int) -> int:
+    """평가셋 밖 문장 수에 맞는 겹 수."""
+    return FOLDS_LARGE if pool_rows > LARGE_POOL_ROWS else FOLDS_SMALL
+
+
+def max_len_for(longest_chars: int) -> int:
+    """가장 긴 문장의 글자 수에 맞는 최대 토큰 길이."""
+    return max(MIN_MAX_LEN, min(MAX_MAX_LEN, longest_chars + 2))
+
+
+def estimate_seconds(pool_rows: int, *, folds: int, max_len: int) -> dict[str, int]:
+    """장치 종류마다 모델 하나 학습의 어림(초): (겹마다 (folds-1)/folds 줄 + 마지막 학습) × 에폭 × 길이 비."""
+    row_epochs = pool_rows * ESTIMATE_EPOCHS * ((folds - 1) + 1)
+    length_ratio = max_len / ESTIMATE_BASE_LEN
+    return {
+        kind: round(row_epochs * per_row * length_ratio + ESTIMATE_OVERHEAD_S)
+        for kind, per_row in SECONDS_PER_ROW_EPOCH.items()
+    }
+
+
+async def training_plan(db: AsyncSession, *, dataset_id: int) -> TrainingPlan:
+    """학습 도우미의 계획. 데이터셋이 없으면 NotFoundError."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    settings = get_settings()
+    rows = await training_rows(db, dataset_id=dataset_id, folds=FOLDS_SMALL)
+    pool = sum(1 for row in rows if row.split >= 0)
+    folds = folds_for(pool)
+    longest = max((len(row.text) for row in rows), default=0)
+    max_len = max_len_for(longest)
+    labels = len({row.label_id for row in rows})
+    base_ready = training_service.base_model_folder(settings) is not None
+    fits = training_service.device_fits(
+        need_bytes=round(training_service.base_model_bytes() * MEMORY_FACTOR),
+        seconds_by_kind=estimate_seconds(pool, folds=folds, max_len=max_len),
+    )
+    missing = training_service.missing_packages()
+    blocked = None
+    if not base_ready:
+        blocked = BASE_MISSING_MESSAGE
+    elif missing:
+        blocked = training_service.packages_missing_message(missing)
+    elif len(rows) < MIN_TRAIN_ROWS or labels < MIN_LABELS:
+        blocked = TOO_FEW_MESSAGE
+    return TrainingPlan(
+        base_model=training_service.BASE_MODEL_NAME,
+        base_ready=base_ready,
+        rows=len(rows),
+        labels=labels,
+        eval_rows=len(rows) - pool,
+        max_len=max_len,
+        epochs=MAX_EPOCHS,
+        folds=folds,
+        unfreeze=UNFREEZE_LAYERS,
+        learning_rate=LEARNING_RATE,
+        devices=fits,
+        blocked=blocked,
+    )
+
+
+# ---------- 시작 · 끝내기 · 쓰는 모델 (API) ----------
+
+
+async def latest_training_run(db: AsyncSession, *, dataset_id: int) -> HelperRun | None:
+    """데이터셋의 마지막 학습 도우미 실행."""
+    return await helper_service.latest_run(
+        db,
+        module=classification_service.MODULE_NAME,
+        dataset_id=dataset_id,
+        kind=HelperRunKind.TRAINING,
+    )
+
+
+async def start_training(
+    db: AsyncSession, *, dataset_id: int, device: str, mode: str, minutes: int
+) -> HelperRun:
+    """학습을 시작한다(한 번 학습 · 자동 개선).
+
+    데이터셋이 없으면 NotFoundError, 바탕 모델 · 문장이 모자라거나 장치가 없거나 들어가지 않거나
+    자동 개선인데 Jev가 없으면 InvalidInputError, 도우미(데이터 · 학습)가 도는 중이면 ConflictError.
+    """
+    plan = await training_plan(db, dataset_id=dataset_id)
+    if plan.blocked is not None:
+        raise InvalidInputError(plan.blocked)
+    fit = next((row for row in plan.devices if row.key == device), None)
+    if fit is None:
+        raise InvalidInputError(UNKNOWN_DEVICE_MESSAGE.format(device=device))
+    if fit.fit == "no":
+        raise InvalidInputError(NO_FIT_MESSAGE.format(device=device))
+    if mode == MODE_AUTO and await connections.get_connection(db, role=ConnectionRole.JEV) is None:
+        raise InvalidInputError(JEV_NEEDED_MESSAGE)
+    run = helper_service.new_run(
+        module=classification_service.MODULE_NAME,
+        dataset_id=dataset_id,
+        model=training_service.BASE_MODEL_NAME,
+        steps=[{"key": PLAN_KEY, "no": 0, "title": "계획", "status": "todo"}],
+        kind=HelperRunKind.TRAINING,
+    )
+    db.add(run)
+    # 같은 데이터셋에 도는 도우미(데이터 · 학습)가 있으면 부분 UNIQUE가 막는다.
+    await flush_or_conflict(db, message=ALREADY_RUNNING_MESSAGE)
+    job = await jobs.enqueue_job(
+        db,
+        module=classification_service.MODULE_NAME,
+        kind=TRAINING_JOB_KIND,
+        params={"run_id": run.id, "device": device, "mode": mode, "minutes": minutes},
+        dataset_id=dataset_id,
+    )
+    run.job_id = job.id
+    await db.commit()
+    return await helper_service.get_run(db, run_id=run.id)
+
+
+async def finish_training(db: AsyncSession, *, dataset_id: int) -> HelperRun:
+    """[지금 끝내기]: 도는 학습을 끊고 지금까지 가장 좋은 판으로 끝낸다. 도는 학습이 없으면 ConflictError."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    run = await latest_training_run(db, dataset_id=dataset_id)
+    if run is None or run.status != HelperRunStatus.RUNNING:
+        raise ConflictError(NOT_RUNNING_MESSAGE)
+    run.permission = {FINISH_FLAG: True}
+    run.stop_requested = True
+    await db.commit()
+    return run
+
+
+async def use_model(db: AsyncSession, *, dataset_id: int, number: int) -> TrainedModel:
+    """판을 쓰는 모델로 둔다. 판이 없으면 NotFoundError, 다 학습하지 않았으면 ConflictError."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
+    if model.status != TrainingStatus.DONE:
+        raise ConflictError(MODEL_NOT_DONE_MESSAGE)
+    await training_service.set_used(db, model=model)
+    await db.commit()
+    return await training_service.get_model(db, dataset_id=dataset_id, number=number)
+
+
+# ---------- 읽기 (API) ----------
+
+
+@dataclass(frozen=True)
+class StaleInfo:
+    """쓰는 모델 뒤에 데이터가 얼마나 바뀌었나 (다시 학습 권함)."""
+
+    number: int
+    changed: int
+    total: int
+
+
+async def stale_info(db: AsyncSession, *, dataset_id: int) -> StaleInfo | None:
+    """쓰는 모델(없으면 마지막으로 끝난 판)을 학습한 뒤 바뀐 학습 문장 수. 판이 없으면 None."""
+    model = await training_service.used_model(db, dataset_id=dataset_id)
+    if model is None:
+        model = await db.scalar(
+            select(TrainedModel)
+            .where(
+                TrainedModel.dataset_id == dataset_id,
+                TrainedModel.status == TrainingStatus.DONE.value,
+            )
+            .order_by(TrainedModel.number.desc())
+            .limit(1)
+        )
+    if model is None or model.started_at is None:
+        return None
+    active = [Record.dataset_id == dataset_id, classification_service.IS_ACTIVE]
+    total = await db.scalar(select(func.count()).select_from(Record).where(*active))
+    changed = await db.scalar(
+        select(func.count())
+        .select_from(Record)
+        .where(*active, Record.updated_at > model.started_at)
+    )
+    return StaleInfo(number=model.number, changed=int(changed or 0), total=int(total or 0))
+
+
+async def job_progress(db: AsyncSession, *, run: HelperRun | None) -> dict[str, Any] | None:
+    """도는 학습의 작업 진행 (단계 · 한 수 · 전체 · 단계 시작 시각)."""
+    if run is None or run.job_id is None or run.status != HelperRunStatus.RUNNING:
+        return None
+    job = await db.get(Job, run.job_id, populate_existing=True)
+    if job is None:
+        return None
+    result = job.result or {}
+    return {
+        "status": job.status,
+        "phase": result.get("phase"),
+        "phase_started_at": result.get("phase_started_at"),
+        "done": job.progress_done,
+        "total": job.progress_total,
+        "params": job.params,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+    }
+
+
+@dataclass(frozen=True)
+class WrongRow:
+    """모델이 틀린 문장 하나 (틀린 것 탭 · 평가셋 탭)."""
+
+    record_id: int
+    text: str
+    label: str | None
+    predicted: str | None
+    predicted_prob: float
+    label_prob: float
+    jev_label: str | None
+    jev_prob: float | None
+    bucket: str | None
+    correct: bool
+
+
+async def model_rows(
+    db: AsyncSession,
+    *,
+    dataset_id: int,
+    number: int,
+    bucket: str | None,
+    in_eval: bool,
+    wrong_only: bool,
+    limit: int,
+    offset: int,
+) -> tuple[list[WrongRow], int]:
+    """판의 예측 줄들(칸 · 평가셋으로 거름). 판이 없으면 NotFoundError."""
+    model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
+    conditions = [ModelPrediction.model_id == model.id, ModelPrediction.in_eval == in_eval]
+    if bucket is not None:
+        conditions.append(ModelPrediction.bucket == bucket)
+    if wrong_only:
+        conditions.append(ModelPrediction.predicted_label_id != ModelPrediction.label_id)
+    total = await db.scalar(select(func.count()).select_from(ModelPrediction).where(*conditions))
+    names = await _label_names(db, dataset_id=dataset_id)
+    result = await db.execute(
+        select(ModelPrediction, Record.text)
+        .join(Record, Record.id == ModelPrediction.record_id)
+        .where(*conditions)
+        # 확신이 큰 틀림부터, 같으면 문장 번호 순
+        .order_by(ModelPrediction.predicted_prob.desc(), ModelPrediction.record_id)
+        .limit(min(limit, MAX_WRONG_PAGE))
+        .offset(offset)
+    )
+    rows = [
+        WrongRow(
+            record_id=prediction.record_id,
+            text=text,
+            label=names.get(prediction.label_id),
+            predicted=names.get(prediction.predicted_label_id),
+            predicted_prob=float(prediction.predicted_prob),
+            label_prob=float(prediction.label_prob),
+            jev_label=names.get(prediction.jev_label_id),
+            jev_prob=float(prediction.jev_prob) if prediction.jev_prob is not None else None,
+            bucket=prediction.bucket,
+            correct=prediction.predicted_label_id == prediction.label_id,
+        )
+        for prediction, text in result
+    ]
+    return rows, int(total or 0)
+
+
+async def bucket_samples(
+    db: AsyncSession, *, dataset_id: int, number: int
+) -> dict[str, list[WrongRow]]:
+    """칸마다 확신이 큰 보기 몇 개 (모델 머리의 세 칸)."""
+    samples: dict[str, list[WrongRow]] = {}
+    for bucket in ModelBucket:
+        rows, _ = await model_rows(
+            db,
+            dataset_id=dataset_id,
+            number=number,
+            bucket=bucket.value,
+            in_eval=False,
+            wrong_only=True,
+            limit=SAMPLES_PER_BUCKET,
+            offset=0,
+        )
+        samples[bucket.value] = rows
+    return samples
+
+
+# ---------- 실행 (작업 실행기) ----------
+
+
+class LoopStopped(Exception):
+    """사람이 멈추거나 끝내라고 했다."""
+
+
+@dataclass
+class RoundState:
+    """자동 개선의 지금 상태. 판은 번호(id)로 기억한다(세션을 되돌리면 객체가 만료되므로 다시 읽는다)."""
+
+    best_id: int | None = None
+    previous_id: int | None = None
+    no_gain: int = 0
+    # 되돌려 사람 확인으로 넘긴 문장 (다시 고치지 않는다)
+    tried: set[int] = field(default_factory=set)
+    first_score: float | None = None
+    first_counts: dict[str, int] = field(default_factory=dict)
+    stop_reason: str = ""
+
+
+class TrainingLoop:
+    """학습 도우미 실행 한 번 (작업 실행기의 세션 하나). 사건마다 커밋해 화면이 바로 본다."""
+
+    def __init__(
+        self,
+        db: AsyncSession,
+        *,
+        run: HelperRun,
+        job_id: int,
+        device: str,
+        mode: str,
+        minutes: int,
+        jev_connection: Any,
+        jev_transport: httpx.AsyncBaseTransport | None,
+        command: list[str] | None,
+    ) -> None:
+        self.db = db
+        self.run_id = run.id
+        self.dataset_id = run.dataset_id
+        self.job_id = job_id
+        self.device = device
+        self.mode = mode
+        self.minutes = minutes
+        self.jev_connection = jev_connection
+        self.jev_transport = jev_transport
+        self.command = command
+        self.steps: list[dict[str, Any]] = [dict(step) for step in run.steps]
+        self.step_no = 0
+        self.settings = get_settings()
+        self.started = time.monotonic()
+        self.labels: list[Label] = []
+        self.state = RoundState()
+
+    # ----- 말 · 단계 -----
+
+    async def emit(self, kind: HelperEventKind, payload: dict[str, Any]) -> int:
+        event = await helper_service.add_event(
+            self.db, run_id=self.run_id, step=self.step_no, kind=kind, payload=payload
+        )
+        await self.db.commit()
+        return event.id
+
+    async def say(self, question: str, answer: str) -> None:
+        await self.emit(HelperEventKind.SAY, {"text": question, "ask": True})
+        await self.emit(HelperEventKind.SAY, {"text": answer, "ask": False})
+
+    async def notice(self, text: str, *, tone: str = "info") -> None:
+        await self.emit(HelperEventKind.NOTICE, {"text": text, "tone": tone})
+
+    def _row(self, key: str) -> dict[str, Any] | None:
+        return next((row for row in self.steps if row["key"] == key), None)
+
+    async def add_step(
+        self, key: str, title: str, *, stage: int, stage_title: str, who: str
+    ) -> None:
+        """단계 하나를 더하고 지금 단계로 삼는다."""
+        no = max((int(row["no"]) for row in self.steps), default=0) + 1
+        self.steps.append(
+            {
+                "key": key,
+                "no": no,
+                "title": title,
+                "status": "running",
+                "stage": stage,
+                "stage_title": stage_title,
+                "facts": {"who": who},
+            }
+        )
+        self.step_no = no
+        await self.save_steps()
+
+    async def update_step(self, key: str, **fields: Any) -> None:
+        row = self._row(key)
+        if row is not None:
+            facts = fields.pop("facts", None)
+            row.update(fields)
+            if facts:
+                row["facts"] = {**row.get("facts", {}), **facts}
+        await self.save_steps()
+
+    async def save_steps(self) -> None:
+        await helper_service.set_steps(
+            self.db, run_id=self.run_id, steps=self.steps, step_now=self.step_no
+        )
+        await self.db.commit()
+
+    async def check_stop(self) -> None:
+        if await helper_service.is_stop_requested(self.db, run_id=self.run_id):
+            raise LoopStopped
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started
+
+    def remaining(self) -> float | None:
+        if self.minutes <= 0:
+            return None
+        return self.minutes * 60 - self.elapsed()
+
+    # ----- 흐름 -----
+
+    async def run(self) -> None:
+        self.labels = list(
+            await self.db.scalars(
+                select(Label).where(Label.dataset_id == self.dataset_id).order_by(Label.id)
+            )
+        )
+        await self._plan()
+        round_no = 0
+        while True:
+            round_no += 1
+            await self.check_stop()
+            model = await self._train(round_no)
+            await self._decide(model)
+            if self.mode == MODE_ONCE:
+                self.state.stop_reason = "한 번 학습"
+                break
+            reason = self._stop_reason(round_no, model)
+            if reason:
+                self.state.stop_reason = reason
+                break
+            source = model if model.kept else await self._model(self.state.best_id)
+            fixed = await self._fix(round_no, source=source, holder=model)
+            if fixed == 0:
+                self.state.stop_reason = "고칠 데이터 탓 없음"
+                break
+        await self._finish(status=HelperRunStatus.DONE)
+
+    def _stop_reason(self, round_no: int, model: TrainedModel) -> str:
+        if self.state.no_gain >= NO_GAIN_LIMIT:
+            return f"나아지지 않음 {NO_GAIN_LIMIT}번"
+        if round_no >= MAX_MODELS:
+            return f"최대 {MAX_MODELS}판"
+        remaining = self.remaining()
+        seconds = float(model.metrics.get("seconds") or 0)
+        # 다음 모델을 다 학습할 시간이 남지 않았으면 여기서 끝낸다.
+        if remaining is not None and remaining < seconds:
+            return f"시간 {self.minutes}분"
+        return ""
+
+    async def _plan(self) -> None:
+        plan = await training_plan(self.db, dataset_id=self.dataset_id)
+        fit = next((row for row in plan.devices if row.key == self.device), None)
+        minutes = f"{self.minutes}분" if self.minutes else "나아지지 않을 때까지"
+        mode = "자동 개선" if self.mode == MODE_AUTO else "한 번 학습"
+        estimate = f"약 {math.ceil((fit.seconds if fit else 0) / 60)}분" if fit else "—"
+        await self.update_step(PLAN_KEY, status="running")
+        await self.say(
+            "무엇으로 어떻게 학습하나?",
+            f"{plan.base_model} 위 {plan.unfreeze}층 · 문장 {plan.rows:,} · 라벨 {plan.labels} · "
+            f"평가셋 {plan.eval_rows:,} 잠금 · {plan.folds}겹 · 최대 {plan.max_len}토큰 · {self.device}",
+        )
+        await self.say(
+            "얼마나 하나?",
+            f"{mode} · {minutes} · 모델마다 {estimate} · 나빠지면 되돌림",
+        )
+        await self.update_step(PLAN_KEY, status="done", facts={"time": _clock(self.elapsed())})
+
+    async def _train(self, round_no: int) -> TrainedModel:
+        """판 하나를 학습하고 잰다(예측 · 지표 · 틀린 것 나누기)."""
+        number = await training_service.next_number(self.db, dataset_id=self.dataset_id)
+        stage_title = f"모델 #{number}"
+        key = f"train-{number}"
+        await self.add_step(
+            key, f"학습 #{number}", stage=round_no, stage_title=stage_title, who=WHO_TRAINING
+        )
+        rows = await training_rows(self.db, dataset_id=self.dataset_id, folds=FOLDS_SMALL)
+        pool_count = sum(1 for row in rows if row.split >= 0)
+        folds = folds_for(pool_count)
+        if folds != FOLDS_SMALL:
+            rows = await training_rows(self.db, dataset_id=self.dataset_id, folds=folds)
+        label_ids = sorted({row.label_id for row in rows})
+        index_of = {label_id: index for index, label_id in enumerate(label_ids)}
+        kind = self.device.split(":", 1)[0]
+        settings = {
+            "epochs": MAX_EPOCHS,
+            "patience": EARLY_STOP_PATIENCE,
+            "batch": BATCH_BY_KIND.get(kind, BATCH_BY_KIND["cpu"]),
+            "lr": LEARNING_RATE,
+            "max_len": max_len_for(max((len(row.text) for row in rows), default=0)),
+            "unfreeze": UNFREEZE_LAYERS,
+            "folds": folds,
+            "seed": SPLIT_SEED,
+            "eval_share": training_service.EVAL_SHARE_PERCENT,
+        }
+        model = TrainedModel(
+            dataset_id=self.dataset_id,
+            module=classification_service.MODULE_NAME,
+            number=number,
+            run_id=self.run_id,
+            status=TrainingStatus.RUNNING.value,
+            base_model=training_service.BASE_MODEL_NAME,
+            device=self.device,
+            settings=settings,
+            train_count=pool_count,
+            eval_count=len(rows) - pool_count,
+            started_at=datetime.now(UTC),
+        )
+        self.db.add(model)
+        await self.db.commit()
+        await jobs.start_phase(self.db, job_id=self.job_id, phase=f"학습 #{number}", total=None)
+        await self.db.commit()
+
+        base = training_service.base_model_folder(self.settings)
+        if base is None:
+            raise ExternalServiceError(BASE_MISSING_MESSAGE)
+        work_dir = training_service.model_folder(
+            self.settings, dataset_id=self.dataset_id, number=number
+        )
+        spec = {
+            "task": "text_classification",
+            "base": str(base),
+            "device": self.device,
+            "texts": [row.text for row in rows],
+            "labels": [index_of[row.label_id] for row in rows],
+            "split": [row.split for row in rows],
+            "num_labels": len(label_ids),
+            "save_model": True,
+            **settings,
+        }
+        written = {"at": 0.0}
+
+        async def on_progress(message: dict[str, Any]) -> None:
+            now = time.monotonic()
+            if now - written["at"] < PROGRESS_WRITE_S:
+                return
+            written["at"] = now
+            done = int(message.get("done") or 0)
+            total = int(message.get("total") or 0) or None
+            await jobs.set_progress(self.db, job_id=self.job_id, done=done, total=total)
+            percent = f"{min(99, round(done * 100 / total))}%" if total else ""
+            await self.update_step(key, plan=percent)
+
+        async def should_stop() -> bool:
+            return await helper_service.is_stop_requested(self.db, run_id=self.run_id)
+
+        try:
+            result = await training_service.run_trainer(
+                spec,
+                work_dir=work_dir,
+                on_progress=on_progress,
+                should_stop=should_stop,
+                command=self.command,
+            )
+        except training_service.TrainingStopped:
+            model.status = TrainingStatus.STOPPED.value
+            model.finished_at = datetime.now(UTC)
+            await self.db.commit()
+            raise LoopStopped from None
+        except ExternalServiceError as error:
+            model.status = TrainingStatus.FAILED.value
+            model.error = error.message
+            model.finished_at = datetime.now(UTC)
+            await self.db.commit()
+            raise
+
+        probabilities = np.asarray(result["probabilities"], dtype=np.float32)
+        predicted_index = probabilities.argmax(axis=1)
+        truth_index = np.asarray([index_of[row.label_id] for row in rows])
+        is_eval = np.asarray([row.split < 0 for row in rows])
+        metrics = _metrics(
+            truth_index,
+            predicted_index,
+            is_eval=is_eval,
+            label_ids=label_ids,
+            names={label.id: label.name for label in self.labels},
+        )
+        metrics.update(
+            {
+                "curve": result.get("curve") or {},
+                "best_epochs": result.get("best_epochs") or [],
+                "final_epochs": result.get("final_epochs"),
+                "seconds": result.get("seconds"),
+                "train_accuracy": result.get("train_accuracy"),
+                "train_minus_eval": round(
+                    float(result.get("train_accuracy") or 0) - metrics["accuracy"], 4
+                ),
+            }
+        )
+        baseline = await self._baseline(rows, label_ids=label_ids)
+        if baseline is not None:
+            metrics["baseline"] = baseline
+        # 새로 맞힘 · 새로 틀림은 지금까지 가장 좋은 판과 견준다(유지 · 되돌림을 정하는 기준과 같다).
+        best = await self._model(self.state.best_id)
+        if best is not None:
+            metrics["newly"] = {
+                "against": best.number,
+                **await self._newly(best, rows, predicted_index, label_ids),
+            }
+
+        await self._save_predictions(
+            model, rows, probabilities, predicted_index, label_ids=label_ids
+        )
+        await self.update_step(key, plan="Jev")
+        counts = await self._blame(model, rows, probabilities, predicted_index, label_ids=label_ids)
+        metrics["counts"] = counts
+        model.metrics = metrics
+        model.score = metrics["macro_f1"]
+        model.status = TrainingStatus.DONE.value
+        model.finished_at = datetime.now(UTC)
+        model.folder = str(work_dir.relative_to(self.settings.storage_path) / "model")
+        await self.db.commit()
+        if self.state.first_score is None:
+            self.state.first_score = model.score
+            self.state.first_counts = counts
+        await self.update_step(
+            key,
+            status="done",
+            plan="",
+            delta=None,
+            facts={"time": _clock(float(result.get("seconds") or 0))},
+        )
+        await self.say(
+            f"#{number}은 얼마나 맞히나?",
+            f"평가셋 F1 {model.score:.3f} · 정확도 {metrics['accuracy'] * 100:.1f}% · "
+            f"틀린 것 데이터 탓 {counts['data']} · 모델 탓 {counts['model']} · 애매 {counts['unsure']}",
+        )
+        return model
+
+    async def _model(self, model_id: int | None) -> TrainedModel | None:
+        """판을 DB에서 다시 읽는다."""
+        if model_id is None:
+            return None
+        return await self.db.get(TrainedModel, model_id, populate_existing=True)
+
+    async def _decide(self, model: TrainedModel) -> None:
+        """가장 좋은 판과 견줘 유지 · 되돌림을 정한다."""
+        state = self.state
+        key = f"train-{model.number}"
+        best = await self._model(state.best_id)
+        previous = await self._model(state.previous_id)
+        score = float(model.score or 0)
+        best_score = float(best.score or 0) if best is not None else 0.0
+        if best is None:
+            model.kept = True
+            state.best_id = model.id
+            verdict = "첫 판"
+        elif score >= best_score + MIN_GAIN:
+            model.kept = True
+            verdict = f"나아짐 · #{best.number} {best_score:.3f} → {score:.3f}"
+            state.best_id = model.id
+            state.no_gain = 0
+        elif self._is_worse(model, best_score=best_score) and previous is not None:
+            model.kept = False
+            state.no_gain += 1
+            reverted = await self._rollback(previous)
+            verdict = f"나빠짐 · #{best.number} {best_score:.3f} → {score:.3f} · 되돌림 {reverted}"
+        else:
+            model.kept = True
+            state.no_gain += 1
+            verdict = f"비슷함 · #{best.number} {best_score:.3f} → {score:.3f}"
+            if score < best_score - MIN_GAIN:
+                newly = model.metrics.get("newly") or {}
+                verdict += f" · 우연 범위(새로 맞힘 {newly.get('right', 0)} · 틀림 {newly.get('wrong', 0)})"
+            if score > best_score:
+                state.best_id = model.id
+        await self.db.commit()
+        grade = "good" if model.kept else "warn"
+        before = f"{best_score:.3f}" if best is not None else "—"
+        await self.update_step(key, delta=[before, f"{score:.3f}", grade])
+        await self.notice(verdict, tone="info" if model.kept else "warn")
+        state.previous_id = model.id
+
+    @staticmethod
+    def _is_worse(model: TrainedModel, *, best_score: float) -> bool:
+        """F1이 MIN_GAIN 넘게 내렸고, 가장 좋은 판과 엇갈린 평가셋 문장으로도 우연이라 보기 어려운가."""
+        newly = (model.metrics or {}).get("newly") or {}
+        is_drop = float(model.score or 0) < best_score - MIN_GAIN
+        chance = sign_test_p(int(newly.get("right", 0)), int(newly.get("wrong", 0)))
+        return is_drop and chance <= ROLLBACK_P
+
+    async def _rollback(self, previous: TrainedModel) -> int:
+        """앞 판 뒤에 고친 것을 되돌리고 그 문장들을 사람 확인으로 넘긴다. 되돌린 수를 돌려준다."""
+        fixes = previous.fixes or {}
+        total = 0
+        for event_id in fixes.get("events", []):
+            result = await helper_tools.undo(self.db, run_id=self.run_id, event_id=int(event_id))
+            total += result.reverted
+        record_ids = [int(record_id) for record_id in fixes.get("records", [])]
+        self.state.tried.update(record_ids)
+        if record_ids:
+            texts = list(
+                await self.db.scalars(
+                    select(Record.text).where(Record.id.in_(record_ids)).order_by(Record.id)
+                )
+            )
+            await self.emit(
+                HelperEventKind.HOLD,
+                {
+                    "items": [
+                        {"text": text, "facts": "되돌림", "why": "고친 뒤 평가셋 점수가 떨어짐"}
+                        for text in texts[: helper_tools.CHANGE_SAMPLE_COUNT * 4]
+                    ]
+                },
+            )
+            await helper_service.add_usage(self.db, run_id=self.run_id, held=len(record_ids))
+            await self.db.commit()
+        previous.fixes = {**fixes, "reverted": total}
+        await self.db.commit()
+        return total
+
+    async def _fix(
+        self, round_no: int, *, source: TrainedModel | None, holder: TrainedModel
+    ) -> int:
+        """source 판의 데이터 탓 문장을 확신이 큰 것부터 절반까지 라벨을 고친다(데이터 도우미의 일).
+
+        고친 것은 holder(방금 학습한 판)의 '뒤에 고친 것'으로 적는다. 다음 판이 나빠지면 이것을 되돌린다.
+        고친 수를 돌려준다.
+        """
+        if source is None:
+            return 0
+        key = f"fix-{holder.number}"
+        await self.add_step(
+            key,
+            "데이터 탓 고치기",
+            stage=round_no,
+            stage_title=f"모델 #{holder.number}",
+            who=WHO_DATA,
+        )
+        query = (
+            select(ModelPrediction.record_id, ModelPrediction.predicted_label_id)
+            .join(Record, Record.id == ModelPrediction.record_id)
+            .where(
+                ModelPrediction.model_id == source.id,
+                ModelPrediction.bucket == ModelBucket.DATA.value,
+                ModelPrediction.in_eval.is_(False),
+                # 학습한 뒤 사람이 라벨을 바꾼 문장은 건드리지 않는다.
+                Record.label_id == ModelPrediction.label_id,
+                classification_service.IS_INCLUDED,
+            )
+            .order_by(
+                (
+                    func.coalesce(ModelPrediction.jev_prob, 0) * ModelPrediction.predicted_prob
+                ).desc(),
+                ModelPrediction.record_id,
+            )
+        )
+        candidates = [row for row in await self.db.execute(query) if row[0] not in self.state.tried]
+        if not candidates:
+            await self.update_step(key, status="skipped", plan="없음")
+            return 0
+        take = max(1, math.ceil(len(candidates) * FIX_SHARE))
+        picked = candidates[:take]
+        await self.say(
+            "데이터 탓을 얼마나 고치나?",
+            f"{len(candidates)}문장 가운데 확신이 큰 {len(picked)}문장 · 라벨을 모델 = Jev로 · "
+            "나머지는 다음 모델로 다시 잼",
+        )
+        targets = {int(record_id): int(label_id) for record_id, label_id in picked}
+        changed = await helper_tools.relabel(
+            self.db,
+            run_id=self.run_id,
+            step=self.step_no,
+            dataset_id=self.dataset_id,
+            targets=targets,
+            tool=FIX_TOOL,
+        )
+        event_id = await self.db.scalar(
+            select(func.max(HelperEvent.id)).where(
+                HelperEvent.run_id == self.run_id,
+                HelperEvent.kind == HelperEventKind.CHANGE.value,
+            )
+        )
+        holder.fixes = {
+            "source": source.number,
+            "events": [int(event_id)] if changed and event_id else [],
+            "records": list(targets) if changed else [],
+            "relabel": changed,
+            "found": len(candidates),
+        }
+        await self.db.commit()
+        await self.update_step(
+            key,
+            status="done",
+            delta=[f"{len(candidates)}문장", f"{len(candidates) - changed}문장", "good"],
+            facts={"changed": changed, "rule": True},
+        )
+        return changed
+
+    async def _finish(self, *, status: HelperRunStatus, message: str | None = None) -> None:
+        """가장 좋은 판을 쓰는 모델로 두고, 남길 것 밖의 모델 파일을 지우고, 보고를 적고 끝낸다."""
+        best = await self._model(self.state.best_id)
+        if best is not None:
+            await training_service.set_used(self.db, model=best)
+            await self.db.commit()
+        await self._prune_files(keep={best.id} if best is not None else set())
+        no = max((int(row["no"]) for row in self.steps), default=0) + 1
+        self.steps.append({"key": REPORT_KEY, "no": no, "title": "보고", "status": "running"})
+        self.step_no = no
+        await self.save_steps()
+        await self._report(best)
+        await self.update_step(REPORT_KEY, status="done")
+        await helper_service.finish_run(self.db, run_id=self.run_id, status=status, error=message)
+        await self.db.commit()
+
+    async def _report(self, best: TrainedModel | None) -> None:
+        state = self.state
+        models = await training_service.list_models(self.db, dataset_id=self.dataset_id)
+        done = [
+            model
+            for model in models
+            if model.run_id == self.run_id and model.status == TrainingStatus.DONE
+        ]
+        first_model = done[-1] if done else None
+        last_counts = (best.metrics.get("counts") if best is not None else None) or {}
+        rows = [
+            {
+                "name": name,
+                "from": str(state.first_counts.get(bucket, "—")),
+                "to": str(last_counts.get(bucket, "—")),
+                "grade": "good" if int(last_counts.get(bucket, 0)) == 0 else "warn",
+            }
+            for bucket, name in (("data", "데이터 탓"), ("model", "모델 탓"), ("unsure", "애매"))
+        ]
+        reverted = sum(1 for model in done if model.kept is False)
+        run = await helper_service.get_run(self.db, run_id=self.run_id)
+        first = f"{state.first_score:.3f}" if state.first_score is not None else "—"
+        last = f"{best.score:.3f}" if best is not None and best.score is not None else "—"
+        first_name = f"#{first_model.number} {first}" if first_model else "—"
+        last_name = f"#{best.number} {last}" if best is not None else "—"
+        payload = {
+            "title": "보고 · 학습",
+            "overall": [first_name, last_name],
+            "overall_grade": ["good", "good"],
+            # 학습 보고에는 검사 등급이 없다(화면은 심각 · 주의 수를 빼고 보인다).
+            "counts": None,
+            "kpi": [
+                {"name": "평가셋 F1", "from": first, "to": last},
+                {"name": "모델", "from": str(len(done)), "to": f"되돌림 {reverted}"},
+            ],
+            "rows": rows,
+            "more": 0,
+            "changed": f"라벨 바꾸기 {run.changed:,}" if run.changed else "",
+            "cost": {"llm": 0, "jev": run.jev_calls, "time": _clock(self.elapsed())},
+        }
+        await self.emit(HelperEventKind.REPORT, payload)
+        if state.stop_reason:
+            await self.notice(f"끝냄 · {state.stop_reason}")
+
+    async def _prune_files(self, *, keep: set[int]) -> None:
+        """쓰는 모델 · 가장 좋은 판 밖의 모델 파일을 지운다(기록 · 예측은 남긴다)."""
+        used = await training_service.used_model(self.db, dataset_id=self.dataset_id)
+        if used is not None:
+            keep = {*keep, used.id}
+        for model in await training_service.list_models(self.db, dataset_id=self.dataset_id):
+            if model.id in keep or model.folder is None:
+                continue
+            folder = training_service.model_folder(
+                self.settings, dataset_id=self.dataset_id, number=model.number
+            )
+            await asyncio.to_thread(_remove_tree, folder)
+            model.folder = None
+        await self.db.commit()
+
+    # ----- 재기 -----
+
+    async def _save_predictions(
+        self,
+        model: TrainedModel,
+        rows: list[TrainingRow],
+        probabilities: np.ndarray,
+        predicted_index: np.ndarray,
+        *,
+        label_ids: list[int],
+    ) -> None:
+        values = []
+        for position, row in enumerate(rows):
+            predicted = int(predicted_index[position])
+            truth = label_ids.index(row.label_id)
+            values.append(
+                {
+                    "model_id": model.id,
+                    "record_id": row.record_id,
+                    "in_eval": row.split < 0,
+                    "label_id": row.label_id,
+                    "predicted_label_id": label_ids[predicted],
+                    "predicted_prob": float(probabilities[position, predicted]),
+                    "label_prob": float(probabilities[position, truth]),
+                }
+            )
+        for start in range(0, len(values), helper_tools.CHANGE_INSERT_CHUNK):
+            await self.db.execute(
+                insert(ModelPrediction), values[start : start + helper_tools.CHANGE_INSERT_CHUNK]
+            )
+        await self.db.commit()
+
+    async def _blame(
+        self,
+        model: TrainedModel,
+        rows: list[TrainingRow],
+        probabilities: np.ndarray,
+        predicted_index: np.ndarray,
+        *,
+        label_ids: list[int],
+    ) -> dict[str, int]:
+        """평가셋 밖의 틀린 문장을 누가 고칠지로 나눈다(확신이 큰 것은 Jev에 함께 묻는다)."""
+        wrong: list[tuple[int, int, float]] = []
+        for position, row in enumerate(rows):
+            if row.split < 0:
+                continue
+            predicted = int(predicted_index[position])
+            if label_ids[predicted] == row.label_id:
+                continue
+            wrong.append((position, predicted, float(probabilities[position, predicted])))
+        wrong.sort(key=lambda item: -item[2])
+        buckets: dict[int, tuple[str, int | None, float | None]] = {}
+        asked = 0
+        questions = semantic_checks.jev_questions(self.labels)
+        label_by_name = {label.name: label.id for label in self.labels}
+        for position, predicted, prob in wrong:
+            row = rows[position]
+            if prob < UNSURE_PROB:
+                # 모델도 확신이 없다: 라벨은 그대로 두고 다음 학습에 맡긴다.
+                buckets[row.record_id] = (ModelBucket.MODEL.value, None, None)
+                continue
+            jev_label: int | None = None
+            jev_prob: float | None = None
+            if self.jev_connection is not None and asked < MAX_JEV_PER_ROUND:
+                if asked % 20 == 0:
+                    await self.check_stop()
+                try:
+                    decision = await jev.decide(
+                        self.jev_connection,
+                        state={"text": row.text},
+                        questions=questions,
+                        transport=self.jev_transport,
+                    )
+                    asked += 1
+                    answer = decision.answers.get(semantic_checks.JEV_QUESTION)
+                    if answer is not None and answer.choice in label_by_name:
+                        jev_label = label_by_name[answer.choice]
+                        jev_prob = float(answer.probabilities.get(answer.choice, 0.0))
+                except ExternalServiceError as error:
+                    await self.notice(error.message, tone="warn")
+                    self.jev_connection = None
+            target = label_ids[predicted]
+            jev_sure = jev_prob is not None and jev_prob >= JEV_MIN
+            if prob >= CONFIDENT_PROB and jev_sure and jev_label == target:
+                bucket = ModelBucket.DATA.value
+            elif jev_sure and jev_label == row.label_id:
+                bucket = ModelBucket.MODEL.value
+            else:
+                bucket = ModelBucket.UNSURE.value
+            buckets[row.record_id] = (bucket, jev_label, jev_prob)
+        if asked:
+            await helper_service.add_usage(self.db, run_id=self.run_id, jev_calls=asked)
+        for record_id, (bucket, jev_label, jev_prob) in buckets.items():
+            await self.db.execute(
+                ModelPrediction.__table__.update()
+                .where(
+                    ModelPrediction.model_id == model.id,
+                    ModelPrediction.record_id == record_id,
+                )
+                .values(bucket=bucket, jev_label_id=jev_label, jev_prob=jev_prob)
+            )
+        await self.db.commit()
+        counts = Counter(bucket for bucket, _, _ in buckets.values())
+        return {bucket.value: counts.get(bucket.value, 0) for bucket in ModelBucket}
+
+    async def _newly(
+        self,
+        previous: TrainedModel,
+        rows: list[TrainingRow],
+        predicted_index: np.ndarray,
+        label_ids: list[int],
+    ) -> dict[str, int]:
+        """앞 판과 견줘 평가셋에서 새로 맞힌 · 새로 틀린 문장 수."""
+        before = dict(
+            (
+                await self.db.execute(
+                    select(ModelPrediction.record_id, ModelPrediction.predicted_label_id).where(
+                        ModelPrediction.model_id == previous.id, ModelPrediction.in_eval.is_(True)
+                    )
+                )
+            ).all()
+        )
+        right = wrong = 0
+        for position, row in enumerate(rows):
+            if row.split >= 0 or row.record_id not in before:
+                continue
+            was_right = before[row.record_id] == row.label_id
+            is_right = label_ids[int(predicted_index[position])] == row.label_id
+            right += int(is_right and not was_right)
+            wrong += int(was_right and not is_right)
+        return {"right": right, "wrong": wrong}
+
+    async def _baseline(self, rows: list[TrainingRow], *, label_ids: list[int]) -> float | None:
+        """학습 전 기준: 뜻 분석의 임베딩(캐시)에 로지스틱 회귀를 같은 나누기로 학습한 평가셋 매크로 F1.
+
+        뜻 분석이 없거나 벡터가 모자라면 None (기준 줄을 비운다).
+        """
+        model_id = await self.db.scalar(
+            select(Map.model_id)
+            .where(Map.dataset_id == self.dataset_id, Map.status == MapStatus.DONE)
+            .order_by(Map.id.desc())
+            .limit(1)
+        )
+        if model_id is None:
+            return None
+        embedding_model = await self.db.get(EmbeddingModel, model_id)
+        if embedding_model is None:
+            return None
+        hashes = dict(
+            (
+                await self.db.execute(
+                    select(Record.id, Record.text_hash).where(
+                        Record.id.in_([row.record_id for row in rows])
+                    )
+                )
+            ).all()
+        )
+        try:
+            vectors = await embedding.load_vectors(
+                self.db, model=embedding_model, text_hashes=[hashes[row.record_id] for row in rows]
+            )
+        except ExternalServiceError:
+            return None
+        truth = np.asarray([label_ids.index(row.label_id) for row in rows])
+        is_eval = np.asarray([row.split < 0 for row in rows])
+        if is_eval.sum() == 0 or (~is_eval).sum() == 0:
+            return None
+        return await asyncio.to_thread(_baseline_f1, vectors, truth, is_eval)
+
+
+# ---------- 처리 함수 (jobs.py가 부른다) ----------
+
+
+async def run_training(
+    db: AsyncSession,
+    *,
+    run_id: int,
+    job_id: int,
+    device: str,
+    mode: str,
+    minutes: int,
+    jev_transport: httpx.AsyncBaseTransport | None = None,
+    command: list[str] | None = None,
+) -> None:
+    """학습 도우미 실행 한 번을 끝까지 돈다. 멈춤 · 끝내기 · 실패는 실행 상태와 알림으로 남긴다."""
+    run = await helper_service.get_run(db, run_id=run_id)
+    if run.status != HelperRunStatus.RUNNING:
+        return
+    jev_connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+    loop = TrainingLoop(
+        db,
+        run=run,
+        job_id=job_id,
+        device=device,
+        mode=mode,
+        minutes=minutes,
+        jev_connection=jev_connection,
+        jev_transport=jev_transport,
+        command=command,
+    )
+    try:
+        await loop.run()
+    except LoopStopped:
+        await db.rollback()
+        await training_service.stop_unfinished(db, dataset_id=run.dataset_id)
+        await db.commit()
+        fresh = await helper_service.get_run(db, run_id=run_id)
+        is_finish = bool((fresh.permission or {}).get(FINISH_FLAG))
+        await helper_service.finish_run(db, run_id=run_id, status=HelperRunStatus.RUNNING)
+        await db.commit()
+        if is_finish:
+            loop.state.stop_reason = "지금 끝내기"
+            await loop._finish(status=HelperRunStatus.DONE)
+        else:
+            await end_run(db, run_id=run_id, status=HelperRunStatus.STOPPED, message="멈춤")
+    except ExternalServiceError as error:
+        await training_service.stop_unfinished(db, dataset_id=run.dataset_id)
+        await db.commit()
+        await end_run(db, run_id=run_id, status=HelperRunStatus.FAILED, message=error.message)
+
+
+async def fail_training(db: AsyncSession, *, run_id: int, message: str) -> None:
+    """너무 여러 번 끊긴 학습을 실패로 둔다(작업 실행기의 뒷정리)."""
+    run = await helper_service.get_run(db, run_id=run_id)
+    await training_service.stop_unfinished(db, dataset_id=run.dataset_id)
+    await db.commit()
+    await end_run(db, run_id=run_id, status=HelperRunStatus.FAILED, message=message)
+
+
+# ---------- 작은 도움 ----------
+
+
+def _metrics(
+    truth: np.ndarray,
+    predicted: np.ndarray,
+    *,
+    is_eval: np.ndarray,
+    label_ids: list[int],
+    names: dict[int, str],
+) -> dict[str, Any]:
+    """평가셋 정확도 · 매크로 F1 · 라벨별(평가셋), 헷갈린 쌍 · 모자람(평가셋 밖 교차 예측)."""
+    eval_truth, eval_pred = truth[is_eval], predicted[is_eval]
+    per_label = []
+    f1s = []
+    for index, label_id in enumerate(label_ids):
+        support = int((eval_truth == index).sum())
+        hit = int(((eval_truth == index) & (eval_pred == index)).sum())
+        chosen = int((eval_pred == index).sum())
+        precision = hit / chosen if chosen else 0.0
+        recall = hit / support if support else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        if support:
+            f1s.append(f1)
+        per_label.append(
+            {
+                "label_id": label_id,
+                "name": names.get(label_id, "—"),
+                "precision": round(precision, 4),
+                "recall": round(recall, 4),
+                "f1": round(f1, 4),
+                "support": support,
+                "wrong": support - hit,
+            }
+        )
+    accuracy = float((eval_truth == eval_pred).mean()) if len(eval_truth) else 0.0
+    pool_truth, pool_pred = truth[~is_eval], predicted[~is_eval]
+    pairs: Counter[tuple[int, int]] = Counter(
+        (int(t), int(p)) for t, p in zip(pool_truth, pool_pred, strict=True) if t != p
+    )
+    confusions = [
+        {
+            "label": names.get(label_ids[t], "—"),
+            "predicted": names.get(label_ids[p], "—"),
+            "count": count,
+        }
+        for (t, p), count in pairs.most_common(MAX_CONFUSIONS)
+    ]
+    counts = {index: int((pool_truth == index).sum()) for index in range(len(label_ids))}
+    median = statistics.median(counts.values()) if counts else 0
+    lack = []
+    for index, label_id in enumerate(label_ids):
+        support = counts[index]
+        if not support:
+            continue
+        recall = float(((pool_truth == index) & (pool_pred == index)).sum() / support)
+        if recall < LACK_RECALL and support < median:
+            lack.append(
+                {"label": names.get(label_id, "—"), "count": support, "recall": round(recall, 4)}
+            )
+    pool_accuracy = float((pool_truth == pool_pred).mean()) if len(pool_truth) else 0.0
+    return {
+        "accuracy": round(accuracy, 4),
+        "macro_f1": round(float(np.mean(f1s)) if f1s else 0.0, 4),
+        "pool_accuracy": round(pool_accuracy, 4),
+        "per_label": per_label,
+        "confusions": confusions,
+        "lack": lack,
+    }
+
+
+def sign_test_p(right: int, wrong: int) -> float:
+    """엇갈린 문장 right + wrong개 가운데 새로 틀림이 wrong개 이상일 확률(반반, 한쪽). 엇갈림이 없으면 1."""
+    total = right + wrong
+    if total == 0:
+        return 1.0
+    return sum(math.comb(total, count) for count in range(wrong, total + 1)) / 2**total
+
+
+def _baseline_f1(vectors: np.ndarray, truth: np.ndarray, is_eval: np.ndarray) -> float:
+    """로지스틱 회귀(학습 쪽)로 평가셋을 예측한 매크로 F1."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import f1_score
+
+    classifier = LogisticRegression(max_iter=1000)
+    classifier.fit(vectors[~is_eval], truth[~is_eval])
+    predicted = classifier.predict(vectors[is_eval])
+    return round(float(f1_score(truth[is_eval], predicted, average="macro")), 4)
+
+
+async def _label_names(db: AsyncSession, *, dataset_id: int) -> dict[int | None, str]:
+    rows = await db.execute(select(Label.id, Label.name).where(Label.dataset_id == dataset_id))
+    return {label_id: name for label_id, name in rows}
+
+
+def _clock(seconds: float) -> str:
+    total = int(seconds)
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def _remove_tree(folder: Path) -> None:
+    import shutil
+
+    shutil.rmtree(folder, ignore_errors=True)
