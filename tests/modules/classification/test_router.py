@@ -298,16 +298,15 @@ async def test_update_label_keeps_record_count(client, make_dataset):
 # ---------- 필드 맞춤 짐작과 가져오기 ----------
 
 
-async def test_suggest_mapping_picks_text_and_label_columns(client):
+async def test_suggest_mapping_picks_text_label_and_split_columns(client):
     # 실행
     response = await client.post(
         f"{API}/mapping/suggest", json={"columns": ["id", "Sentence", "의도", "split"]}
     )
 
-    # 확인
-    # 분할 열이 있어도 고르지 않는다(원본 분할은 하나로 합친다).
+    # 확인: 분할 열도 짐작한다(고르면 학습 · 평가를 그 값으로 정한다)
     assert response.status_code == status.HTTP_200_OK
-    assert response.json() == {"text": "Sentence", "label": "의도"}
+    assert response.json() == {"text": "Sentence", "label": "의도", "split": "split"}
 
 
 async def test_create_import_queues_job_and_new_dataset(client, db_session):
@@ -428,7 +427,7 @@ async def test_list_records_returns_page_with_label_names(client, make_dataset):
     assert (body["total"], body["limit"], body["offset"]) == (2, 1, 0)
     item = body["items"][0]
     assert (item["text"], item["label_name"]) == ("안녕", "인사")
-    assert "split" not in item
+    assert item["split"] in ("train", "eval")
     assert (item["duplicate_count"], item["has_conflict"], item["is_trashed"]) == (1, True, False)
     assert (item["exclude_reason"], item["row_version"], item["extra"]) == (None, 1, {})
 

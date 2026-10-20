@@ -995,7 +995,7 @@ async def _label_sources(db_session, dataset_id: int) -> dict[str, list[str]]:
         exporting._rows_query(dataset_id, [exporting.SOURCE_ORIGINAL, exporting.SOURCE_SYNTHETIC])
     )
     found: dict[str, list[str]] = {}
-    for _record_id, text, _label_id, _source, label_source in rows:
+    for _record_id, text, _label_id, _source, label_source, _split in rows:
         found.setdefault(text, []).append(label_source)
     return found
 

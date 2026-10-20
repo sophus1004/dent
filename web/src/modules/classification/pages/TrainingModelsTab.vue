@@ -42,6 +42,22 @@ const selectedNumber = computed<number | null>(() => {
 const selected = computed(() => models.value.find((model) => model.number === selectedNumber.value) ?? null)
 const metrics = computed(() => selected.value?.metrics ?? {})
 const bestEpoch = computed(() => metrics.value.best_epochs?.[0] ?? null)
+// 설정 찾기의 결과 (판의 settings.search): 후보마다 첫 겹 · 더 잰 겹의 교차 예측 F1과 고른 학습률
+interface SearchResult {
+  lr: Record<string, { first: number; final?: number }>
+  picked: number
+}
+const search = computed(() => (selected.value?.settings.search as SearchResult | undefined) ?? null)
+// 학습률 줄: 값 · 찾았으면 '찾음 · 후보 점수'
+const lrText = computed(() => {
+  const value = selected.value?.settings.lr
+  const rate = typeof value === 'number' ? settingText('lr', value) : '—'
+  if (!search.value) return rate
+  const scores = Object.entries(search.value.lr)
+    .map(([candidate, score]) => `${candidate} ${(score.final ?? score.first).toFixed(3)}`)
+    .join(' · ')
+  return `${rate} · 찾음(${scores})`
+})
 // 사람이 직접 정한 칸 (판의 settings.manual)
 const manualKeys = computed(() => new Set((selected.value?.settings.manual as string[] | undefined) ?? []))
 const settingRows = computed(() => {
@@ -53,8 +69,8 @@ const settingRows = computed(() => {
   }
   const isManual = (...keys: TrainingSettingKey[]) => keys.some((key) => manualKeys.value.has(key))
   return [
-    { name: '학습하는 층', value: `${text('unfreeze')} + 분류 머리`, manual: isManual('unfreeze') },
-    { name: '학습률', value: text('lr'), manual: isManual('lr') },
+    { name: '학습하는 층', value: `전체 ${settings.unfreeze ?? '—'}층 + 분류 머리`, manual: false },
+    { name: '학습률', value: lrText.value, manual: isManual('lr') },
     {
       name: '에폭',
       value: `최대 ${text('epochs')} · 마지막 ${metrics.value.final_epochs ?? '—'}`,

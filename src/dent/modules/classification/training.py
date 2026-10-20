@@ -1,17 +1,18 @@
 """분류 학습: 학습 도우미가 문장 분류 모델을 학습하고, 모델이 틀린 문장을 데이터 도우미의 일로 넘겨 고친 뒤
 다시 학습한다(자동 개선). 데이터셋 화면의 학습 모드(진행 · 모델 · 틀린 것 · 평가셋)가 읽는다.
 
-사람은 장치(와 시간)를 고르고, 설정(학습하는 층 · 학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹)은 학습 도우미에 맡기거나
+사람은 장치(와 시간)를 고르고, 설정(학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹)은 학습 도우미에 맡기거나
 칸마다 직접 정한다(직접 정한 칸만 사람의 값, 나머지는 학습 도우미의 값). 자동 개선은 모든 판이 같은 설정이다:
 데이터와 설정을 한 회차에 함께 바꾸면 점수가 바뀐 까닭을 가를 수 없다. 학습 도우미가 정하는 것:
-- 바탕 모델: 내장 임베딩 모델 bge-m3(이 PC의 파일)의 전체 층과 분류 머리를 미세 조정한다(임베딩은 얼림).
-  고른 장치에 들어가지 않으면 학습하는 층을 LAYER_STEPS 차례로 줄인다.
-- 나누기: 묶음(같은 글 · 근접 중복, 내보내기의 group과 같다)째 해시로 잠근 평가셋 15%를 떼고 나머지를 겹으로 나눈다.
-  저장하지 않고 학습할 때마다 같은 결과가 나온다(system/training). 평가셋은 두 도우미 모두 보지 않는다.
+- 바탕 모델: 내장 임베딩 모델 bge-m3(이 PC의 파일)의 전체 층과 분류 머리를 미세 조정한다(임베딩은 얼림, 고르지 않음).
+- 학습률: 학습률을 직접 정하지 않았으면 첫 판 전에 '설정 찾기'로 후보를 실제로 학습해 교차 예측 점수로 고른다
+  (성능에 가장 큰 설정이라 고르는 데 시간을 쓴다. 후보를 걸러 가며 재 판 하나의 약 1.3배).
+- 나누기: 평가셋은 데이터 쪽에서 문장마다 정한 분할(splitting)을 쓴다. 학습 도우미는 평가셋을 고치지 않는다
+  (데이터 쪽 · 사람은 고친다). 학습 쪽은 묶음 열쇠의 해시로 겹을 나눈다(같은 글 · 근접 중복이 한 겹에 든다).
 - 에폭: 겹마다 검증 손실이 나빠지면 멈추고, 마지막 학습은 겹들이 고른 에폭(중간값)만큼 한다.
 
 회차 하나 (모델 판 #n):
-1. 학습 → 잠근 평가셋 점수(매크로 F1)
+1. 학습 → 평가셋 점수(매크로 F1)
 2. 결정: 가장 좋은 판보다 MIN_GAIN 넘게 나쁘고, 평가셋에서 두 판이 엇갈린 문장의 부호 검정으로도 우연이라 보기 어려우면
    앞 회차의 고치기를 되돌린다(데이터 되돌림). 되돌린 문장은 사람 확인으로.
 3. 틀린 것 나누기(평가셋 밖, 교차 예측): 모델이 다른 라벨을 확신하고 Jev도 그 라벨을 고르면 데이터 탓,
@@ -25,6 +26,7 @@
 import asyncio
 import logging
 import math
+import shutil
 import statistics
 import time
 from collections import Counter
@@ -38,7 +40,7 @@ import numpy as np
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.modules.classification import exporting, helper_tools, semantic_checks
+from dent.modules.classification import helper_tools, semantic_checks, splitting
 from dent.modules.classification import service as classification_service
 from dent.modules.classification.models import (
     Label,
@@ -48,7 +50,7 @@ from dent.modules.classification.models import (
     ModelPrediction,
     Record,
 )
-from dent.system import connections, embedding, jev, jobs
+from dent.system import connections, embedding, jev, jobs, splits
 from dent.system import devices as devices_service
 from dent.system import helper as helper_service
 from dent.system import training as training_service
@@ -72,6 +74,7 @@ from dent.system.models import (
     TrainedModel,
     TrainingStatus,
 )
+from dent.system.splits import Split
 
 logger = logging.getLogger("dent.classification.training")
 
@@ -122,12 +125,11 @@ MIN_TRAIN_ROWS = 30
 MIN_LABELS = 2
 
 # 학습 도우미가 정하는 설정 (사람이 직접 정하면 그 칸은 사람의 값을 쓴다)
-# 학습하는 층: 전체부터, 그 장치에 들어가지 않으면 이 차례로 줄인다(작은 GPU에서도 CPU로 밀리지 않게).
-LAYER_STEPS = (training_service.BASE_MODEL_LAYERS, 8, 4, 2)
-# 학습률: 큰 인코더(XLM-R large)를 전체 미세 조정할 때 흔히 쓰는 범위(1e-5 ~ 3e-5) 안의 값.
-# 고객 문의 600문장 · 전체 층에서 5e-5는 평가셋 97.8%, 2e-5는 100%(89문장)였다.
+# 학습률: 큰 인코더(XLM-R large)를 전체 미세 조정할 때 흔히 쓰는 범위(1e-5 ~ 3e-5) 안의 값. 설정 찾기를 못 했을 때
+# (시간이 모자람) 쓴다. 고객 문의 600문장 · 전체 층에서 5e-5는 평가셋 97.8%, 2e-5는 100%(89문장)였다.
 LEARNING_RATE = 2e-5
-MAX_EPOCHS = 6
+# 최대 에폭: 조기 종료에 맡기려고 넉넉히 둔다(6으로 두었을 때 2e-5에서 겹 다섯 중 셋이 6에서 잘렸다).
+MAX_EPOCHS = 10
 EARLY_STOP_PATIENCE = 1
 SPLIT_SEED = 42
 # 겹 수: 평가셋 밖 문장이 이보다 많으면 3겹(빠르게), 아니면 5겹
@@ -140,18 +142,26 @@ BATCH_BY_KIND = {"cuda": 32, "mps": 32, "cpu": 16}
 MIN_MAX_LEN = 32
 MAX_MAX_LEN = 256
 
-# 학습 설정의 칸. 이름은 학습 프로세스에 넘기는 설정 · 판의 settings와 같다.
-SETTING_KEYS = ("unfreeze", "lr", "epochs", "batch", "max_len", "folds")
-# 직접 정할 때 고르는 값: 층 · 학습률 · 겹은 몇 가지 가운데 고르고(학습 도우미가 정한 값이 여기 없으면
+# 사람이 정할 수 있는 학습 설정의 칸. 이름은 학습 프로세스에 넘기는 설정 · 판의 settings와 같다.
+# 학습하는 층은 늘 전체라 칸이 아니다(사용자가 정함).
+SETTING_KEYS = ("lr", "epochs", "batch", "max_len", "folds")
+
+# 설정 찾기: 학습률 후보. 직접 정할 때 고르는 값도 이것이다.
+SEARCH_LEARNING_RATES = (1e-5, 2e-5, 3e-5, 5e-5)
+# 걸러 가며 재기(successive halving): 후보 모두를 첫 겹들로 재고, 위 SEARCH_KEEP개만 다음 겹들을 더 재
+# 지금까지 잰 겹 전체의 교차 예측 매크로 F1로 고른다. 평가셋은 보지 않는다(판을 견주는 데에만 쓴다).
+SEARCH_FIRST_FOLDS = (0,)
+SEARCH_MORE_FOLDS = (1, 2)
+SEARCH_KEEP = 2
+
+# 직접 정할 때 고르는 값: 학습률 · 겹은 몇 가지 가운데 고르고(학습 도우미가 정한 값이 여기 없으면
 # 화면이 그 값도 함께 보인다), 에폭 · 배치 · 최대 길이는 범위 안의 자연수를 적는다.
 SETTING_CHOICES: dict[str, tuple[float, ...]] = {
-    "unfreeze": (2, 4, 8, training_service.BASE_MODEL_LAYERS),
-    "lr": (1e-5, 2e-5, 5e-5, 1e-4),
+    "lr": SEARCH_LEARNING_RATES,
     "folds": (3, 5),
 }
 # 칸마다 받는 범위 (넘으면 422, 화면도 같은 범위로 막는다)
 SETTING_RANGES: dict[str, tuple[float, float]] = {
-    "unfreeze": (1, training_service.BASE_MODEL_LAYERS),
     "lr": training_service.LEARNING_RATE_RANGE,
     "epochs": training_service.EPOCHS_RANGE,
     "batch": training_service.BATCH_RANGE,
@@ -164,11 +174,13 @@ SETTING_RANGES: dict[str, tuple[float, float]] = {
 # 걸리는 시간은 최대 길이에 거의 비례해 그 비로 늘린다. 앞으로 가기는 모든 층을, 뒤로 가기(앞으로의 약 두 배)는
 # 학습하는 층만 지나므로 층 수는 (전체 층 + 2 × 학습하는 층)의 비로 늘린다(M4 고객 문의 600문장: 위 4층 153초 ·
 # 전체 335초, 비 2.19 · 공식 2.25). 배치 크기는 장치마다 달라 넣지 않았다.
-SECONDS_PER_ROW_EPOCH = {"cuda": 0.003, "mps": 0.009, "cpu": 0.1}
+# mps는 전체 층 · 학습률이 0까지 줄어드는 일정에서 다시 맞췄다(고객 문의 600문장 · 36토큰 · 최대 10에폭: 판 하나 638초).
+SECONDS_PER_ROW_EPOCH = {"cuda": 0.0035, "mps": 0.01, "cpu": 0.11}
 ESTIMATE_BASE_LEN = 32
 ESTIMATE_BASE_LAYERS = 4
-# 어림에 쓰는 평균 에폭 수(조기 종료 포함, 잰 겹들의 2 ~ 6 · 전체 층 학습률 2e-5는 4 ~ 6) · 불러오기 · Jev 몫(초)
-ESTIMATE_EPOCHS = 4.5
+# 어림에 쓰는 에폭: 최대 에폭의 이 몫. 학습률이 최대 에폭 끝에서 0이 되게 줄어 검증 손실이 끝까지 나아지는 일이 많아
+# 조기 종료가 늦다(잰 겹들이 고른 에폭 10 · 10 · 10 · 8 · 7, 최대 10). · 불러오기 · Jev 몫(초)
+ESTIMATE_EPOCH_SHARE = 0.9
 ESTIMATE_OVERHEAD_S = 20
 
 # 필요한 메모리 어림 = 바탕 모델 파일 × MEMORY_BASE_SHARE(무게 · 앞으로 가기 · 장치 할당 여유)
@@ -198,6 +210,7 @@ FIX_TOOL = "학습 도우미 · 모델 + Jev"
 
 BASE_MISSING_MESSAGE = training_service.BASE_MODEL_MISSING_MESSAGE
 TOO_FEW_MESSAGE = f"학습할 문장이 모자랍니다(문장 {MIN_TRAIN_ROWS} · 라벨 {MIN_LABELS} 이상)."
+NO_EVAL_MESSAGE = "평가셋이 없습니다. 데이터 모드의 분할에서 평가셋을 나누세요."
 UNKNOWN_DEVICE_MESSAGE = "이 PC에 없는 장치입니다: {device}"
 NO_FIT_MESSAGE = "이 장치에는 모델이 들어가지 않습니다({device}). 다른 장치를 고르세요."
 JEV_NEEDED_MESSAGE = "자동 개선에는 Jev 연결이 필요합니다(틀린 것을 누가 고칠지 Jev가 함께 본다)."
@@ -233,7 +246,7 @@ class TrainingRow:
 class TrainingSettings:
     """한 판을 학습하는 설정. 학습 도우미가 정하거나 사람이 칸마다 직접 정한다."""
 
-    # 학습하는 위 층 수 (BASE_MODEL_LAYERS면 전체 층)
+    # 학습하는 층 수 (늘 바탕 모델의 전체 층, 고르지 않는다)
     unfreeze: int
     # 학습률
     lr: float
@@ -260,39 +273,36 @@ class TrainingPlan:
     settings: TrainingSettings
     auto: TrainingSettings
     manual: list[str]
-    # 장치마다 학습 도우미의 설정 (학습하는 층은 장치 메모리, 배치는 장치 종류에 따라 다르다)
+    # 장치마다 학습 도우미의 설정 (배치가 장치 종류에 따라 다르다)
     device_auto: dict[str, TrainingSettings]
+    # 설정 찾기에 드는 시간: 판 하나 어림의 몇 배인지. 학습률을 직접 정했으면 None(찾지 않는다)
+    search_share: float | None
+    # 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
+    split_leaks: int
     devices: list[training_service.DeviceFit]
     # 시작할 수 없는 까닭. 시작할 수 있으면 None
     blocked: str | None
 
 
 async def training_rows(db: AsyncSession, *, dataset_id: int, folds: int) -> list[TrainingRow]:
-    """학습에 쓰는 문장(학습 포함 · 라벨 있음)과 나누기. 같은 묶음은 같은 쪽에 간다.
+    """학습에 쓰는 문장(학습 포함 · 라벨 있음)과 나누기: 데이터 쪽에서 정한 분할의 평가는 -1, 학습은 겹 번호.
 
-    나누기 열쇠는 묶음 안 문장 해시 가운데 가장 작은 것이다(문장 번호가 아니라 글로 정해, 같은 데이터를
-    다시 가져와도 같은 평가셋이 된다).
+    겹은 묶음 열쇠(묶음 안 가장 작은 글 해시)로 정해 같은 글 · 근접 중복이 한 겹에 든다.
     """
-    groups = await exporting.group_numbers(db, dataset_id=dataset_id)
-    result = (
-        await db.execute(
-            select(Record.id, Record.text, Record.text_hash, Record.label_id)
-            .where(
-                Record.dataset_id == dataset_id,
-                classification_service.IS_INCLUDED,
-                Record.label_id.is_not(None),
-            )
-            .order_by(Record.id)
+    keys = await splitting.hash_keys(db, dataset_id=dataset_id)
+    result = await db.execute(
+        select(Record.id, Record.text, Record.text_hash, Record.label_id, Record.split)
+        .where(
+            Record.dataset_id == dataset_id,
+            classification_service.IS_INCLUDED,
+            Record.label_id.is_not(None),
         )
-    ).all()
-    group_keys: dict[int, str] = {}
-    for record_id, _, text_hash, _ in result:
-        group = groups.get(record_id, record_id)
-        group_keys[group] = min(group_keys.get(group, text_hash), text_hash)
+        .order_by(Record.id)
+    )
     rows: list[TrainingRow] = []
-    for record_id, text, _, label_id in result:
-        key = group_keys[groups.get(record_id, record_id)]
-        split = -1 if training_service.is_eval_key(key) else training_service.fold_of(key, folds)
+    for record_id, text, text_hash, label_id, split_name in result:
+        is_eval = split_name == Split.EVAL
+        split = -1 if is_eval else splits.fold_of(keys.get(text_hash, text_hash), folds)
         rows.append(TrainingRow(record_id=record_id, text=text, label_id=label_id, split=split))
     return rows
 
@@ -309,7 +319,7 @@ def max_len_for(longest_chars: int) -> int:
 
 def estimate_seconds(pool_rows: int, *, settings: TrainingSettings) -> dict[str, int]:
     """장치 종류마다 모델 하나 학습의 어림(초): (겹마다 (folds-1)/folds 줄 + 마지막 학습) × 에폭 × 길이 비 × 층 비."""
-    epochs = min(ESTIMATE_EPOCHS, settings.epochs)
+    epochs = settings.epochs * ESTIMATE_EPOCH_SHARE
     row_epochs = pool_rows * epochs * ((settings.folds - 1) + 1)
     length_ratio = settings.max_len / ESTIMATE_BASE_LEN
     layers = training_service.BASE_MODEL_LAYERS
@@ -330,16 +340,11 @@ def need_bytes(settings: TrainingSettings) -> int:
     return round(base + per_layer * settings.unfreeze)
 
 
-def auto_settings(
-    *, pool_rows: int, longest_chars: int, device: str | None, layers: int = LAYER_STEPS[0]
-) -> TrainingSettings:
-    """학습 도우미가 정하는 설정: 데이터 크기(겹) · 가장 긴 문장(최대 길이) · 장치(배치)로 정한다.
-
-    학습하는 층(layers)은 장치 메모리를 본 device_plan이 정해 넘긴다(기본은 전체).
-    """
+def auto_settings(*, pool_rows: int, longest_chars: int, device: str | None) -> TrainingSettings:
+    """학습 도우미가 정하는 설정: 데이터 크기(겹) · 가장 긴 문장(최대 길이) · 장치(배치)로 정한다. 층은 늘 전체."""
     kind = (device or "cuda").split(":", 1)[0]
     return TrainingSettings(
-        unfreeze=layers,
+        unfreeze=training_service.BASE_MODEL_LAYERS,
         lr=LEARNING_RATE,
         epochs=MAX_EPOCHS,
         batch=BATCH_BY_KIND.get(kind, BATCH_BY_KIND["cpu"]),
@@ -358,6 +363,19 @@ def apply_manual(auto: TrainingSettings, manual: dict[str, Any] | None) -> Train
     return replace(auto, **chosen)
 
 
+def rate_text(rate: float) -> str:
+    """학습률 글: 화면과 같은 '2e-5' 모양 (1e-05가 아니라)."""
+    return f"{rate:.0e}".replace("e-0", "e-").replace("e+0", "e+")
+
+
+def search_share(folds: int) -> float:
+    """설정 찾기에 드는 시간이 판 하나(겹들 + 마지막 학습)의 몇 배인지: 걸러 가며 재는 겹 학습 수 ÷ (겹 + 1)."""
+    fold_runs = len(SEARCH_LEARNING_RATES) * len(SEARCH_FIRST_FOLDS) + SEARCH_KEEP * len(
+        SEARCH_MORE_FOLDS
+    )
+    return round(fold_runs / (folds + 1), 2)
+
+
 def device_plan(
     devices: list[devices_service.Device],
     *,
@@ -365,21 +383,14 @@ def device_plan(
     longest_chars: int,
     manual: dict[str, Any],
 ) -> tuple[list[training_service.DeviceFit], dict[str, TrainingSettings]]:
-    """장치마다 맞음 · 어림과 학습 도우미의 설정.
+    """장치마다 맞음 · 어림과 학습 도우미의 설정(배치가 장치 종류에 따라 다르다).
 
-    학습하는 층은 그 장치에 들어가는 한 많이(전체부터 LAYER_STEPS 차례로) 정한다. 사람이 다른 칸을 직접 정했으면
-    그 값으로 메모리를 잰다. 맞음 · 어림은 사람이 정한 칸까지 넣은 이번 학습의 설정으로 잰다.
+    맞음 · 어림은 사람이 정한 칸까지 넣은 이번 학습의 설정으로 잰다. 전체 층이 들어가지 않는 장치는 '안 들어감'이다.
     """
-    others = {key: value for key, value in manual.items() if key != "unfreeze"}
     rows: list[training_service.DeviceFit] = []
     device_auto: dict[str, TrainingSettings] = {}
     for device in devices:
-        for layers in LAYER_STEPS:
-            auto = auto_settings(
-                pool_rows=pool_rows, longest_chars=longest_chars, device=device.key, layers=layers
-            )
-            if training_service.fit_of(device, need_bytes(apply_manual(auto, others))) != "no":
-                break
+        auto = auto_settings(pool_rows=pool_rows, longest_chars=longest_chars, device=device.key)
         device_auto[device.key] = auto
         chosen = apply_manual(auto, manual)
         kind = device.key.split(":", 1)[0]
@@ -427,6 +438,8 @@ async def training_plan(
         blocked = training_service.packages_missing_message(missing)
     elif len(rows) < MIN_TRAIN_ROWS or labels < MIN_LABELS:
         blocked = TOO_FEW_MESSAGE
+    elif pool == len(rows):
+        blocked = NO_EVAL_MESSAGE
     return TrainingPlan(
         base_model=training_service.BASE_MODEL_NAME,
         base_ready=base_ready,
@@ -437,6 +450,8 @@ async def training_plan(
         auto=auto,
         manual=[key for key in SETTING_KEYS if (manual or {}).get(key) is not None],
         device_auto=device_auto,
+        search_share=None if "lr" in (manual or {}) else search_share(auto.folds),
+        split_leaks=len(await splitting.leaks(db, dataset_id=dataset_id)),
         devices=fits,
         blocked=blocked,
     )
@@ -716,6 +731,9 @@ class TrainingLoop:
         # (바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
         self.chosen = chosen
         self.manual_keys = manual_keys
+        # 설정 찾기의 결과(판의 settings.search) · 계획의 판 하나 어림(초, 설정 찾기를 할 시간이 있는지 본다)
+        self.search: dict[str, Any] | None = None
+        self.plan_seconds: float | None = None
         self.run_id = run.id
         self.dataset_id = run.dataset_id
         self.job_id = job_id
@@ -806,6 +824,8 @@ class TrainingLoop:
             )
         )
         await self._plan()
+        if "lr" not in self.manual_keys:
+            await self._search()
         round_no = 0
         while True:
             round_no += 1
@@ -847,6 +867,7 @@ class TrainingLoop:
         minutes = f"{self.minutes}분" if self.minutes else "나아지지 않을 때까지"
         mode = "자동 개선" if self.mode == MODE_AUTO else "한 번 학습"
         estimate = f"약 {math.ceil((fit.seconds if fit else 0) / 60)}분" if fit else "—"
+        self.plan_seconds = float(fit.seconds) if fit else None
         await self.update_step(PLAN_KEY, status="running")
         who = (
             f"직접 {len(self.manual_keys)}칸 · 나머지 학습 도우미"
@@ -855,15 +876,166 @@ class TrainingLoop:
         )
         await self.say(
             "무엇으로 어떻게 학습하나?",
-            f"{plan.base_model} 위 {chosen.unfreeze}층 · 학습률 {chosen.lr:g} · 최대 {chosen.epochs}에폭 · "
+            f"{plan.base_model} 전체 층 · 학습률 {self._lr_text()} · 최대 {chosen.epochs}에폭 · "
             f"배치 {chosen.batch} · 최대 {chosen.max_len}토큰 · {chosen.folds}겹 · {who} · "
-            f"문장 {plan.rows:,} · 라벨 {plan.labels} · 평가셋 {plan.eval_rows:,} 잠금 · {self.device}",
+            f"문장 {plan.rows:,} · 라벨 {plan.labels} · 평가셋 {plan.eval_rows:,}(데이터의 분할) · {self.device}",
         )
         await self.say(
             "얼마나 하나?",
             f"{mode} · {minutes} · 모델마다 {estimate} · 나빠지면 되돌림",
         )
         await self.update_step(PLAN_KEY, status="done", facts={"time": _clock(self.elapsed())})
+
+    def _lr_text(self) -> str:
+        """계획 말의 학습률: 직접 정했으면 그 값, 아니면 설정 찾기."""
+        if "lr" in self.manual_keys:
+            return rate_text(self.chosen.lr)
+        return "찾기(" + " · ".join(rate_text(rate) for rate in SEARCH_LEARNING_RATES) + ")"
+
+    def _spec(
+        self, rows: list[TrainingRow], label_ids: list[int], settings: dict[str, Any]
+    ) -> dict:
+        """학습 프로세스에 넘길 설정 파일 내용."""
+        base = training_service.base_model_folder(self.settings)
+        if base is None:
+            raise ExternalServiceError(BASE_MISSING_MESSAGE)
+        index_of = {label_id: index for index, label_id in enumerate(label_ids)}
+        return {
+            "task": "text_classification",
+            "base": str(base),
+            "device": self.device,
+            "texts": [row.text for row in rows],
+            "labels": [index_of[row.label_id] for row in rows],
+            "split": [row.split for row in rows],
+            "num_labels": len(label_ids),
+            "save_model": True,
+            **settings,
+        }
+
+    async def _search(self) -> None:
+        """설정 찾기: 학습률 후보를 실제로 학습해 교차 예측 매크로 F1로 고른다(평가셋은 보지 않는다).
+
+        후보 모두를 첫 겹들로 재고 위 SEARCH_KEEP개만 다음 겹들을 더 잰다. 시간 상한 안에 찾기와 판 하나를
+        다 할 수 없으면 찾지 않고 학습 도우미의 기본 학습률을 쓴다.
+        """
+        key = "search"
+        await self.add_step(key, "설정 찾기", stage=0, stage_title="설정", who=WHO_TRAINING)
+        remaining = self.remaining()
+        plan_seconds = self.plan_seconds or 0
+        share = search_share(self.chosen.folds)
+        if remaining is not None and remaining < plan_seconds * (share + 1):
+            await self.say(
+                "학습률은 얼마로 하나?",
+                f"시간이 모자라 찾지 않음 · 기본 {rate_text(LEARNING_RATE)}",
+            )
+            await self.update_step(key, status="done", facts={"time": "—"})
+            return
+        rows = await training_rows(self.db, dataset_id=self.dataset_id, folds=self.chosen.folds)
+        label_ids = sorted({row.label_id for row in rows})
+        index_of = {label_id: index for index, label_id in enumerate(label_ids)}
+        truth = np.asarray([index_of[row.label_id] for row in rows])
+        names = {label.id: label.name for label in self.labels}
+        started = time.monotonic()
+        await jobs.start_phase(self.db, job_id=self.job_id, phase="설정 찾기", total=None)
+        await self.db.commit()
+
+        predictions: dict[float, np.ndarray] = {}
+        scores: dict[float, float] = {}
+        # 후보마다의 학습 폴더 (재고 나면 지운다, 모델 파일은 남기지 않는다)
+        search_root = training_service.model_folder(
+            self.settings, dataset_id=self.dataset_id, number=0
+        ).with_name(f"search-{self.run_id}")
+
+        async def measure(rate: float, folds: tuple[int, ...]) -> float:
+            """학습률 rate로 folds를 학습해 지금까지 잰 겹 전체의 교차 예측 매크로 F1을 돌려준다."""
+            settings = {
+                **asdict(replace(self.chosen, lr=rate)),
+                "patience": EARLY_STOP_PATIENCE,
+                "seed": SPLIT_SEED,
+                "folds_to_run": list(folds),
+                "final": False,
+                "save_model": False,
+            }
+            spec = self._spec(rows, label_ids, settings)
+            work_dir = search_root / rate_text(rate)
+            await self.update_step(key, plan=rate_text(rate))
+
+            async def on_progress(message: dict[str, Any]) -> None:
+                done = int(message.get("done") or 0)
+                total = int(message.get("total") or 0) or None
+                percent = f" {min(99, round(done * 100 / total))}%" if total else ""
+                await self.update_step(key, plan=f"{rate_text(rate)}{percent}")
+
+            async def should_stop() -> bool:
+                return await helper_service.is_stop_requested(self.db, run_id=self.run_id)
+
+            try:
+                result = await training_service.run_trainer(
+                    spec,
+                    work_dir=work_dir,
+                    on_progress=on_progress,
+                    should_stop=should_stop,
+                    command=self.command,
+                )
+            except training_service.TrainingStopped:
+                raise LoopStopped from None
+            finally:
+                shutil.rmtree(work_dir, ignore_errors=True)
+            done_rows = [index for index, row in enumerate(result["probabilities"]) if row]
+            merged = predictions.get(rate, np.full(len(rows), -1))
+            for index in done_rows:
+                merged[index] = int(np.argmax(result["probabilities"][index]))
+            predictions[rate] = merged
+            measured = merged >= 0
+            metrics = _metrics(truth, merged, is_eval=measured, label_ids=label_ids, names=names)
+            return float(metrics["macro_f1"])
+
+        # 겹 수가 적으면(직접 2겹 등) 있는 겹만 잰다.
+        first_folds = tuple(fold for fold in SEARCH_FIRST_FOLDS if fold < self.chosen.folds)
+        more_folds = tuple(fold for fold in SEARCH_MORE_FOLDS if fold < self.chosen.folds)
+        try:
+            for rate in SEARCH_LEARNING_RATES:
+                scores[rate] = await measure(rate, first_folds)
+            first = dict(scores)
+            # 같은 점수면 기본 학습률에 가까운 것을 먼저 둔다(로그 거리).
+            ranked = sorted(
+                SEARCH_LEARNING_RATES,
+                key=lambda rate: (-scores[rate], abs(math.log(rate / LEARNING_RATE))),
+            )
+            finalists = ranked[:SEARCH_KEEP]
+            for rate in finalists:
+                if more_folds:
+                    scores[rate] = await measure(rate, more_folds)
+        finally:
+            # 멈추거나 실패해도 후보 학습 폴더를 남기지 않는다.
+            shutil.rmtree(search_root, ignore_errors=True)
+        best = min(finalists, key=lambda rate: (-scores[rate], abs(math.log(rate / LEARNING_RATE))))
+        self.chosen = replace(self.chosen, lr=best)
+        self.search = {
+            "lr": {
+                rate_text(rate): {"first": round(first[rate], 4), "final": round(scores[rate], 4)}
+                if rate in finalists
+                else {"first": round(first[rate], 4)}
+                for rate in SEARCH_LEARNING_RATES
+            },
+            "picked": best,
+            "folds": [*first_folds, *more_folds],
+        }
+        first_line = " · ".join(
+            f"{rate_text(rate)} {first[rate]:.3f}" for rate in SEARCH_LEARNING_RATES
+        )
+        final_line = " · ".join(f"{rate_text(rate)} {scores[rate]:.3f}" for rate in finalists)
+        await self.say(
+            "학습률은 얼마가 좋나?",
+            f"겹 {len(first_folds)}: {first_line} → 위 {SEARCH_KEEP}개 겹 "
+            f"{len(first_folds) + len(more_folds)}: {final_line} → {rate_text(best)}",
+        )
+        await self.update_step(
+            key,
+            status="done",
+            plan="",
+            facts={"time": _clock(time.monotonic() - started)},
+        )
 
     async def _train(self, round_no: int) -> TrainedModel:
         """판 하나를 학습하고 잰다(예측 · 지표 · 틀린 것 나누기)."""
@@ -882,9 +1054,11 @@ class TrainingLoop:
             **asdict(chosen),
             "patience": EARLY_STOP_PATIENCE,
             "seed": SPLIT_SEED,
-            "eval_share": training_service.EVAL_SHARE_PERCENT,
+            "eval_share": await splitting.eval_share(self.db, dataset_id=self.dataset_id),
             # 사람이 직접 정한 칸 (모델 탭의 설정 카드가 '직접'으로 보인다)
             "manual": [key for key in SETTING_KEYS if key in self.manual_keys],
+            # 설정 찾기의 후보 점수와 고른 값 (찾지 않았으면 없음)
+            **({"search": self.search} if self.search else {}),
         }
         model = TrainedModel(
             dataset_id=self.dataset_id,
@@ -904,23 +1078,10 @@ class TrainingLoop:
         await jobs.start_phase(self.db, job_id=self.job_id, phase=f"학습 #{number}", total=None)
         await self.db.commit()
 
-        base = training_service.base_model_folder(self.settings)
-        if base is None:
-            raise ExternalServiceError(BASE_MISSING_MESSAGE)
         work_dir = training_service.model_folder(
             self.settings, dataset_id=self.dataset_id, number=number
         )
-        spec = {
-            "task": "text_classification",
-            "base": str(base),
-            "device": self.device,
-            "texts": [row.text for row in rows],
-            "labels": [index_of[row.label_id] for row in rows],
-            "split": [row.split for row in rows],
-            "num_labels": len(label_ids),
-            "save_model": True,
-            **settings,
-        }
+        spec = self._spec(rows, label_ids, settings)
         written = {"at": 0.0}
 
         async def on_progress(message: dict[str, Any]) -> None:
@@ -1458,7 +1619,10 @@ async def run_training(
         device=device,
         mode=mode,
         minutes=minutes,
-        chosen=TrainingSettings(**{key: settings[key] for key in SETTING_KEYS}),
+        chosen=TrainingSettings(
+            **{key: settings[key] for key in SETTING_KEYS},
+            unfreeze=training_service.BASE_MODEL_LAYERS,
+        ),
         manual_keys=list(manual_keys or []),
         jev_connection=jev_connection,
         jev_transport=jev_transport,

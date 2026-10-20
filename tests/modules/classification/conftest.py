@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.modules.classification.models import Label, Record
 from dent.modules.classification.service import MODULE_NAME
+from dent.system import splits
 from dent.system.models import Dataset
 from dent.system.text import make_text_hash
 from tests.modules.classification.helpers import MadeDataset, Row
@@ -36,11 +37,13 @@ def make_dataset(db_session: AsyncSession) -> Callable[..., Awaitable[MadeDatase
             made.labels[label_name] = label
         await db_session.flush()
         for row in rows:
+            text_hash = make_text_hash(row.text)
             record = Record(
                 dataset_id=dataset.id,
                 label_id=made.labels[row.label].id,
                 text=row.text,
-                text_hash=make_text_hash(row.text),
+                text_hash=text_hash,
+                split=row.split or splits.split_of_key(text_hash).value,
                 exclude_reason=row.exclude_reason,
                 trashed_at=datetime.now(UTC) if row.trashed else None,
             )

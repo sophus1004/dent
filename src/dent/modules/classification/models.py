@@ -31,6 +31,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from dent.system.db import Base, check_in
 from dent.system.models import EMPTY_JSON_OBJECT, EmbeddingModel
+from dent.system.splits import DEFAULT_EVAL_SHARE, Split
 from dent.system.text import TEXT_HASH_LENGTH
 
 # 라벨 이름의 최대 길이
@@ -41,6 +42,9 @@ TEXT_MAX_LENGTH = 10_000
 
 # 뺀 이유·지도 상태 값의 최대 길이
 EXCLUDE_REASON_MAX_LENGTH = 16
+
+# 분할 값(train · eval)의 최대 길이
+SPLIT_MAX_LENGTH = 8
 MAP_STATUS_MAX_LENGTH = 16
 
 # 도우미 실행 설정의 기본값: 새 문장(라벨 균형)의 목표 배율. 가장 많은 라벨 ÷ 이 배율까지 모자란 라벨을 채운다
@@ -114,11 +118,12 @@ class Label(Base):
 
 
 class Record(Base):
-    """문장 한 건: 원문, 라벨, 학습 제외 이유, 원본의 남는 필드. train · valid · test로 나누지 않는다(한 덩어리)."""
+    """문장 한 건: 원문, 라벨, 학습 제외 이유, 학습 · 평가 분할, 원본의 남는 필드."""
 
     __tablename__ = "classification_records"
     __table_args__ = (
         CheckConstraint(check_in("exclude_reason", ExcludeReason), name="exclude_reason"),
+        CheckConstraint(check_in("split", Split), name="split"),
         # 같은 문장 찾기(중복·충돌)는 데이터셋 안에서 해시로 묶는다. 라벨·상태까지
         # 인덱스에 담아 두면 DB가 표를 읽지 않고 인덱스만 해시 순서대로 훑어 센다.
         # 수백만 건에서 진단과 문제 목록이 몇 배 빨라진다(표를 해시 순서로 뒤져 읽지 않으므로).
@@ -133,6 +138,8 @@ class Record(Base):
         Index("ix_classification_records_dataset_id_label_id", "dataset_id", "label_id"),
         # 가져오기를 다시 돌릴 때 그 가져오기가 넣은 줄을 지운다.
         Index("ix_classification_records_dataset_id_import_id", "dataset_id", "import_id"),
+        # 분할마다 세기 · 거르기 (데이터 탭 · 학습)
+        Index("ix_classification_records_dataset_id_split", "dataset_id", "split"),
     )
 
     # 문장 번호
@@ -156,6 +163,10 @@ class Record(Base):
 
     # 같은 문장을 찾는 열쇠. 유니코드 정규화(NFC)하고 공백을 하나로 줄인 문장의 sha256.
     text_hash: Mapped[str] = mapped_column(String(TEXT_HASH_LENGTH))
+
+    # 학습 · 평가 분할. 가져올 때 원본의 분할 칸이나 묶음 열쇠의 해시로 정하고, 사람이 옮길 수 있다.
+    # 새로 만든 문장(도우미)은 늘 학습이다(만든 글로 평가하지 않게).
+    split: Mapped[str] = mapped_column(String(SPLIT_MAX_LENGTH), server_default=Split.TRAIN.value)
 
     # 학습에서 뺀 이유: manual · duplicate. 비어 있으면 학습에 쓴다.
     exclude_reason: Mapped[str | None] = mapped_column(String(EXCLUDE_REASON_MAX_LENGTH))
@@ -373,6 +384,9 @@ class DatasetSettings(Base):
     balance_target: Mapped[float] = mapped_column(
         Double, server_default=str(DEFAULT_BALANCE_TARGET)
     )
+
+    # 평가셋 몫(%): 새로 나누는 문장(가져오기 · 데이터 추가 · 다시 나누기)이 이 몫으로 평가에 든다.
+    eval_share: Mapped[int] = mapped_column(Integer, server_default=str(DEFAULT_EVAL_SHARE))
 
     # 고친 시각
     updated_at: Mapped[datetime] = mapped_column(

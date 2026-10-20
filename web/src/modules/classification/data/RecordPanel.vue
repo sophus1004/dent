@@ -1,7 +1,8 @@
 <!--
   문장 상세 패널: 표에서 문장을 누르면 오른쪽에 열린다. 넓은 화면에서는 표 옆에, 좁으면 표 위에 뜬다.
     머리     문장 #번호 · 이전(K) · 다음(J) · 닫기(Esc)
-    몸       문장(전체) · 라벨 · 상태 · 표시 · 고치기 · 같은 문장 · 뜻이 가까운 문장 · 메타데이터 · 가져온 곳
+    몸       문장(전체) · 라벨 · 상태 · 분할(학습 · 평가, [평가로] · [학습으로]는 같은 글 · 근접 중복과 함께 옮김) · 표시 · 고치기 ·
+             같은 문장 · 뜻이 가까운 문장 · 메타데이터 · 가져온 곳
     바닥     단축키 · [저장]
   같은 문장은 GET records?same_as=번호로, 뜻이 가까운 문장(근접 중복)은 GET records/{id}/near-duplicates로,
   가져온 곳은 가져오기 기록(GET /imports/{id})으로 따로 읽는다. 뜻이 가까운 문장을 누르면 그 문장을 연다.
@@ -46,7 +47,7 @@ import {
   listRecords,
   updateRecord,
 } from '@/modules/classification/api'
-import { EXCLUDE_REASON_NAMES } from '@/modules/classification/data/filters'
+import { EXCLUDE_REASON_NAMES, SPLIT_NAMES } from '@/modules/classification/data/filters'
 import RecordMarks from '@/modules/classification/data/RecordMarks.vue'
 import RecordStatusIcon from '@/modules/classification/data/RecordStatusIcon.vue'
 import LabelChip from '@/modules/classification/LabelChip.vue'
@@ -184,6 +185,27 @@ async function loadSameText(recordId: number): Promise<void> {
   }
 }
 
+// 분할을 옮기는 중인지 · 실패 까닭
+const splitting = ref(false)
+const splitError = ref<string | null>(null)
+
+/** 이 문장을 그 묶음(같은 글 · 근접 중복)째 학습 ↔ 평가로 옮긴다. */
+async function moveSplit(): Promise<void> {
+  const record = props.record
+  if (!record || splitting.value) return
+  splitting.value = true
+  splitError.value = null
+  try {
+    const action = record.split === 'eval' ? 'to_train' : 'to_eval'
+    await bulkUpdateRecords(props.datasetId, { record_ids: [record.id], action })
+    emit('changed', record.id)
+  } catch (error) {
+    splitError.value = errorMessage(error)
+  } finally {
+    splitting.value = false
+  }
+}
+
 /** 이 문장을 휴지통으로 보낸다. 휴지통의 문장이면 되살린다. */
 async function moveRecord(): Promise<void> {
   const record = props.record
@@ -283,6 +305,20 @@ async function loadSource(importId: number | null): Promise<void> {
         <dt class="text-muted-foreground">상태</dt>
         <dd class="-ml-1 flex items-center gap-1">
           <RecordStatusIcon :record="record" /><span class="pl-1">{{ statusText }}</span>
+        </dd>
+        <dt class="text-muted-foreground">분할</dt>
+        <dd class="flex flex-wrap items-center gap-2" data-record-split>
+          <span class="font-[550]">{{ SPLIT_NAMES[record.split] }}</span>
+          <Button
+            variant="outline"
+            size="xs"
+            :disabled="splitting || record.is_trashed"
+            data-action="move-split"
+            @click="moveSplit"
+          >
+            <LoaderCircle v-if="splitting" class="animate-spin" />{{ record.split === 'eval' ? '학습으로' : '평가로' }}
+          </Button>
+          <span v-if="splitError" class="text-meta text-danger-ink">{{ splitError }}</span>
         </dd>
         <dt class="text-muted-foreground">표시</dt>
         <dd class="flex flex-wrap items-center gap-1">

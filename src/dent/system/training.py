@@ -1,19 +1,16 @@
-"""학습의 바탕 (모든 모듈이 같이 쓴다): 학습한 모델 판 · 나누기 · 장치 맞음 · 학습 프로세스.
+"""학습의 바탕 (모든 모듈이 같이 쓴다): 학습한 모델 판 · 장치 맞음 · 학습 프로세스.
 
 학습은 이 PC의 GPU(없으면 CPU)에서 따로 된 프로세스(python -m dent.trainer)로 돈다. PyTorch는 그 프로세스에서만
 불러온다(API 서버 · 작업 실행기가 무거워지지 않게). 작업 실행기의 처리 함수가 run_trainer로 프로세스를 띄우고,
 프로세스가 한 줄씩 내는 진행(JSON)을 받아 작업 진행률로 옮기며, 멈추라고 하면 프로세스를 끝낸다.
 
-나누기는 저장하지 않는다(분할 없음 원칙). 학습할 때마다 같은 열쇠(문장 해시)에서 같은 결과가 나오게 해시로 정한다:
-- 잠근 평가셋: 열쇠의 해시 몫이 EVAL_SHARE_PERCENT 미만이면 평가셋. 회차 내내 같고 데이터 도우미가 보지 않는다.
-- 나머지는 겹(fold)으로 나눠 겹마다 다른 겹으로 학습한 모델의 예측(교차 예측)을 얻는다. 모델이 틀린 것을 찾는 데 쓴다.
-같은 글은 열쇠가 같아 늘 같은 쪽에 간다(같은 글이 평가셋과 학습 양쪽에 들어가 점수가 부풀지 않게).
+학습 · 평가 분할은 데이터 쪽이 정해 항목마다 저장한다(규칙은 system/splits.py). 학습은 그 분할의 평가셋을 잠그고
+학습 쪽을 겹으로 나눠 겹마다 다른 겹으로 학습한 모델의 예측(교차 예측)을 얻는다. 모델이 틀린 것을 찾는 데 쓴다.
 
 무엇을 학습하고 무엇을 재는지(문장 분류 · 지표 · 틀린 것)는 모듈이 정한다.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -41,15 +38,6 @@ TRAINED_DIR_NAME = "trained"
 # 학습 프로세스에 넘기는 설정 파일 · 프로세스가 남기는 결과 파일 이름
 SPEC_FILE_NAME = "spec.json"
 RESULT_FILE_NAME = "result.json"
-
-# 잠근 평가셋의 몫(%). 데이터셋 크기와 상관없이 같은 몫을 떼어 둔다.
-EVAL_SHARE_PERCENT = 15
-
-# 나누기 해시에 섞는 씨앗. 바꾸면 모든 데이터셋의 평가셋이 바뀌므로 그대로 둔다.
-SPLIT_SEED = "dent-split-42"
-
-# 해시 몫을 셀 때 쓰는 앞자리 수 (16진수 12자리 = 48비트, 몫이 고르게 나뉜다)
-SPLIT_HASH_DIGITS = 12
 
 # 장치 맞음: 여유 메모리가 필요한 양의 이 배수 이상이면 '들어감', 필요한 양 이상이면 '빠듯'
 FIT_MARGIN = 1.25
@@ -128,25 +116,6 @@ class DeviceFit:
 
     # 학습 도우미가 고른 장치인지
     recommended: bool = False
-
-
-# ---------- 나누기 ----------
-
-
-def split_value(key: str) -> int:
-    """열쇠(문장 해시)를 0 이상의 큰 정수로. 같은 열쇠는 늘 같은 값이다."""
-    digest = hashlib.sha256(f"{SPLIT_SEED}:{key}".encode()).hexdigest()
-    return int(digest[:SPLIT_HASH_DIGITS], 16)
-
-
-def is_eval_key(key: str) -> bool:
-    """잠근 평가셋에 드는 열쇠인지."""
-    return split_value(key) % 100 < EVAL_SHARE_PERCENT
-
-
-def fold_of(key: str, folds: int) -> int:
-    """평가셋 밖 열쇠의 겹 번호 (0 ~ folds-1). 평가셋을 가른 몫과 겹치지 않는 자리로 나눈다."""
-    return (split_value(key) // 100) % folds
 
 
 # ---------- 바탕 모델 · 장치 ----------

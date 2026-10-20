@@ -19,6 +19,7 @@ from dent.modules.classification import records as records_service
 from dent.modules.classification import semantic_checks as checks_service
 from dent.modules.classification import semantic_map as map_service
 from dent.modules.classification import service as classification_service
+from dent.modules.classification import splitting as splitting_service
 from dent.modules.classification import training as training_service
 from dent.modules.classification.models import Map
 from dent.modules.classification.schemas import (
@@ -60,6 +61,9 @@ from dent.modules.classification.schemas import (
     SettingsRead,
     SettingsUpdate,
     SkewLabelRead,
+    SplitName,
+    SplitRead,
+    SplitResplit,
     StaleRead,
     SuspectAccept,
     SuspectCountsRead,
@@ -193,11 +197,13 @@ async def list_records(
     q: Annotated[str | None, Query(max_length=SEARCH_MAX_LENGTH)] = None,
     same_as: int | None = None,
     model_bucket: ModelBucketName | None = None,
+    split: SplitName | None = None,
     limit: Annotated[int, Query(ge=1, le=records_service.MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> RecordPageRead:
     """문장 목록. 상태·라벨·문제·검색어로, same_as를 주면 그 문장과 같은 문장만,
-    model_bucket을 주면 쓰는 모델이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)만 거른다."""
+    model_bucket을 주면 쓰는 모델이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)만,
+    split을 주면 학습 · 평가 한쪽만 거른다."""
     page = await records_service.list_records(
         db,
         dataset_id=dataset_id,
@@ -207,6 +213,7 @@ async def list_records(
         q=q,
         same_as=same_as,
         model_bucket=model_bucket,
+        split=split,
         limit=limit,
         offset=offset,
     )
@@ -465,6 +472,11 @@ def _dataset_read(detail: classification_service.DatasetDetail) -> DatasetRead:
     )
 
 
+def _split_read(summary: splitting_service.SplitSummary) -> SplitRead:
+    """분할 요약을 응답 모양으로."""
+    return SplitRead(**vars(summary))
+
+
 def _record_read(item: records_service.RecordItem) -> RecordRead:
     """문장과 같은 문장 무리 정보를 응답으로 바꾼다."""
     record = item.record
@@ -475,6 +487,7 @@ def _record_read(item: records_service.RecordItem) -> RecordRead:
         label_id=record.label_id,
         label_name=record.label.name if record.label is not None else None,
         exclude_reason=record.exclude_reason,
+        split=record.split,
         is_trashed=record.trashed_at is not None,
         trashed_at=record.trashed_at,
         row_version=record.row_version,
@@ -592,6 +605,27 @@ async def create_export(dataset_id: int, data: ExportCreate, db: Db) -> list[Exp
 
 
 # ---------- 학습 (학습 모드) ----------
+
+
+@router.get("/datasets/{dataset_id}/split")
+async def get_split(dataset_id: int, db: Db) -> SplitRead:
+    """학습 · 평가 분할 요약(쪽마다 문장 수 · 평가셋 몫 · 누수). 없으면 404."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    return _split_read(await splitting_service.summary(db, dataset_id=dataset_id))
+
+
+@router.post("/datasets/{dataset_id}/split/fix-leaks")
+async def fix_split_leaks(dataset_id: int, db: Db) -> SplitRead:
+    """누수 묶음(학습 · 평가 양쪽에 걸침)을 한쪽으로 맞춘다. 없으면 404."""
+    await splitting_service.fix_leaks(db, dataset_id=dataset_id)
+    return _split_read(await splitting_service.summary(db, dataset_id=dataset_id))
+
+
+@router.post("/datasets/{dataset_id}/split/resplit")
+async def resplit(dataset_id: int, data: SplitResplit, db: Db) -> SplitRead:
+    """평가셋 몫을 바꾸고 모든 문장을 규칙으로 다시 나눈다. 없으면 404, 몫이 고를 수 없는 값이면 422."""
+    await splitting_service.resplit(db, dataset_id=dataset_id, share=data.share)
+    return _split_read(await splitting_service.summary(db, dataset_id=dataset_id))
 
 
 @router.get("/datasets/{dataset_id}/training")
@@ -720,6 +754,8 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         settings=TrainingSettingsRead(**vars(plan.settings)),
         auto=TrainingSettingsRead(**vars(plan.auto)),
         manual=plan.manual,
+        search_share=plan.search_share,
+        split_leaks=plan.split_leaks,
         device_auto={
             key: TrainingSettingsRead(**vars(value)) for key, value in plan.device_auto.items()
         },

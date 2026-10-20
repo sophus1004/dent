@@ -82,6 +82,8 @@ export type SettingsUpdate = Partial<SettingsRead>
 export interface SuggestedMapping {
   text: string | null
   label: string | null
+  // 분할 칸(train · test …). 없으면 null
+  split?: string | null
 }
 
 // POST /classification/mapping/suggest. 시스템 미리 보기의 columns를 넘긴다.
@@ -96,15 +98,18 @@ export interface MappingSuggestCreate {
 export interface MappingDraft {
   text: string | null
   label: string | null
+  // 분할 칸(선택). null이면 규칙으로 나눈다
+  split: string | null
 }
 
 // 가져오기 기록 result에 이 가져오기에서 새로 만든 라벨 이름들을 담는 열쇠 (백엔드 importing.py와 같다)
 export const NEW_LABELS_KEY = 'new_labels'
 
-// 가져올 곳의 칸 이름: 문장 칸 · 라벨 칸. 둘 다 꼭 고른다.
+// 가져올 곳의 칸 이름: 문장 칸 · 라벨 칸(꼭 고름) · 분할 칸(선택: train · test · validation …으로 학습 · 평가를 정함)
 export interface ImportMapping {
   text: string
   label: string
+  split?: string | null
 }
 
 // POST /classification/imports. 가져올 곳(SourceCreate)에 데이터셋과 칸 맞춤을 더한다.
@@ -124,7 +129,10 @@ export type ExcludeReason = 'manual' | 'duplicate' | 'helper'
 export type RecordStatus = 'active' | 'included' | 'excluded' | 'trash'
 
 // 목록의 문제 거르기. near_duplicate · suspect는 다 만든 뜻 분석의 결과로 거른다.
-export type RecordProblem = 'duplicate' | 'conflict' | 'short' | 'near_duplicate' | 'suspect'
+export type RecordProblem = 'duplicate' | 'conflict' | 'short' | 'near_duplicate' | 'suspect' | 'split_leak'
+
+// 학습 · 평가 분할
+export type SplitName = 'train' | 'eval'
 
 // 레코드의 extra 칸: 가져올 때 쓰지 않은 나머지 칸들
 export type RecordExtra = Record<string, string | number | null>
@@ -137,6 +145,8 @@ export interface RecordRead {
   label_name: string | null
   // null이면 학습에 넣은 것
   exclude_reason: ExcludeReason | null
+  // 학습 · 평가 분할
+  split: SplitName
   is_trashed: boolean
   trashed_at: string | null
   // 고칠 때 함께 보낸다. 다른 곳에서 먼저 고쳤으면 409.
@@ -171,6 +181,8 @@ export interface RecordQuery {
   same_as?: number | null
   // 쓰는 모델이 틀린 문장의 칸(데이터 탓 · 모델 탓 · 애매)만
   model_bucket?: ModelBucket | null
+  // 학습 · 평가 한쪽만
+  split?: SplitName | null
   // 1~200, 기본 50
   limit?: number
   offset?: number
@@ -184,7 +196,8 @@ export interface RecordUpdate {
   row_version: number
 }
 
-export type BulkAction = 'exclude' | 'include' | 'trash' | 'restore' | 'set_label'
+// to_train · to_eval은 묶음(같은 글 · 근접 중복)째 옮긴다
+export type BulkAction = 'exclude' | 'include' | 'trash' | 'restore' | 'set_label' | 'to_train' | 'to_eval'
 
 // POST /classification/datasets/{dataset_id}/records/bulk
 export interface BulkUpdate {
@@ -246,6 +259,17 @@ export interface ConflictStat {
 }
 
 // 너무 짧은 문장
+// 학습 · 평가 분할: 쪽마다 문장 수 · 평가셋 몫 · 누수(한 묶음이 양쪽에 걸침)
+export interface SplitRead {
+  train: number
+  eval: number
+  share: number
+  share_choices: number[]
+  leak_groups: number
+  leak_records: number
+  grade: Grade
+}
+
 export interface ShortStat {
   // 이 글자 수보다 짧으면 짧은 문장 (5)
   threshold: number
@@ -260,7 +284,7 @@ export interface HistogramBin {
   count: number
 }
 
-export type ProblemKind = 'imbalance' | 'duplicate' | 'conflict' | 'short'
+export type ProblemKind = 'imbalance' | 'duplicate' | 'conflict' | 'short' | 'split_leak'
 
 // 손볼 곳 하나. 심각한 것(bad)이 먼저, 같으면 건수가 큰 것이 먼저 온다.
 export interface OverviewProblem {
@@ -351,6 +375,7 @@ export interface OverviewRead {
   duplicates: DuplicateStat
   conflicts: ConflictStat
   short: ShortStat
+  split: SplitRead
   length_histogram: HistogramBin[]
   problems: OverviewProblem[]
   // 검사마다 등급 경계 (진단 표의 '기준' 칸)
@@ -658,11 +683,11 @@ export type TrainingMinutes = 10 | 30 | 60 | 0
 // 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 export type ModelBucket = 'data' | 'model' | 'unsure'
 
-// 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습하는 위 층 · 학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹
-export type TrainingSettingKey = 'unfreeze' | 'lr' | 'epochs' | 'batch' | 'max_len' | 'folds'
+// 사람이 정할 수 있는 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습률 · 최대 에폭 · 배치 · 최대 길이 · 겹
+export type TrainingSettingKey = 'lr' | 'epochs' | 'batch' | 'max_len' | 'folds'
 
-// 한 판을 학습하는 설정
-export type TrainingSettings = Record<TrainingSettingKey, number>
+// 한 판을 학습하는 설정 (학습하는 층 unfreeze는 늘 전체라 고르지 않는다)
+export type TrainingSettings = Record<TrainingSettingKey, number> & { unfreeze: number }
 
 // POST /classification/datasets/{id}/training. settings는 직접 정한 칸만(없으면 학습 도우미가 모두 정함)
 export interface TrainingCreate {
@@ -697,8 +722,12 @@ export interface TrainingPlanRead {
   settings: TrainingSettings
   auto: TrainingSettings
   manual: TrainingSettingKey[]
-  // 장치마다 학습 도우미의 설정 (학습하는 층은 장치 메모리, 배치는 장치 종류에 따라 다르다)
+  // 장치마다 학습 도우미의 설정 (배치가 장치 종류에 따라 다르다)
   device_auto: Record<string, TrainingSettings>
+  // 설정 찾기(학습률)에 드는 시간이 판 하나 어림의 몇 배인지. 학습률을 직접 정했으면 null
+  search_share: number | null
+  // 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
+  split_leaks: number
   // 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
   choices: Partial<Record<TrainingSettingKey, number[]>>
   ranges: Record<TrainingSettingKey, [number, number]>

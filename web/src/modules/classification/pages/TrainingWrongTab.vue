@@ -3,7 +3,7 @@
     틀린 것  판(?model=, 없으면 쓰는 모델)이 평가셋 밖에서 틀린 문장. 칸(?bucket=: 데이터 탓 · 모델 탓 · 애매)으로 거르고,
              확신이 큰 것부터. 줄마다 지금 라벨 · 모델 · 확률 · Jev · 누가 고칠지. [데이터에서 열기]는 쓰는 모델이면
              데이터 모드의 '모델' 거르기로 간다(문장을 고치는 곳).
-    평가셋   잠근 평가셋 문장(두 도우미 모두 고치지 않는다)과 그 판의 예측 · 맞음. [틀린 것만]으로 거른다.
+    평가셋   데이터 쪽에서 나눈 평가셋 문장(학습 도우미는 고치지 않는다, 데이터 쪽은 고친다)과 그 판의 예측 · 맞음. [틀린 것만]으로 거른다.
              평가셋은 Jev에 묻지 않으므로 Jev 칸이 없다.
   같은 부품이 mode(wrong · eval)로 둘을 그린다. 판의 예측은 GET …/training/models/{n}/rows로 쪽마다 읽는다.
 -->
@@ -112,7 +112,7 @@ const accuracy = computed(() => model.value?.metrics.accuracy ?? null)
           {{ mode === 'eval' ? '평가셋' : `#${model.number}가 틀린 것` }}
         </h2>
         <span v-if="mode === 'eval'" class="text-meta text-muted-foreground">
-          잠금 {{ fmt(model.eval_count) }} · 두 도우미 모두 고치지 않음 · #{{ model.number }} 정확도
+          {{ fmt(model.eval_count) }} · 데이터의 분할 · 학습 도우미는 고치지 않음 · #{{ model.number }} 정확도
           <b class="font-semibold text-foreground">{{ accuracy !== null ? `${(accuracy * 100).toFixed(1)}%` : '—' }}</b>
         </span>
         <span v-else class="text-meta text-muted-foreground">평가셋 밖 · 교차 예측 · 확신이 큰 것부터</span>

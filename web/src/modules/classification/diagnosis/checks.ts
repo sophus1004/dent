@@ -1,8 +1,8 @@
-// 진단 검사 일곱 개: 글자 검사 넷(진단 API overview) + 뜻 검사 셋(뜻 분석 checks).
+// 진단 검사 여덟 개: 글자 검사 다섯(진단 API overview: 라벨 균형 · 충돌 · 짧은 문장 · 중복 · 분할 누수) + 뜻 검사 셋(뜻 분석 checks).
 // 고정 낱말, 등급 이름, 값 · 기준 글자, 순서, 종합 상태를 만든다.
 // 글자 검사의 기준은 overview.thresholds(백엔드가 등급을 매긴 경계)를, 뜻 검사의 기준은 checks.thresholds를 글자로 바꾼 것이다.
 // 화면 글은 문장이 아니라 낱말 · 숫자+단위 · 키: 값이다. 검사마다 정의 · 영향 · 조치는 늘 같은 낱말을 쓴다.
-import { ChartBar, Copy, EqualApproximately, Ruler, Scale, ScanSearch, Tags } from '@lucide/vue'
+import { ChartBar, Copy, EqualApproximately, Ruler, Scale, ScanSearch, Split, Tags } from '@lucide/vue'
 import type { LocationQueryRaw, RouteLocationRaw } from 'vue-router'
 
 import { GRADES, type Check as BaseCheck, type CheckView, type CheckWords, type LadderStep } from '@/system/diagnosis/grades'
@@ -12,7 +12,7 @@ import { DEFAULT_VIEW, NO_FILTERS, writeDataQuery, type DataFilters } from '@/mo
 import type { MapChecksRead, OverviewLabel, OverviewRead, Threshold } from '@/modules/classification/types'
 
 // 글자 검사 (규칙으로 센다)
-export type TextCheckKey = 'balance' | 'conflict' | 'short' | 'duplicate'
+export type TextCheckKey = 'balance' | 'conflict' | 'short' | 'duplicate' | 'split'
 // 뜻 검사 (뜻 분석 한 번이 만든다)
 export type MeaningCheckKey = 'suspect' | 'near_duplicate' | 'skew'
 export type CheckKey = TextCheckKey | MeaningCheckKey
@@ -21,6 +21,13 @@ export type CheckKey = TextCheckKey | MeaningCheckKey
 export const MEANING_CHECK_KEYS: MeaningCheckKey[] = ['suspect', 'near_duplicate', 'skew']
 
 export const CHECK_WORDS: Record<CheckKey, CheckWords> = {
+  split: {
+    name: '분할 누수',
+    icon: Split,
+    definition: '같은 글 · 근접 중복이 학습 · 평가 양쪽에 든 문장',
+    impact: '평가 점수 부풀음',
+    fix: '묶음째 한쪽으로',
+  },
   balance: {
     name: '라벨 균형',
     icon: Scale,
@@ -143,6 +150,24 @@ export function buildChecks(overview: OverviewRead): Check[] {
       view: duplicates.extra_records
         ? toData({ problem: 'duplicate' }, duplicates.extra_records + duplicates.groups)
         : null,
+    },
+    {
+      // 분할 누수는 걸치면 주의(심각 없음). 평가셋이 비어도 주의다(학습 모드가 잴 수 없다).
+      key: 'split',
+      grade: overview.split.grade,
+      value: fmt(overview.split.leak_records),
+      unit: '건',
+      sub:
+        overview.split.eval === 0
+          ? '평가셋 없음'
+          : `평가 ${fmt(overview.split.eval)} · ${Math.round((overview.split.eval * 100) / Math.max(1, overview.split.eval + overview.split.train))}% · ${fmt(overview.split.leak_groups)}묶음`,
+      ladder: [
+        { grade: 'good', text: '0건 · 평가셋 있음' },
+        { grade: 'warn', text: '누수 ≥ 1건 · 평가셋 없음' },
+      ],
+      definition: CHECK_WORDS.split.definition,
+      scope: ['범위', '휴지통 밖 문장 · 같은 글 · 가장 최근 뜻 분석의 근접 중복'],
+      view: overview.split.leak_records ? toData({ problem: 'split_leak' }, overview.split.leak_records) : null,
     },
   ]
   return sortChecks(checks)

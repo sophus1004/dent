@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from dent.modules.classification import service as classification_service
+from dent.modules.classification import splitting
 from dent.modules.classification.models import (
     ExcludeReason,
     Label,
@@ -44,6 +45,7 @@ from dent.modules.classification.schemas import (
 from dent.system import datasets as datasets_service
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
 from dent.system.models import TrainedModel
+from dent.system.splits import Split
 from dent.system.text import make_text_hash
 
 # 한 쪽에 보여 줄 수 있는 최대 문장 수
@@ -108,6 +110,7 @@ async def list_records(
     limit: int,
     offset: int,
     model_bucket: str | None = None,
+    split: str | None = None,
 ) -> RecordPage:
     """조건에 맞는 문장 한 쪽을 돌려준다. 데이터셋이 없으면 NotFoundError.
 
@@ -122,7 +125,15 @@ async def list_records(
         conditions.append(Record.label_id == label_id)
     if q:
         conditions.append(Record.text.ilike(f"%{_escape_like(q)}%", escape="\\"))
-    if problem is not None:
+    if problem == "split_leak":
+        # 누수 묶음은 근접 중복 이음까지 따져야 해 파이썬으로 센다(splitting.leaks).
+        leaked = [
+            record_id
+            for group in await splitting.leaks(db, dataset_id=dataset_id)
+            for record_id in group
+        ]
+        conditions.append(Record.id.in_(leaked))
+    elif problem is not None:
         conditions.append(_problem_condition(problem, dataset_id=dataset_id, in_status=in_status))
     if same_as is not None:
         # 이 데이터셋에 없는 번호면 해시가 비어(NULL) 아무것도 나오지 않는다.
@@ -132,6 +143,8 @@ async def list_records(
         conditions.append(Record.text_hash == same_text.scalar_subquery())
     if model_bucket is not None:
         conditions.append(Record.id.in_(_model_bucket_ids(dataset_id, model_bucket)))
+    if split is not None:
+        conditions.append(Record.split == split)
 
     total = await db.scalar(select(func.count()).select_from(Record).where(*conditions))
     is_grouped = problem in GROUPED_PROBLEMS or same_as is not None
@@ -229,8 +242,23 @@ async def bulk_update(db: AsyncSession, *, dataset_id: int, data: RecordBulkUpda
 
     데이터셋이 없으면 NotFoundError, set_label에 값이 없거나 틀리면 InvalidInputError.
     이 데이터셋에 없는 번호와 이미 그 상태인 문장은 건드리지 않는다.
+    to_train · to_eval은 묶음(같은 글 · 근접 중복)째 옮긴다(새로 만든 문장을 평가로 옮기면 InvalidInputError).
     """
     await classification_service.get_dataset(db, dataset_id=dataset_id)
+    if data.action in ("to_train", "to_eval"):
+        side = Split.TRAIN if data.action == "to_train" else Split.EVAL
+        mine = list(
+            await db.scalars(
+                select(Record.id).where(
+                    Record.dataset_id == dataset_id, Record.id.in_(data.record_ids)
+                )
+            )
+        )
+        moved = await splitting.move(db, dataset_id=dataset_id, record_ids=mine, split=side)
+        if moved:
+            await datasets_service.touch_dataset(db, dataset_id=dataset_id)
+        await db.commit()
+        return moved
     needs_change, changes = await _bulk_change(db, dataset_id=dataset_id, data=data)
     changed_ids = await db.scalars(
         update(Record)

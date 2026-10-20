@@ -32,6 +32,10 @@ import { FLAG, PROBLEM_PRIORITY, PROBLEM_SLOTS } from '@/modules/classification/
 import { useSemanticMap } from '@/modules/classification/map/useSemanticMap'
 import type { MapPointsRead, RecordProblem } from '@/modules/classification/types'
 
+// 지도 점이 표시를 가진 문제 (분할 누수는 점의 표시가 아니라 범례에 두지 않는다)
+type MapProblem = Exclude<RecordProblem, 'split_leak'>
+const MAP_PROBLEMS = PROBLEMS.filter((problem): problem is MapProblem => problem !== 'split_leak')
+
 const props = defineProps<{
   datasetId: number
   // 데이터 탭의 거르기 (주소에서 읽은 것)
@@ -214,7 +218,8 @@ const highlight = computed<number[]>(() => {
   if (!data) return []
   if (!hasFilters.value) return data.record_ids.map(() => 1)
   const { labelId, problem, status } = props.filters
-  const problemBit = problem === null ? 0 : FLAG[problem]
+  // 분할 누수는 지도 점의 표시가 아니라 거르지 않는다(데이터 탭 표에서 본다).
+  const problemBit = problem === null || problem === 'split_leak' ? 0 : FLAG[problem]
   const found = matches.value
   return data.record_ids.map((recordId, index) => {
     const flags = data.flags[index]
@@ -266,7 +271,7 @@ const legend = computed<LegendEntry[]>(() => {
   const filters = props.filters
 
   if (colorMode.value === 'problem') {
-    const entries: LegendEntry[] = PROBLEMS.map((problem: RecordProblem) => ({
+    const entries: LegendEntry[] = MAP_PROBLEMS.map((problem) => ({
       key: problem,
       name: PROBLEM_NAMES[problem],
       color: palette[PROBLEM_SLOTS[problem]],

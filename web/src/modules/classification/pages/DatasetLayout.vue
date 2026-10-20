@@ -4,13 +4,13 @@
   데이터 모드
     상단 바   분류 › 데이터셋 이름 › 지금 탭 · [데이터 도우미 ⌘J] · [+ 데이터 추가](#/classification/<id>/add) · [내보내기](ExportDialog)
               · [데이터 | 학습](학습 칸에 도는 자동 개선의 시간)
-    머리      이름 / 문장 n / 라벨 n / 수정 시각 / 모델 #k · F1(쓰는 모델이 있으면) · 오른쪽 끝 [⋯] → [데이터셋 지우기]
+    머리      이름 / 문장 n / 라벨 n / 수정 시각 / 모델 #k · F1(쓰는 모델이 있으면) · 오른쪽 끝 [⋯] → [분할](SplitDialog) · [데이터셋 지우기]
               머리 칸이 51.25rem보다 좁으면(도우미 창을 옆에 둘 때) 수는 이름 아래 줄로 내리고 [⋯]는 이름 줄 끝에 둔다(@container).
     탭        진단 · 데이터 · 제안 · 라벨 · 휴지통 · 가져온 기록. 이름 옆은 건수(데이터 · 라벨 · 휴지통),
               제안은 판단을 기다리는 오라벨 의심 수(보라 알약, 뜻 분석 상태에서 읽는다. 0이거나 분석이 없으면 없음).
   학습 모드 (머리는 옅은 보라 바탕 · 학습 태그)
     상단 바   분류 › 데이터셋 이름 › 학습 › 지금 탭 · [학습 도우미 ⌘J] · [데이터 | 학습]
-    머리      이름 / 모델 n / 쓰는 모델 #k · F1 / 평가셋 잠금 n
+    머리      이름 / 모델 n / 쓰는 모델 #k · F1 / 평가셋 n(데이터 쪽 분할)
     탭        진행 · 모델 · 틀린 것 · 평가셋. 건수는 학습 상태(useTraining)에서 읽는다.
     도우미    학습 도우미(trainingHelperApi). 데이터 모드는 데이터 도우미. 두 도우미는 같은 데이터셋에서 함께 돌지 않는다.
     본문      지금 탭(RouterView). 데이터셋을 읽은 뒤에 그리고, 읽은 데이터셋을 dataset으로 넘긴다.
@@ -33,6 +33,7 @@ import {
   Plus,
   SearchX,
   Sparkles,
+  Split,
   Tags,
   Trash2,
   TriangleAlert,
@@ -41,7 +42,7 @@ import { useIntervalFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
-import { helperChanged, isHelperOpen, setHelperOpen, toggleHelper } from '@/system/helper/helperSignals'
+import { helperChanged, isHelperOpen, notifyHelperChanged, setHelperOpen, toggleHelper } from '@/system/helper/helperSignals'
 import HelperPanel from '@/system/helper/HelperPanel.vue'
 import { helperEnter, helperLeave } from '@/system/helper/helperMotion'
 import { dateTimeText, fmt } from '@/system/format'
@@ -57,6 +58,7 @@ import { CLASSIFICATION_PLAN_STEPS, classificationHelperApi } from '@/modules/cl
 import { analysisFinished } from '@/modules/classification/analysisEvents'
 import { getDataset, getMap } from '@/modules/classification/api'
 import DatasetDeleteDialog from '@/modules/classification/DatasetDeleteDialog.vue'
+import SplitDialog from '@/modules/classification/SplitDialog.vue'
 import ExportDialog from '@/modules/classification/ExportDialog.vue'
 import { provideDatasetRefresh } from '@/modules/classification/datasetRefresh'
 import { loadDatasets } from '@/modules/classification/datasets'
@@ -128,6 +130,7 @@ const dataset = ref<DatasetRead | null>(null)
 const notFound = ref(false)
 const loadError = ref<string | null>(null)
 const deleteOpen = ref(false)
+const splitOpen = ref(false)
 const exportOpen = ref(false)
 // 제안 탭 이름 옆: 판단을 기다리는 오라벨 의심 수. 뜻 분석이 없거나 못 읽었으면 null
 const openSuggestions = ref<number | null>(null)
@@ -274,6 +277,12 @@ async function refreshDataset(): Promise<void> {
 
 provideDatasetRefresh(refreshDataset)
 
+/** 분할을 바꾸면 머리와 탭(진단 · 데이터)이 다시 읽게 데이터가 바뀌었다고 알린다. */
+function onSplitChanged(): void {
+  void refreshDataset()
+  notifyHelperChanged()
+}
+
 function onDeleted(): void {
   void loadDatasets()
   void router.push('/')
@@ -378,7 +387,7 @@ function onDeleted(): void {
                 </template>
                 <template v-if="trainingCounts.eval !== null">
                   <span class="text-border-strong">/</span>
-                  <span>평가셋 <b class="font-semibold text-foreground">잠금 {{ fmt(trainingCounts.eval) }}</b></span>
+                  <span>평가셋 <b class="font-semibold text-foreground">{{ fmt(trainingCounts.eval) }}</b></span>
                 </template>
               </div>
               <div
@@ -408,12 +417,16 @@ function onDeleted(): void {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" class="min-w-44">
+                  <DropdownMenuItem data-action="open-split" @select="splitOpen = true">
+                    <Split />분할
+                  </DropdownMenuItem>
                   <DropdownMenuItem class="text-danger-ink" data-action="open-dataset-delete" @select="deleteOpen = true">
                     <Trash2 />데이터셋 지우기
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
               <DatasetDeleteDialog v-model:open="deleteOpen" :dataset="dataset" @deleted="onDeleted" />
+              <SplitDialog v-model:open="splitOpen" :dataset="dataset" @changed="onSplitChanged" />
               <ExportDialog v-model:open="exportOpen" :dataset="dataset" />
             </template>
             <template v-else>

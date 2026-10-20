@@ -5,9 +5,10 @@ PyTorch는 여기와 모델 서버에서만 불러온다. 작업 실행기(syste
 
 하는 일 (spec이 정한다):
 1. 겹마다: 다른 겹으로 학습하고 그 겹을 검증으로 써서 검증 손실이 나빠지면 멈춘다(조기 종료).
-   그 겹의 예측(교차 예측)을 모은다. 모델이 틀린 문장을 찾는 데 쓴다.
-2. 마지막: 평가셋 밖 모든 줄로, 겹들이 고른 에폭 수(중간값)만큼 학습하고 잠근 평가셋을 예측한다. 모델 파일을 남긴다.
-바탕 모델의 아래 층은 얼리고 위 층(unfreeze)과 분류 머리만 학습한다(빠르고, 적은 데이터에서 덜 넘친다).
+   그 겹의 예측(교차 예측)을 모은다. 모델이 틀린 문장을 찾고, 설정 찾기에서 후보를 견주는 데 쓴다.
+2. 마지막: 평가셋 밖 모든 줄로, 겹들이 고른 에폭 수(중간값)만큼 학습하고 평가셋을 예측한다. 모델 파일을 남긴다.
+설정 찾기는 folds_to_run(돌 겹)과 final=false로 몇 겹만 돌고 마지막 학습 없이 그 겹의 예측만 돌려준다.
+학습하는 층(unfreeze, 전체면 모든 층)과 분류 머리를 학습하고 임베딩은 얼린다. 학습률은 워밍업 뒤 0까지 선형으로 줄인다.
 """
 
 import json
@@ -27,6 +28,9 @@ PROGRESS_EVERY_STEPS = 5
 
 # 예측할 때 한 번에 넣는 줄 수
 PREDICT_BATCH = 64
+
+# 학습률 워밍업 몫: 처음 이만큼의 걸음 동안 0에서 정한 학습률까지 올린다(큰 인코더 미세 조정의 흔한 값).
+WARMUP_SHARE = 0.06
 
 
 def emit(message: dict[str, Any]) -> None:
@@ -75,6 +79,9 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
     labels: list[int] = spec["labels"]
     split: list[int] = spec["split"]
     folds = int(spec["folds"])
+    # 돌 겹(설정 찾기는 몇 겹만)과 마지막 학습을 할지
+    folds_to_run = [int(fold) for fold in spec.get("folds_to_run") or range(folds)]
+    is_final = bool(spec.get("final", True))
     num_labels = int(spec["num_labels"])
     base = spec["base"]
 
@@ -90,8 +97,10 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         math.ceil(sum(1 for i in pool if split[i] != fold) / batch_size) for fold in range(folds)
     ]
     final_steps_per_epoch = math.ceil(len(pool) / batch_size)
-    # 진행 분모: 겹마다 최대 에폭 + 마지막 학습 최대 에폭 (조기 종료하면 그만큼 뺀다)
-    total_steps = max_epochs * (sum(fold_steps) + final_steps_per_epoch)
+    # 진행 분모: 도는 겹마다 최대 에폭 + 마지막 학습 최대 에폭 (조기 종료하면 그만큼 뺀다)
+    total_steps = max_epochs * (
+        sum(fold_steps[fold] for fold in folds_to_run) + (final_steps_per_epoch if is_final else 0)
+    )
     state = {"done": 0, "total": total_steps}
     # 학습하는 동안 장치가 가장 많이 쓴 메모리(바이트). 메모리 어림을 실제 값으로 맞추려고 결과에 싣는다.
     peak = {"bytes": 0}
@@ -110,8 +119,8 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
             base,
             num_labels=num_labels,
             local_files_only=True,
-            # Apple GPU의 빠른 어텐션은 드롭아웃을 받지 않아 어텐션 드롭아웃은 끈다(다른 드롭아웃은 그대로).
-            attention_probs_dropout_prob=0.0,
+            # Apple GPU의 빠른 어텐션은 드롭아웃을 받지 않아 거기서만 어텐션 드롭아웃을 끈다(다른 드롭아웃은 그대로).
+            **({"attention_probs_dropout_prob": 0.0} if device == "mps" else {}),
         )
         for parameter in model.base_model.parameters():
             parameter.requires_grad = False
@@ -137,7 +146,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         padded = tokenizer.pad({"input_ids": [encoded[i] for i in rows]}, return_tensors="pt")
         return padded["input_ids"].to(device), padded["attention_mask"].to(device)
 
-    def run_epoch(model: Any, optimizer: Any, rows: list[int], phase: str) -> float:
+    def run_epoch(model: Any, optimizer: Any, scheduler: Any, rows: list[int], phase: str) -> float:
         model.train()
         total = 0.0
         count = 0
@@ -148,6 +157,7 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
             optimizer.zero_grad()
             output.loss.backward()
             optimizer.step()
+            scheduler.step()
             note_memory()
             total += float(output.loss.item()) * len(batch)
             count += len(batch)
@@ -176,6 +186,21 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
         trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
         return torch.optim.AdamW(trainable, lr=float(spec["lr"]), weight_decay=0.01)
 
+    def schedule_for(optimizer: Any, steps_per_epoch: int) -> Any:
+        """워밍업 뒤 최대 에폭 끝에서 0이 되게 선형으로 줄이는 학습률 일정.
+
+        마지막 학습도 최대 에폭 기준으로 줄여, 겹들이 고른 에폭에서 겹과 같은 학습률을 지나게 한다.
+        """
+        total = max(1, max_epochs * steps_per_epoch)
+        warmup = max(1, math.ceil(total * WARMUP_SHARE))
+
+        def factor(step: int) -> float:
+            if step < warmup:
+                return (step + 1) / warmup
+            return max(0.0, (total - step) / max(1, total - warmup))
+
+        return torch.optim.lr_scheduler.LambdaLR(optimizer, factor)
+
     def release(model: Any) -> None:
         del model
         if device == "mps":
@@ -187,19 +212,23 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
     best_epochs: list[int] = []
     curve: dict[str, list[float]] = {"train": [], "valid": []}
     patience = int(spec.get("patience", 1))
-    for fold in range(folds):
+    fold_losses: list[float] = []
+    for fold in folds_to_run:
         train_rows = [i for i in pool if split[i] != fold]
         valid_rows = [i for i in pool if split[i] == fold]
         model = new_model()
         optimizer = optimizer_for(model)
+        scheduler = schedule_for(optimizer, fold_steps[fold])
         best_loss = math.inf
         best_probs: dict[int, list[float]] = {}
         best_epoch = 1
         bad = 0
         for epoch in range(1, max_epochs + 1):
-            train_loss = run_epoch(model, optimizer, train_rows, f"fold {fold + 1}/{folds}")
+            train_loss = run_epoch(
+                model, optimizer, scheduler, train_rows, f"fold {fold + 1}/{folds}"
+            )
             probs, valid_loss = predict(model, valid_rows)
-            if fold == 0:
+            if fold == folds_to_run[0]:
                 curve["train"].append(round(train_loss, 4))
                 curve["valid"].append(round(valid_loss, 4))
             if valid_loss < best_loss:
@@ -212,15 +241,28 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
                     break
         oof.update(best_probs)
         best_epochs.append(best_epoch)
+        fold_losses.append(round(best_loss, 4))
         release(model)
+
+    if not is_final:
+        # 설정 찾기: 돈 겹의 예측 · 에폭 · 검증 손실만 돌려준다.
+        emit({"phase": "done", "done": state["total"], "total": state["total"]})
+        return {
+            "probabilities": [oof.get(i) for i in range(len(texts))],
+            "best_epochs": best_epochs,
+            "fold_losses": fold_losses,
+            "seconds": round(time.monotonic() - started, 1),
+            "peak_bytes": peak["bytes"],
+        }
 
     final_epochs = max(1, round(statistics.median(best_epochs))) if best_epochs else max_epochs
     state["total"] -= (max_epochs - final_epochs) * final_steps_per_epoch
     model = new_model()
     optimizer = optimizer_for(model)
+    scheduler = schedule_for(optimizer, final_steps_per_epoch)
     train_accuracy_rows = pool
     for _epoch in range(final_epochs):
-        run_epoch(model, optimizer, pool, "final")
+        run_epoch(model, optimizer, scheduler, pool, "final")
     eval_probs, eval_loss = predict(model, eval_rows) if eval_rows else ({}, 0.0)
     train_probs, _ = predict(model, train_accuracy_rows)
     train_correct = sum(

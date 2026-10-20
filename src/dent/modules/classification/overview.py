@@ -7,7 +7,7 @@
 같은 문장이 여러 번 나오면 셋 가운데 하나로 센다. 문제마다 고치는 방법이 다르기 때문이다.
 - 중복: 문장·라벨이 모두 같다. '중복 빼기'가 무리마다 한 건만 남긴다(records.DUPLICATE_KEY).
 - 라벨 충돌: 문장은 같은데 라벨이 다르다. 어느 라벨이 맞는지 사람이 고른다.
-train · valid · test는 나누지 않는다(한 덩어리). 그래서 분할 간 중복 같은 검사가 없다.
+학습 · 평가 분할은 문장마다 저장한다(splitting). 진단의 '분할 누수'는 한 묶음(같은 글 · 근접 중복)이 양쪽에 걸친 것을 센다.
 같은 문장 무리(중복·충돌)는 쿼리 한 번으로 센다. 표를 여러 번 훑으면 수백만 건에서 느리다.
 
 등급은 검사마다 등급 사다리(ThresholdRead) 하나로 매기고, 같은 사다리를 응답(thresholds)으로도 내보낸다.
@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.modules.classification import records as records_service
 from dent.modules.classification import service as classification_service
+from dent.modules.classification import splitting
 from dent.modules.classification.models import Label, Record
 from dent.modules.classification.schemas import (
     BalanceRead,
@@ -47,6 +48,7 @@ from dent.modules.classification.schemas import (
     SemanticRead,
     ShortExampleRead,
     ShortRead,
+    SplitRead,
     ThresholdRead,
     ThresholdsRead,
 )
@@ -199,6 +201,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
     duplicates = _duplicates(same_text, included_total=counts.included)
     conflicts = _conflicts(same_text, included_total=counts.included)
     short = _short(counts)
+    split = await splitting.summary(db, dataset_id=dataset_id)
     return OverviewRead(
         dataset_id=dataset_id,
         total=counts.total,
@@ -211,6 +214,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
         duplicates=duplicates,
         conflicts=conflicts,
         short=short,
+        split=SplitRead(**vars(split)),
         length_histogram=await _length_histogram(db, dataset_id=dataset_id),
         problems=_problems(
             labels=labels,
@@ -218,6 +222,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
             duplicates=duplicates,
             conflicts=conflicts,
             short=short,
+            split=split,
         ),
         thresholds=THRESHOLDS,
         examples=await _examples(
@@ -507,6 +512,7 @@ def _problems(
     duplicates: DuplicatesRead,
     conflicts: ConflictsRead,
     short: ShortRead,
+    split: splitting.SplitSummary,
 ) -> list[ProblemRead]:
     """등급이 좋음이 아닌 것마다 문제 하나. 고칠 것(bad) 먼저, 그다음 걸린 문장이 많은 순."""
     smallest = next((label for label in labels if label.name == balance.min_label), None)
@@ -520,6 +526,7 @@ def _problems(
         ("duplicate", duplicates.grade, duplicates.extra_records, None),
         ("conflict", conflicts.grade, conflicts.records, None),
         ("short", short.grade, short.records, None),
+        ("split_leak", "warn" if split.leak_records else "good", split.leak_records, None),
     ]
     problems = [
         ProblemRead(kind=kind, severity=grade, count=count, label_id=label_id)

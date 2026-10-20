@@ -36,6 +36,9 @@ class Row:
     # 휴지통에 넣었는지
     trashed: bool = False
 
+    # 분할(train · eval). 비우면 가져오기와 같은 규칙(글 해시의 해시 몫)으로 정한다.
+    split: str | None = None
+
 
 @dataclass
 class MadeDataset:

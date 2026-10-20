@@ -8,7 +8,8 @@
 - 문장은 앞뒤 공백을 지운다. 비었으면 '빈 문장', TEXT_MAX_LENGTH보다 길면 '너무 긴 문장'.
   (건너뛴 줄은 줄 번호와 이유를 남긴다.)
 - 라벨이 비었으면(허깅페이스 라벨 번호 -1 포함) '라벨 없음'. 처음 보는 라벨은 새로 만든다.
-- train · valid · test를 나누지 않는다. 원본에 분할 열이 있거나 허깅페이스의 여러 분할을 가져와도 한 덩어리로 넣는다.
+- 학습 · 평가 분할을 문장마다 정한다: 분할 열(고른 경우) · 허깅페이스 분할 이름(train · test …, 검증은 평가)을 먼저 쓰고,
+  없거나 모르는 값이면 같은 묶음에 먼저 든 문장의 쪽, 그것도 없으면 규칙(글 해시의 해시 몫, splitting)으로 나눈다.
 - 문장·라벨 말고 남는 열은 extra에 담는다.
 - 같은 문장이 또 나와도 건너뛰지 않는다. 중복은 진단이 찾아 보여 준다.
 """
@@ -22,14 +23,16 @@ from sqlalchemy import delete, insert, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dent.modules.classification import splitting
 from dent.modules.classification.models import LABEL_NAME_MAX_LENGTH, TEXT_MAX_LENGTH, Label, Record
 from dent.modules.classification.schemas import FieldMappingCreate
 from dent.system import imports as imports_service
-from dent.system import jobs, sources, tables
+from dent.system import jobs, sources, splits, tables
 from dent.system.db import get_engine
 from dent.system.exceptions import InvalidInputError
 from dent.system.models import Import
 from dent.system.schemas import CellValue
+from dent.system.splits import Split
 from dent.system.text import make_text_hash
 
 # 한 번에 넣는 줄 수. 묶음마다 커밋하고 진행률을 적는다.
@@ -62,6 +65,9 @@ class ParsedRow:
 
     # 남는 열들
     extra: dict[str, CellValue]
+
+    # 원본의 분할(분할 열 · 허깅페이스 분할 이름). 모르면 None(규칙으로 나눈다)
+    split: Split | None = None
 
 
 async def run_import(
@@ -140,12 +146,14 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
     if len(label) > LABEL_NAME_MAX_LENGTH:
         return SKIP_TOO_LONG_LABEL
 
-    used_columns = {mapping.text, mapping.label}
+    used_columns = {mapping.text, mapping.label, mapping.split}
     extra = {name: value for name, value in row.values.items() if name not in used_columns}
+    original = row.values.get(mapping.split) if mapping.split else row.split_name
     return ParsedRow(
         text=text,
         label=label,
         extra=extra,
+        split=splits.split_from_original(original),
     )
 
 
@@ -154,7 +162,7 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
 
 def _check_mapping(mapping: FieldMappingCreate, columns: list[str]) -> None:
     """필드 맞춤의 열이 원본에 있는지 본다. 없으면 InvalidInputError."""
-    for name in (mapping.text, mapping.label):
+    for name in (mapping.text, mapping.label, mapping.split):
         is_missing = name is not None and name not in columns
         if is_missing:
             raise InvalidInputError(
@@ -187,6 +195,17 @@ async def _insert_batch(
         label_ids=label_ids,
     )
     if parsed_rows:
+        hashes = [make_text_hash(parsed.text) for parsed in parsed_rows]
+        # 원본에 분할이 없는 줄은 같은 묶음에 먼저 든 문장의 쪽, 없으면 규칙(열쇠의 해시 몫)으로 나눈다.
+        planned = await splitting.splits_for_new(
+            db,
+            dataset_id=import_row.dataset_id,
+            text_hashes=[
+                text_hash
+                for parsed, text_hash in zip(parsed_rows, hashes, strict=True)
+                if parsed.split is None
+            ],
+        )
         await db.execute(
             insert(Record),
             [
@@ -195,10 +214,11 @@ async def _insert_batch(
                     "import_id": import_row.id,
                     "label_id": label_ids[parsed.label],
                     "text": parsed.text,
-                    "text_hash": make_text_hash(parsed.text),
+                    "text_hash": text_hash,
+                    "split": (parsed.split or planned[text_hash]).value,
                     "extra": parsed.extra,
                 }
-                for parsed in parsed_rows
+                for parsed, text_hash in zip(parsed_rows, hashes, strict=True)
             ],
         )
 

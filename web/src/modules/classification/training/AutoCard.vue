@@ -3,7 +3,7 @@
     왼쪽      학습: 도는 중이면 걸린 분 / 상한 · 끝났으면 끝남 · 멈춤 · 실패
     수        쓰는 모델 F1(학습 전 기준) · 모델 수(나아짐 · 되돌림) · 고친 데이터(라벨 바꾸기 · 사람 확인)
     오른쪽    장치 · 평가셋 · 시작 시각, [지금 끝내기](가장 좋은 판으로 끝냄) · [멈추기] 또는 [새 학습]
-    아래 줄   지금 회차의 고리: 학습 #n → 평가셋 → 틀린 것 나누기 → 데이터 탓 고치기 → 다음 모델 (지금 칸 강조)
+    아래 줄   지금 회차의 고리: (설정 찾기 →) 학습 #n → 평가셋 → 틀린 것 나누기 → 데이터 탓 고치기 → 다음 모델 (지금 칸 강조)
 -->
 <script setup lang="ts">
 import {
@@ -66,10 +66,13 @@ const loopNow = computed(() => {
   const steps = run.value?.steps ?? []
   const current = steps.find((step) => step.status === 'running')
   if (!running.value || !current) return null
+  if (current.key === 'search') return 'search'
   if (String(current.key).startsWith('fix-')) return 'fix'
   if (current.plan === 'Jev') return 'blame'
   return 'train'
 })
+// 설정 찾기 단계(학습률을 직접 정하지 않았을 때 첫 판 전): 있으면 고리 앞에 한 칸, 도는 동안은 지금 후보 · 진행
+const searchStep = computed(() => (run.value?.steps ?? []).find((step) => step.key === 'search') ?? null)
 const trainingNumber = computed(() => {
   const phase = props.state.progress?.phase ?? ''
   return phase.startsWith('학습 #') ? phase.slice(3) : null
@@ -122,7 +125,7 @@ const STAGES = [
         <dt class="text-muted-foreground">장치</dt>
         <dd class="font-semibold">{{ state.progress?.params.device ?? used?.device ?? '—' }}</dd>
         <dt class="text-muted-foreground">평가셋</dt>
-        <dd class="font-semibold">잠금 {{ fmt(state.plan.eval_rows) }} · 묶음째</dd>
+        <dd class="font-semibold">{{ fmt(state.plan.eval_rows) }} · 데이터의 분할</dd>
         <dt class="text-muted-foreground">시작</dt>
         <dd class="font-semibold">{{ dateTimeText(run?.created_at) || '—' }}</dd>
       </dl>
@@ -141,6 +144,29 @@ const STAGES = [
 
     <div v-if="running" class="border-t" data-flow-line>
       <div class="flex flex-wrap items-center gap-y-2 px-[18px] py-3">
+        <template v-if="searchStep">
+          <span
+            class="inline-flex h-[34px] items-center gap-[7px] rounded-full border pr-[13px] pl-1.5 text-ui whitespace-nowrap"
+            :class="
+              loopNow === 'search'
+                ? 'border-[color-mix(in_oklab,var(--primary)_55%,var(--border))] bg-accent text-foreground shadow-[0_0_0_2px_color-mix(in_oklab,var(--primary)_30%,transparent)]'
+                : 'border-border bg-card text-muted-foreground'
+            "
+            data-loop-stage="search"
+          >
+            <span
+              class="inline-grid size-[22px] place-items-center rounded-full text-[11.5px] font-bold"
+              :class="loopNow === 'search' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
+            >0</span>
+            <b class="font-[650]">설정 찾기</b>
+            <span v-if="loopNow === 'search' && searchStep.plan" class="text-meta font-semibold text-accent-foreground">
+              학습률 {{ searchStep.plan }}
+            </span>
+          </span>
+          <span class="flex min-w-8 flex-1 items-center gap-2 px-2 text-meta text-muted-foreground">
+            <span class="h-px min-w-3 flex-1 bg-border-strong" /><ArrowRight class="size-3.5" /><span class="h-px min-w-3 flex-1 bg-border-strong" />
+          </span>
+        </template>
         <template v-for="(stage, index) in STAGES" :key="stage.key">
           <span
             class="inline-flex h-[34px] items-center gap-[7px] rounded-full border pr-[13px] pl-1.5 text-ui whitespace-nowrap"

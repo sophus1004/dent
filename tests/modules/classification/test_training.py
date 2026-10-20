@@ -4,6 +4,7 @@
 
 학습 프로세스는 PyTorch 없이 도는 가짜다: '엉뚱'이 든 문장(라벨 가, 사실은 나)을 '나' 0.95로 예측하고,
 평가셋에서는 회차마다 정해 둔 수만큼(DENT_FAKE_EVAL_WRONG) 다른 라벨로 틀린다. Jev는 '엉뚱'이면 '나' 0.9를 고른다.
+설정 찾기(final=false)는 회차로 세지 않고, 돈 겹의 예측만 내며 DENT_FAKE_BEST_LR이 아닌 학습률은 몇 줄을 더 틀린다.
 """
 
 import json
@@ -54,26 +55,44 @@ from pathlib import Path
 spec_path = Path(sys.argv[1])
 spec = json.loads(spec_path.read_text())
 state = Path(os.environ["DENT_FAKE_TRAINER_DIR"])
+final = spec.get("final", True)
+folds_to_run = spec.get("folds_to_run")
 counter = state / "count"
-n = int(counter.read_text()) + 1 if counter.exists() else 1
-counter.write_text(str(n))
+n = int(counter.read_text()) if counter.exists() else 0
+if final:
+    n += 1
+    counter.write_text(str(n))
+(state / "lrs").open("a").write(f"{spec['lr']}:{int(final)} ")
 schedule = [int(x) for x in os.environ["DENT_FAKE_EVAL_WRONG"].split(",")]
-eval_wrong = schedule[min(n, len(schedule)) - 1]
+eval_wrong = schedule[min(max(n, 1), len(schedule)) - 1]
+best_lr = float(os.environ.get("DENT_FAKE_BEST_LR") or 0)
 num = spec["num_labels"]
 probabilities = []
 wrong_left = eval_wrong
+search_wrong_left = 0 if not best_lr or abs(spec["lr"] - best_lr) < 1e-12 else 2
 for step in range(1, 4):
     print(json.dumps({"phase": "fold 1/1", "done": step, "total": 3}), flush=True)
 for text, label, part in zip(spec["texts"], spec["labels"], spec["split"]):
+    if not final and (part < 0 or part not in folds_to_run):
+        probabilities.append(None)
+        continue
     predicted, prob = label, 0.9
     if "엉뚱" in text:
         predicted, prob = 1, 0.95
+    elif not final and search_wrong_left > 0:
+        predicted, prob = (label + 1) % num, 0.6
+        search_wrong_left -= 1
     elif part < 0 and wrong_left > 0:
         predicted, prob = (label + 1) % num, 0.6
         wrong_left -= 1
     row = [(1 - prob) / (num - 1)] * num
     row[predicted] = prob
     probabilities.append(row)
+if not final:
+    (spec_path.parent / "result.json").write_text(json.dumps({
+        "probabilities": probabilities, "best_epochs": [2], "fold_losses": [0.5], "seconds": 1.0,
+    }))
+    sys.exit(0)
 (spec_path.parent / "model").mkdir(exist_ok=True)
 (spec_path.parent / "result.json").write_text(json.dumps({
     "probabilities": probabilities,
@@ -285,7 +304,7 @@ async def test_manual_settings_reach_the_trainer_and_the_model_record(
     # 준비: 층 · 학습률 · 에폭 · 배치 · 길이 · 겹을 직접 정하고 한 번 학습
     made = await make_dataset("학습", ROWS)
     schedule(monkeypatch, tmp_path, "1")
-    manual = {"unfreeze": 8, "lr": 2e-5, "epochs": 3, "batch": 8, "max_len": 128, "folds": 3}
+    manual = {"lr": 3e-5, "epochs": 3, "batch": 8, "max_len": 128, "folds": 3}
     run_id = await _start(client, made.dataset.id, mode="once", settings=manual)
 
     # 실행
@@ -312,12 +331,56 @@ async def test_auto_settings_leave_the_model_record_without_manual_fields(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 학습 도우미의 값(전체 층 · 학습률 · cpu 배치 16)이고 직접 정한 칸이 없다
+    # 확인: 학습 도우미의 값(전체 층 · cpu 배치 16)이고 직접 정한 칸이 없다
     [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
     assert model.settings["unfreeze"] == system_training.BASE_MODEL_LAYERS
-    assert model.settings["lr"] == training.LEARNING_RATE
     assert model.settings["batch"] == training.BATCH_BY_KIND["cpu"]
     assert model.settings["manual"] == []
+
+
+async def test_search_picks_the_learning_rate_with_the_best_cross_validated_score(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 3e-5만 교차 예측을 덜 틀리는 가짜, 학습률은 자동(찾기)
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    monkeypatch.setenv("DENT_FAKE_BEST_LR", "3e-5")
+    run_id = await _start(client, made.dataset.id, mode="once")
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 후보 넷을 재고 위 둘을 더 잰 뒤 3e-5로 학습했다(판은 하나, 찾기는 판으로 세지 않음)
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert model.settings["lr"] == 3e-5
+    assert model.settings["search"]["picked"] == 3e-5
+    assert set(model.settings["search"]["lr"]) == {
+        training.rate_text(rate) for rate in training.SEARCH_LEARNING_RATES
+    }
+    calls = (tmp_path / "fake-trainer" / "lrs").read_text().split()
+    searched = [call for call in calls if call.endswith(":0")]
+    assert len(searched) == len(training.SEARCH_LEARNING_RATES) + training.SEARCH_KEEP
+    assert calls[-1] == "3e-05:1"
+
+
+async def test_search_is_skipped_when_the_learning_rate_is_set_by_hand(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    run_id = await _start(client, made.dataset.id, mode="once", settings={"lr": 5e-5})
+    plan = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan", params={"lr": 5e-5})
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 찾기 없이 정한 학습률로 한 번만 학습했다
+    assert plan.json()["search_share"] is None
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert model.settings["lr"] == 5e-5
+    assert "search" not in model.settings
+    assert (tmp_path / "fake-trainer" / "lrs").read_text().split() == ["5e-05:1"]
 
 
 async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
@@ -326,20 +389,20 @@ async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
     # 준비
     made = await make_dataset("학습", ROWS)
 
-    # 실행: 자동 계획, 위 2층만으로 직접 정한 계획, 긴 길이로 직접 정한 계획
+    # 실행: 자동 계획, 작은 배치 · 적은 에폭으로 직접 정한 계획, 긴 길이로 직접 정한 계획
     url = f"{API}/datasets/{made.dataset.id}/training/plan"
     auto = await client.get(url)
-    fewer = await client.get(url, params={"unfreeze": 2})
+    fewer = await client.get(url, params={"batch": 8, "epochs": 3})
     longer = await client.get(url, params={"max_len": 512})
 
     # 확인: 직접 정한 칸만 바뀌고, 메모리 · 시간 어림이 그만큼 줄거나 는다
     assert auto.status_code == fewer.status_code == longer.status_code == status.HTTP_200_OK
     auto_plan, fewer_plan, longer_plan = auto.json(), fewer.json(), longer.json()
     assert auto_plan["manual"] == [] and auto_plan["settings"] == auto_plan["auto"]
-    assert fewer_plan["manual"] == ["unfreeze"]
-    assert fewer_plan["settings"]["unfreeze"] == 2
-    assert fewer_plan["auto"]["unfreeze"] == auto_plan["auto"]["unfreeze"]
-    assert fewer_plan["settings"]["lr"] == auto_plan["settings"]["lr"]
+    assert fewer_plan["manual"] == ["epochs", "batch"]
+    assert fewer_plan["settings"]["batch"] == 8
+    assert fewer_plan["settings"]["unfreeze"] == system_training.BASE_MODEL_LAYERS
+    assert auto_plan["search_share"] and fewer_plan["search_share"]
 
     def cpu_row(plan: dict) -> dict:
         return next(row for row in plan["devices"] if row["key"] == "cpu")
@@ -349,14 +412,14 @@ async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
     assert cpu_row(longer_plan)["need_bytes"] > cpu_row(auto_plan)["need_bytes"]
     assert cpu_row(longer_plan)["seconds"] > cpu_row(auto_plan)["seconds"]
     manual_plan = longer_plan
-    assert set(manual_plan["choices"]) == {"unfreeze", "lr", "folds"}
+    assert set(manual_plan["choices"]) == {"lr", "folds"}
     assert set(manual_plan["ranges"]) == set(training.SETTING_KEYS)
     assert manual_plan["ranges"]["epochs"] == list(system_training.EPOCHS_RANGE)
     assert manual_plan["device_auto"]["cpu"]["batch"] == training.BATCH_BY_KIND["cpu"]
     assert manual_plan["device_auto"]["cpu"]["unfreeze"] == system_training.BASE_MODEL_LAYERS
 
 
-def test_device_plan_trains_all_layers_where_they_fit_and_fewer_on_a_small_gpu():
+def test_device_plan_trains_all_layers_and_marks_a_small_gpu_as_not_fitting():
     # 준비: 넉넉한 GPU · 작은 GPU · CPU
     gib = 1024**3
     devices = [
@@ -372,12 +435,12 @@ def test_device_plan_trains_all_layers_where_they_fit_and_fewer_on_a_small_gpu()
     # 실행
     rows, device_auto = training.device_plan(devices, pool_rows=1_000, longest_chars=60, manual={})
 
-    # 확인: 큰 GPU · CPU는 전체 층, 작은 GPU는 들어가는 만큼만이고 여전히 GPU를 권한다
+    # 확인: 어느 장치든 전체 층이고, 전체가 안 들어가는 작은 GPU는 '안 들어감', 큰 GPU를 권한다
     by_key = {row.key: row for row in rows}
-    assert device_auto["cuda:0"].unfreeze == system_training.BASE_MODEL_LAYERS
-    assert device_auto["cpu"].unfreeze == system_training.BASE_MODEL_LAYERS
-    assert device_auto["cuda:1"].unfreeze < system_training.BASE_MODEL_LAYERS
-    assert by_key["cuda:1"].fit != "no"
+    assert {settings.unfreeze for settings in device_auto.values()} == {
+        system_training.BASE_MODEL_LAYERS
+    }
+    assert by_key["cuda:1"].fit == "no"
     assert [row.key for row in rows if row.recommended] == ["cuda:0"]
 
 
@@ -391,7 +454,7 @@ async def test_training_returns_422_when_a_manual_setting_is_out_of_range(
     plan = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan", params={"lr": 0.5})
     start = await client.post(
         f"{API}/datasets/{made.dataset.id}/training",
-        json={"device": "cpu", "mode": "once", "settings": {"unfreeze": 30}},
+        json={"device": "cpu", "mode": "once", "settings": {"batch": 500}},
     )
 
     # 확인
@@ -553,10 +616,10 @@ async def test_training_state_returns_404_for_an_unknown_dataset(client):
 async def test_stopping_during_training_stops_the_model_and_the_run(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
-    # 준비: 학습 프로세스가 진행을 낸 뒤에 멈추라고 한 것처럼 둔다
+    # 준비: 학습 프로세스가 진행을 낸 뒤에 멈추라고 한 것처럼 둔다(학습률을 정해 설정 찾기 없이 바로 학습)
     made = await make_dataset("학습", ROWS)
     schedule(monkeypatch, tmp_path, "1")
-    run_id = await _start(client, made.dataset.id, mode="once")
+    run_id = await _start(client, made.dataset.id, mode="once", settings={"lr": 2e-5})
     calls = {"count": 0}
 
     async def stop_after_start(_db, *, run_id: int) -> bool:
@@ -575,6 +638,32 @@ async def test_stopping_during_training_stops_the_model_and_the_run(
     assert [model.status for model in models] == [TrainingStatus.STOPPED]
     job = await jobs.get_job(db_session, job_id=run.job_id)
     assert job.status == JobStatus.CANCELED
+
+
+async def test_stopping_during_the_search_leaves_no_model_and_no_search_files(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 설정 찾기의 첫 후보가 진행을 낸 뒤에 멈추라고 한 것처럼 둔다
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    run_id = await _start(client, made.dataset.id, mode="once")
+    calls = {"count": 0}
+
+    async def stop_after_start(_db, *, run_id: int) -> bool:
+        calls["count"] += 1
+        return calls["count"] > 1
+
+    monkeypatch.setattr(helper_service, "is_stop_requested", stop_after_start)
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 판은 없고 후보 학습 폴더도 남지 않는다
+    run = await helper_service.get_run(db_session, run_id=run_id)
+    assert run.status == HelperRunStatus.STOPPED
+    assert await system_training.list_models(db_session, dataset_id=made.dataset.id) == []
+    trained = get_settings().embedded_models_path / system_training.TRAINED_DIR_NAME
+    assert not list((trained / str(made.dataset.id)).glob("search-*"))
 
 
 async def test_finish_training_returns_409_when_nothing_runs(client, make_dataset):

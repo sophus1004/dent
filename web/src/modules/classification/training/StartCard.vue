@@ -4,18 +4,21 @@
     장치  이 PC의 장치마다 맞음(들어감 · 빠듯 · 안 들어감 · 느림) · 필요 / 여유 메모리 · 모델마다 어림. 학습 도우미가 권한 장치를 먼저 고른다.
           장치 표가 34rem보다 좁으면(도우미 창을 옆에 둘 때) 필요 / 여유 칸을 뺀다.
     시간  상한(10 · 30 · 60분 · 나아지지 않을 때까지). 나아지지 않으면 일찍 끝난다.
-    설정  [자동 | 직접]. 자동은 학습 도우미가 정한 값 한 줄(층은 고른 장치에 들어가는 한 전체), 직접은 칸마다 정하고 옆에 자동 값:
-          층 · 학습률 · 교차 예측 겹은 몇 가지 가운데
+    설정  [자동 | 직접]. 자동은 학습 도우미가 정한 값 한 줄(층은 늘 전체라 칸이 없음, 학습률은 '찾기'), 직접은 칸마다 정하고 옆에 자동 값:
+          학습률(찾기 · 후보 넷) · 교차 예측 겹은 몇 가지 가운데
           고르고, 에폭 · 배치 · 최대 길이는 범위 안의 자연수를 적는다(범위 밖이면 그 칸이 빨갛고 시작을 막는다).
           직접 정한 값이 바뀌면 GET …/training/plan으로 다시 재 장치마다 메모리 · 시간 어림을 바꾼다. 자동 값과 다른 칸만 보낸다.
           자동 개선은 모든 판이 같은 설정이다(바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
-    계획  바탕 모델 · 문장 · 평가셋 잠금 · 겹 · 최대 길이 · 고치는 몫 · 되돌림 (읽기만)
+    계획  바탕 모델(전체 층) · 학습률(찾기: 후보를 교차 예측으로 견줌 · 약 n분, 직접이면 그 값) · 평가셋(데이터 쪽 분할, 누수가 있으면
+          호박 경고와 [분할 보기]) · 겹 · 최대 길이 ·
+          고치는 몫 · 되돌림 (읽기만)
   [자동 개선 시작] → POST /classification/datasets/{id}/training. 시작할 수 없으면 까닭(blocked)을 보이고 버튼을 막는다.
 -->
 <script setup lang="ts">
 import { GraduationCap, LoaderCircle, OctagonAlert, Play } from '@lucide/vue'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 
 import { fmt } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
@@ -24,7 +27,15 @@ import { Input } from '@/system/ui/input'
 import { Segmented, type SegmentedOption } from '@/system/ui/segmented'
 
 import { getTrainingPlan } from '@/modules/classification/api'
-import { FIT_WORDS, gigabytes, SETTING_FIELDS, settingsLine, settingText } from '@/modules/classification/training/words'
+import { dataRoute } from '@/modules/classification/diagnosis/checks'
+import {
+  FIT_WORDS,
+  gigabytes,
+  SEARCH_LR,
+  SETTING_FIELDS,
+  settingsLine,
+  settingText,
+} from '@/modules/classification/training/words'
 import type {
   TrainingCreate,
   TrainingMinutes,
@@ -75,13 +86,13 @@ const mode = ref<TrainingMode>('auto')
 const minutes = ref<TrainingMinutes>(30)
 const device = ref<string>('')
 const way = ref<SettingsWay>('auto')
-// 직접 정하는 값. 처음엔 학습 도우미의 값으로 채운다.
-const manual = ref<TrainingSettings>({ ...props.plan.auto })
-// 고른 장치에서 학습 도우미의 값 (층은 장치 메모리에 들어가는 한 전체, 배치는 GPU · CPU가 다르다)
-// 직접 정한 칸이 있으면 그 값으로 다시 잰 계획의 것(예: 길이를 늘리면 들어가는 층이 줄 수 있다)
-const autoValues = computed<TrainingSettings>(
-  () => shownPlan.value.device_auto[device.value] ?? shownPlan.value.auto,
-)
+// 직접 정하는 값. 처음엔 학습 도우미의 값으로 채운다(학습률은 '찾기').
+const manual = ref<TrainingSettings>({ ...props.plan.auto, lr: SEARCH_LR })
+// 고른 장치에서 학습 도우미의 값 (배치는 GPU · CPU가 다르고, 학습률은 설정 찾기로 고른다)
+const autoValues = computed<TrainingSettings>(() => ({
+  ...(shownPlan.value.device_auto[device.value] ?? shownPlan.value.auto),
+  lr: SEARCH_LR,
+}))
 // 직접 정한 값으로 다시 잰 계획. 자동이거나 아직 못 쟀으면 null(받은 계획을 쓴다)
 const replanned = ref<TrainingPlanRead | null>(null)
 const replanError = ref<string | null>(null)
@@ -93,7 +104,6 @@ const drafts = ref<Partial<Record<TrainingSettingKey, string>>>(
 )
 
 const shownPlan = computed(() => (way.value === 'manual' && replanned.value) || props.plan)
-const allLayers = computed(() => props.plan.ranges.unfreeze[1])
 // 범위 밖이거나 자연수가 아닌 칸
 const invalidKeys = computed(() =>
   way.value === 'manual' ? NUMBER_KEYS.filter((key) => parseNatural(key, drafts.value[key] ?? '') === null) : [],
@@ -128,7 +138,7 @@ const effective = computed<TrainingSettings>(() => ({ ...autoValues.value, ...ch
 /** 칸 하나의 고를 값: 화면이 보이는 값 + 학습 도우미의 값(없으면 더함), 작은 것부터. */
 function optionsOf(key: TrainingSettingKey): SegmentedOption<number>[] {
   const values = [...new Set([...(props.plan.choices[key] ?? []), autoValues.value[key]])].sort((a, b) => a - b)
-  return values.map((value) => ({ value, label: settingText(key, value, allLayers.value) }))
+  return values.map((value) => ({ value, label: settingText(key, value) }))
 }
 
 const replan = useDebounceFn(async (): Promise<void> => {
@@ -186,9 +196,19 @@ const canStart = computed(
     chosen.value.fit !== 'no',
 )
 const perModel = computed(() => Math.max(1, Math.ceil((chosen.value?.seconds ?? 0) / 60)))
+// 학습률을 설정 찾기로 고르는지 (직접 정하지 않았으면) · 찾는 데 드는 시간(분)
+const wantsSearch = computed(() => effective.value.lr === SEARCH_LR && shownPlan.value.search_share !== null)
+const searchMinutes = computed(() =>
+  Math.max(1, Math.ceil(((chosen.value?.seconds ?? 0) * (shownPlan.value.search_share ?? 0)) / 60)),
+)
+// 시간 상한 안에 찾기와 판 하나가 다 들어가는지 (안 들어가면 서버도 찾지 않고 기본 학습률을 쓴다)
+const searchFits = computed(
+  () => mode.value === 'once' || !minutes.value || minutes.value >= searchMinutes.value + perModel.value,
+)
+const isSearching = computed(() => wantsSearch.value && searchFits.value)
 const plannedModels = computed(() => {
   if (mode.value === 'once') return 1
-  const limit = minutes.value || 60
+  const limit = (minutes.value || 60) - (isSearching.value ? searchMinutes.value : 0)
   return Math.max(1, Math.min(8, Math.floor(limit / perModel.value)))
 })
 
@@ -278,7 +298,7 @@ function start(): void {
             > · 모든 판 같은 설정</template>
           </span>
         </span>
-        <span v-if="way === 'auto'" class="text-ui font-[550]" data-settings-line>{{ settingsLine(autoValues, allLayers) }}</span>
+        <span v-if="way === 'auto'" class="text-ui font-[550]" data-settings-line>{{ settingsLine(autoValues) }}</span>
         <span v-else class="grid gap-1.5 rounded-[10px] border px-3 py-2.5" data-settings-fields>
           <span
             v-for="field in SETTING_FIELDS"
@@ -311,7 +331,7 @@ function start(): void {
               class="text-meta text-muted-foreground"
               :class="manual[field.key] === autoValues[field.key] ? '' : 'font-semibold text-accent-foreground'"
             >
-              {{ manual[field.key] === autoValues[field.key] ? '자동' : `직접 · 자동 ${settingText(field.key, autoValues[field.key], allLayers)}` }}
+              {{ manual[field.key] === autoValues[field.key] ? '자동' : `직접 · 자동 ${settingText(field.key, autoValues[field.key])}` }}
             </span>
           </span>
           <span v-if="replanError" class="text-ui text-danger-ink" data-settings-error>{{ replanError }}</span>
@@ -322,8 +342,26 @@ function start(): void {
     <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3">
       <span class="pt-1 text-ui font-semibold text-muted-foreground">계획</span>
       <ol class="m-0 grid list-none gap-1 rounded-[10px] border bg-[color-mix(in_oklab,var(--muted)_45%,var(--card))] px-3 py-2.5 text-ui" data-training-plan>
-        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">1</span><span><b class="font-semibold">{{ plan.base_model }}</b> {{ settingText('unfreeze', effective.unfreeze, allLayers) }} + 분류 머리 · 학습률 {{ settingText('lr', effective.lr) }} · 문장 {{ fmt(plan.rows) }} · 라벨 {{ plan.labels }}</span></li>
-        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">2</span><span>평가셋 <b class="font-semibold">{{ fmt(plan.eval_rows) }} 잠금</b> · 묶음째 · 두 도우미 모두 못 봄</span></li>
+        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">1</span><span><b class="font-semibold">{{ plan.base_model }}</b> 전체 층 + 분류 머리 · 문장 {{ fmt(plan.rows) }} · 라벨 {{ plan.labels }}</span></li>
+        <li class="flex gap-2" data-plan-lr>
+          <span class="text-meta font-semibold text-muted-foreground">·</span>
+          <span v-if="isSearching">
+            학습률 <b class="font-semibold">찾기</b> · {{ (plan.choices.lr ?? []).map((rate) => settingText('lr', rate)).join(' · ') }}를 교차 예측으로 견줌
+            · 걸러 가며 잼 · 약 {{ searchMinutes }}분
+          </span>
+          <span v-else-if="wantsSearch">
+            학습률 <b class="font-semibold">{{ settingText('lr', plan.auto.lr) }}</b> ·
+            <span class="text-warning-ink">시간 모자람 · 찾지 않음</span> (찾기 약 {{ searchMinutes }}분 + 모델 약 {{ perModel }}분)
+          </span>
+          <span v-else>학습률 <b class="font-semibold">{{ settingText('lr', effective.lr) }}</b> · 직접 정함 · 찾지 않음</span>
+        </li>
+        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">2</span><span>
+          평가셋 <b class="font-semibold">{{ fmt(plan.eval_rows) }}</b> · 데이터의 분할 · 학습 도우미는 고치지 않음
+          <template v-if="plan.split_leaks">
+            · <b class="font-semibold text-warning-ink">누수 {{ fmt(plan.split_leaks) }}묶음</b> ·
+            <RouterLink class="text-primary hover:underline" :to="dataRoute(datasetId, { problem: 'split_leak' })">보기</RouterLink>
+          </template>
+        </span></li>
         <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">3</span><span>{{ effective.folds }}겹 교차 예측 · 최대 {{ effective.max_len }}토큰 · 배치 {{ effective.batch }} · 에폭은 검증 손실로 멈춤(최대 {{ effective.epochs }})</span></li>
         <li v-if="mode === 'auto'" class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">4</span><span>틀린 것을 데이터 탓 · 모델 탓 · 애매로 · 데이터 탓 절반까지 고치고 다시 학습</span></li>
         <li v-if="mode === 'auto'" class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">5</span><span>나빠지면 그 고치기를 되돌림 · 애매는 사람 확인 · 영구 삭제 없음</span></li>
@@ -336,7 +374,9 @@ function start(): void {
 
     <div class="flex flex-wrap items-center gap-2 px-[18px] py-3">
       <span class="text-meta text-muted-foreground">
-        모델마다 약 {{ perModel }}분<template v-if="mode === 'auto'"> · 최대 {{ minutes ? `${minutes}분` : '모델 8개' }}</template> · 작업으로 돎
+        <template v-if="isSearching">설정 찾기 약 {{ searchMinutes }}분 · </template>모델마다 약 {{ perModel }}분<template
+          v-if="mode === 'auto'"
+        > · 최대 {{ minutes ? `${minutes}분` : '모델 8개' }}</template> · 작업으로 돎
       </span>
       <span v-if="error" class="text-ui text-danger-ink" data-training-error>{{ error }}</span>
       <Button v-if="cancellable" variant="outline" class="ml-auto" @click="emit('cancel')">취소</Button>

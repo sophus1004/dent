@@ -67,6 +67,7 @@ async def test_preview_export_shows_line_counts_and_left_checks(client, db_sessi
         "text": "환불은 언제 되나요",
         "label": 0,
         "label_text": "환불",
+        "split": made.records[0].split,
         "source": "original",
         "label_source": "original",
         "group": made.records[0].id,
@@ -118,11 +119,12 @@ async def test_export_writes_jsonl_table_and_labels_with_same_numbers(
         same,
     ]
     table = list(csv.reader(files["train_table"].splitlines()))
-    assert table[0] == ["text", "label", "label_text", "source", "label_source", "group"]
+    assert table[0] == ["text", "label", "label_text", "split", "source", "label_source", "group"]
     assert table[4] == [
         "택배가 아직 안 왔어요",
         "1",
         "배송",
+        made.records[3].split,
         "synthetic",
         "original",
         str(made.records[3].id),
@@ -148,7 +150,7 @@ async def test_export_keeps_chosen_sources_without_source_column(client, db_sess
 
     # 확인
     table = list(csv.reader(files["train_table"].splitlines()))
-    assert table[0] == ["text", "label", "label_text"]
+    assert table[0] == ["text", "label", "label_text", "split"]
     assert [row[0] for row in table[1:]] == [
         "환불은 언제 되나요",
         "배송은 얼마나 걸리나요",

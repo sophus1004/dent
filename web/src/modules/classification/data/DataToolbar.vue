@@ -1,5 +1,5 @@
 <!--
-  데이터 탭의 거르기 줄: 문장 검색 · 문제 · 라벨 · 상태 · 모델(쓰는 모델이 있을 때, 그 모델이 틀린 칸) · [조건 지우기].
+  데이터 탭의 거르기 줄: 문장 검색 · 문제 · 라벨 · 상태 · 모델(쓰는 모델이 있을 때, 그 모델이 틀린 칸) · 분할(학습 · 평가) · [조건 지우기].
   검색은 치는 동안 기다렸다가(0.3초) 바꾸고, Esc로 지운다. / 글쇠로 검색 칸에 들어간다(부모가 focusSearch를 부른다).
   값은 부모가 주소에서 읽어 filters로 넘기고, 바꿀 때는 change로 바꿀 칸만 알린다. 이 부품은 주소를 모른다.
 -->
@@ -12,6 +12,7 @@ import {
   Ruler,
   ScanSearch,
   Search,
+  Split,
   Tags,
   X,
   type LucideIcon,
@@ -30,6 +31,8 @@ import {
   NO_FILTERS,
   PROBLEM_NAMES,
   PROBLEMS,
+  SPLIT_NAMES,
+  SPLITS,
   STATUS_NAMES,
   STATUSES,
   type DataFilters,
@@ -62,6 +65,7 @@ const PROBLEM_ICONS: Record<RecordProblem, LucideIcon> = {
   short: Ruler,
   near_duplicate: EqualApproximately,
   suspect: ScanSearch,
+  split_leak: Split,
 }
 
 const searchInput = ref<HTMLInputElement | null>(null)
@@ -95,6 +99,7 @@ const activeCount = computed(() => {
     filters.status !== DEFAULT_STATUS,
     filters.problem,
     filters.modelBucket,
+    filters.split,
   ]
   return flags.filter(Boolean).length
 })
@@ -223,6 +228,18 @@ defineExpose({ focusSearch })
       <DropdownMenuItem v-for="bucket in MODEL_BUCKETS" :key="bucket" @select="emit('change', { modelBucket: bucket })">
         <span class="grid size-4 place-items-center"><Check v-if="filters.modelBucket === bucket" class="size-4" /></span>
         <GraduationCap class="text-muted-foreground" />{{ MODEL_BUCKET_NAMES[bucket] }}
+      </DropdownMenuItem>
+    </FilterToken>
+
+    <FilterToken
+      name="분할"
+      :value="filters.split ? SPLIT_NAMES[filters.split] : null"
+      @clear="emit('change', { split: null })"
+    >
+      <DropdownMenuLabel>분할</DropdownMenuLabel>
+      <DropdownMenuItem v-for="split in SPLITS" :key="split" @select="emit('change', { split })">
+        <span class="grid size-4 place-items-center"><Check v-if="filters.split === split" class="size-4" /></span>
+        {{ SPLIT_NAMES[split] }}
       </DropdownMenuItem>
     </FilterToken>
 

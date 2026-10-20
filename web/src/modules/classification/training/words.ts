@@ -16,9 +16,8 @@ export const FIT_WORDS: Record<string, { name: string; tone: string }> = {
   slow: { name: '느림', tone: 'text-warning-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]' },
 }
 
-// 설정 칸마다 이름 · 값 글 (학습 준비 카드 · 모델 탭의 설정 카드). 전체 층은 가장 큰 층 수(바탕 모델의 층 수)
+// 설정 칸마다 이름 · 값 글 (학습 준비 카드 · 모델 탭의 설정 카드). 학습하는 층은 늘 전체라 칸이 아니다.
 export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
-  { key: 'unfreeze', name: '학습하는 층' },
   { key: 'lr', name: '학습률' },
   { key: 'epochs', name: '최대 에폭' },
   { key: 'batch', name: '배치' },
@@ -26,19 +25,21 @@ export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
   { key: 'folds', name: '교차 예측' },
 ]
 
-/** 설정 값 하나의 글: '위 4층' · '전체 24층' · '5e-5' · '6' · '65토큰' · '5겹'. allLayers는 바탕 모델의 층 수 */
-export function settingText(key: TrainingSettingKey, value: number, allLayers = 24): string {
-  if (key === 'unfreeze') return value >= allLayers ? `전체 ${value}층` : `위 ${value}층`
-  if (key === 'lr') return value.toExponential(0)
+// 학습률 칸의 '찾기'(설정 찾기로 고름)를 나타내는 값
+export const SEARCH_LR = 0
+
+/** 설정 값 하나의 글: '2e-5' · '찾기' · '6' · '65토큰' · '5겹' */
+export function settingText(key: TrainingSettingKey, value: number): string {
+  if (key === 'lr') return value === SEARCH_LR ? '찾기' : value.toExponential(0)
   if (key === 'max_len') return `${value}토큰`
   if (key === 'folds') return `${value}겹`
   return String(value)
 }
 
-/** 설정 한 줄: '위 4층 · 학습률 5e-5 · 최대 6에폭 · 배치 32 · 65토큰 · 5겹' */
-export function settingsLine(settings: TrainingSettings, allLayers = 24): string {
+/** 설정 한 줄: '전체 층 · 학습률 찾기 · 최대 10에폭 · 배치 32 · 65토큰 · 5겹' */
+export function settingsLine(settings: TrainingSettings): string {
   return [
-    settingText('unfreeze', settings.unfreeze, allLayers),
+    '전체 층',
     `학습률 ${settingText('lr', settings.lr)}`,
     `최대 ${settings.epochs}에폭`,
     `배치 ${settings.batch}`,

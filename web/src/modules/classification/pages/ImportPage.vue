@@ -86,7 +86,7 @@ const canStart = computed(
 const rowCount = computed(() => (source.value ? sourceRowCount(source.value) : null))
 
 function emptyMapping(): MappingDraft {
-  return { text: null, label: null }
+  return { text: null, label: null, split: null }
 }
 
 const crumbs = computed(() => {
@@ -139,10 +139,15 @@ function onLoaded(loaded: LoadedSource): void {
 /** 4단계가 부르는 가져오기 시작. 분류 가져오기 API에 원본 · 칸 맞춤 · 데이터셋을 넘긴다. */
 async function startImport(): Promise<ImportRead> {
   const loaded = source.value
-  const { text, label } = mapping.value
+  const { text, label, split } = mapping.value
   if (!loaded || !text || !label) throw new Error('가져올 원본과 칸을 먼저 고르세요.')
   if (targetId.value !== null) {
-    return createImport({ ...toSourceCreate(loaded), dataset_id: targetId.value, new_dataset_name: null, mapping: { text, label } })
+    return createImport({
+      ...toSourceCreate(loaded),
+      dataset_id: targetId.value,
+      new_dataset_name: null,
+      mapping: { text, label, split },
+    })
   }
   const created = createdDataset.value
   const isRetryIntoCreated = created !== null && created.name === trimmedName.value
@@ -150,7 +155,7 @@ async function startImport(): Promise<ImportRead> {
     ...toSourceCreate(loaded),
     dataset_id: isRetryIntoCreated ? created.id : null,
     new_dataset_name: isRetryIntoCreated ? null : trimmedName.value,
-    mapping: { text, label },
+    mapping: { text, label, split },
   })
 }
 
@@ -281,7 +286,7 @@ function restart(): void {
             <dd class="truncate font-medium">{{ sourceName(source) }}</dd>
             <template v-if="source.source === 'huggingface'">
               <dt class="text-muted-foreground">가져올 분할</dt>
-              <dd class="truncate font-mono">{{ source.splits.join(' · ') }} <span class="font-sans text-muted-foreground">→ 하나로</span></dd>
+              <dd class="truncate font-mono">{{ source.splits.join(' · ') }} <span class="font-sans text-muted-foreground">→ 이름대로 학습 · 평가</span></dd>
             </template>
             <dt class="text-muted-foreground">줄 수</dt>
             <dd class="font-medium">{{ rowCount === null ? '—' : fmt(rowCount) }}</dd>
@@ -289,6 +294,11 @@ function restart(): void {
             <dd class="truncate font-mono">{{ mapping.text }}</dd>
             <dt class="text-muted-foreground">라벨 칸</dt>
             <dd class="truncate font-mono">{{ mapping.label }}</dd>
+            <dt class="text-muted-foreground">분할</dt>
+            <dd class="truncate">
+              <span v-if="mapping.split" class="font-mono">{{ mapping.split }}</span>
+              <span v-else class="text-muted-foreground">규칙 · 평가셋 15% · 같은 글은 한쪽</span>
+            </dd>
           </dl>
         </div>
       </template>

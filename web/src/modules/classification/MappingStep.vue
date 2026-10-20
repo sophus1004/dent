@@ -1,5 +1,6 @@
 <!--
-  분류 가져오기 3단계 '필드 맞추기': 원본의 칸을 분류의 문장 · 라벨에 맞춘다. 원본이 train · test처럼 나뉘어 있어도 한 데이터로 가져온다.
+  분류 가져오기 3단계 '필드 맞추기': 원본의 칸을 분류의 문장 · 라벨 · 분할(선택)에 맞춘다. 분할 칸을 고르면 그 값
+  (train → 학습, test · validation → 평가)으로 나누고, 고르지 않으면 규칙(평가셋 15%, 같은 글은 한쪽)으로 나눈다.
   - 처음 열면 칸 이름으로 짐작한 값(POST /classification/mapping/suggest)을 채운다.
   - 문장 칸 · 라벨 칸은 꼭 고른다.
   - 'DENT에 들어갈 모양': 미리 보기 줄을 고른 칸대로 바꿔 보인다. 서버와 같은 규칙으로 건너뛸 줄(빈 문장 등)을 표시한다.
@@ -79,9 +80,11 @@ const isReady = computed(() => mapping.value.text !== null && mapping.value.labe
 // 칸마다의 문제. 없으면 null
 const problems = computed(() => {
   const { text, label } = mapping.value
+  const { split } = mapping.value
   return {
     text: text === null ? '필수' : null,
     label: label === null ? '필수' : label === text ? '문장 칸과 같음' : null,
+    split: split !== null && (split === text || split === label) ? '다른 칸과 같음' : null,
   }
 })
 const missing = computed(() => {
@@ -94,7 +97,7 @@ const canGoNext = computed(() => Object.values(problems.value).every((problem) =
 
 // 문장·라벨로 쓰지 않는 나머지 칸. 가져올 때 메타데이터(extra)로 들어간다.
 const extraColumns = computed(() => {
-  const used = new Set([mapping.value.text, mapping.value.label])
+  const used = new Set([mapping.value.text, mapping.value.label, mapping.value.split])
   return columns.value.filter((column) => !used.has(column))
 })
 
@@ -162,6 +165,7 @@ async function suggest(): Promise<void> {
     mapping.value = {
       text: mapping.value.text ?? result.text,
       label: mapping.value.label ?? result.label,
+      split: mapping.value.split ?? result.split ?? null,
     }
   } catch {
     // 짐작은 돕는 일일 뿐이다. 실패하면 사용자가 직접 고른다.
@@ -183,6 +187,7 @@ onMounted(() => {
   mapping.value = {
     text: known(mapping.value.text),
     label: known(mapping.value.label),
+    split: known(mapping.value.split),
   }
   const isUntouched = mapping.value.text === null && mapping.value.label === null
   if (isUntouched) void suggest()
@@ -254,6 +259,34 @@ onBeforeUnmount(() => suggestController?.abort())
             </Badge>
             <span v-else-if="sample(mapping.label)" class="truncate">예: {{ sample(mapping.label) }}</span>
           </template>
+        </span>
+      </div>
+
+      <!-- 분할 칸 (선택) -->
+      <div class="grid items-center gap-x-4 gap-y-1.5 px-4 py-3 sm:grid-cols-[132px_minmax(0,260px)_minmax(0,1fr)]" data-mapping="split">
+        <label for="map-split" class="flex items-center gap-2 text-ui font-[550]">
+          분할 칸
+          <span class="text-meta font-medium" :class="problems.split ? 'text-danger-ink' : 'text-subtle-foreground'">선택</span>
+        </label>
+        <NativeSelect
+          id="map-split"
+          class="font-mono"
+          :model-value="mapping.split"
+          :aria-invalid="problems.split ? true : undefined"
+          @update:model-value="setColumn('split', $event)"
+        >
+          <option :value="null">없음 · 규칙으로 나눔</option>
+          <option v-for="column in columns" :key="column" :value="column">{{ column }}</option>
+        </NativeSelect>
+        <span class="flex min-w-0 items-center gap-2 text-ui text-muted-foreground">
+          <span v-if="problems.split" class="inline-flex items-center gap-1.5 font-semibold text-danger-ink">
+            <OctagonAlert class="size-4 text-danger" />{{ problems.split }}
+          </span>
+          <template v-else-if="mapping.split">
+            <Badge v-if="isSuggested('split')" class="h-5 px-1.5 text-meta text-muted-foreground">추천</Badge>
+            <span class="truncate">train → 학습 · test · validation → 평가 · 그 밖 → 규칙</span>
+          </template>
+          <span v-else class="truncate">평가셋 15% · 같은 글은 한쪽</span>
         </span>
       </div>
 

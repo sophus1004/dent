@@ -39,7 +39,8 @@ EXAMPLES: tuple[examples.Example, ...] = (
 
 # 예시마다 필드 맞춤 (파일의 열 이름)
 MAPPINGS: dict[str, FieldMappingCreate] = {
-    "topics": FieldMappingCreate(text="문장", label="주제"),
+    # 백과 문장 주제는 원본의 분할 열(train · test · validation)로 학습 · 평가를 나눈다(검증은 평가).
+    "topics": FieldMappingCreate(text="문장", label="주제", split="분할"),
     "intents": FieldMappingCreate(text="문의", label="의도"),
 }
 

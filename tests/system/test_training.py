@@ -1,4 +1,4 @@
-"""학습의 바탕 테스트: 해시 나누기(평가셋 몫 · 겹 · 늘 같음), 장치 맞음 · 권함, 학습 프로세스 띄우기
+"""학습의 바탕 테스트: 장치 맞음 · 권함, 학습 프로세스 띄우기
 (진행 넘기기 · 결과 읽기 · 실패 까닭 · 멈추면 프로세스 끝내기), 바탕 모델 폴더 찾기, 지운 데이터셋의 모델 파일 정리.
 
 학습 프로세스는 PyTorch 없이 도는 가짜 파이썬 글(-c)로 바꿔 잰다.
@@ -16,34 +16,6 @@ from dent.system.exceptions import ExternalServiceError
 from dent.system.models import Dataset
 
 GIB = 1024**3
-
-
-# ---------- 나누기 ----------
-
-
-def test_split_puts_about_fifteen_percent_in_eval_and_is_stable():
-    # 준비
-    keys = [f"g{index}" for index in range(4_000)]
-
-    # 실행
-    eval_share = sum(training.is_eval_key(key) for key in keys) / len(keys)
-    again = [training.is_eval_key(key) for key in keys]
-
-    # 확인
-    assert 0.12 < eval_share < 0.18
-    assert again == [training.is_eval_key(key) for key in keys]
-
-
-def test_fold_of_spreads_keys_over_folds():
-    # 준비
-    keys = [f"g{index}" for index in range(2_000)]
-
-    # 실행
-    folds = [training.fold_of(key, 5) for key in keys]
-
-    # 확인
-    assert set(folds) == {0, 1, 2, 3, 4}
-    assert min(folds.count(fold) for fold in range(5)) > 300
 
 
 # ---------- 장치 ----------

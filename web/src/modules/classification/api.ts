@@ -42,6 +42,7 @@ import type {
   TrainingPlanRead,
   TrainingSettings,
   TrainingStateRead,
+  SplitRead,
 } from '@/modules/classification/types'
 
 const BASE = '/api/v1/classification'
@@ -258,6 +259,23 @@ export function createExport(datasetId: number, data: ExportCreate): Promise<Exp
 /** 학습 모드의 상태: 계획(장치마다 맞음 · 어림) · 모델 판 · 도는 학습 · 쓰는 모델 뒤 바뀐 것 */
 export function getTraining(datasetId: number, signal?: AbortSignal): Promise<TrainingStateRead> {
   return request('GET', `${BASE}/datasets/${datasetId}/training`, { signal })
+}
+
+// ---------- 분할 ----------
+
+/** 학습 · 평가 분할 요약 */
+export function getSplit(datasetId: number, signal?: AbortSignal): Promise<SplitRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/split`, { signal })
+}
+
+/** 누수 묶음(학습 · 평가 양쪽에 걸침)을 한쪽으로 맞춘다 */
+export function fixSplitLeaks(datasetId: number): Promise<SplitRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/split/fix-leaks`)
+}
+
+/** 평가셋 몫을 바꾸고 모든 문장을 규칙으로 다시 나눈다 */
+export function resplit(datasetId: number, share: number): Promise<SplitRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/split/resplit`, { body: { share } })
 }
 
 /** 직접 정한 설정 칸으로 다시 잰 계획(장치마다 메모리 · 시간 어림). 범위를 넘으면 422 */

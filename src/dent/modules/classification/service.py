@@ -33,6 +33,7 @@ from dent.system.config import get_settings as get_app_settings
 from dent.system.db import flush_or_conflict
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
 from dent.system.models import IMPORTING_STATUSES, Dataset, Import
+from dent.system.splits import DEFAULT_EVAL_SHARE
 
 # 이 모듈의 이름. 데이터셋 목록의 module, 작업 대기열의 module, API 주소, 테이블 앞머리가 모두 이 이름이다.
 MODULE_NAME = "classification"
@@ -154,8 +155,26 @@ async def get_settings(db: AsyncSession, *, dataset_id: int) -> DatasetSettings:
     """데이터셋의 도우미 실행 설정. 고친 적이 없으면 저장하지 않은 기본값을 돌려준다."""
     settings = await db.get(DatasetSettings, dataset_id, populate_existing=True)
     if settings is None:
-        return DatasetSettings(dataset_id=dataset_id, balance_target=DEFAULT_BALANCE_TARGET)
+        return DatasetSettings(
+            dataset_id=dataset_id,
+            balance_target=DEFAULT_BALANCE_TARGET,
+            eval_share=DEFAULT_EVAL_SHARE,
+        )
     return settings
+
+
+async def set_eval_share(db: AsyncSession, *, dataset_id: int, share: int) -> None:
+    """평가셋 몫(%)을 적는다(줄이 없으면 만든다). 커밋은 부른 쪽이 한다(다시 나누기와 한 번에)."""
+    settings = await db.get(DatasetSettings, dataset_id)
+    if settings is None:
+        settings = DatasetSettings(
+            dataset_id=dataset_id,
+            balance_target=DEFAULT_BALANCE_TARGET,
+            eval_share=DEFAULT_EVAL_SHARE,
+        )
+        db.add(settings)
+    settings.eval_share = share
+    await db.flush()
 
 
 async def update_settings(
@@ -168,7 +187,11 @@ async def update_settings(
     await get_dataset(db, dataset_id=dataset_id)
     settings = await db.get(DatasetSettings, dataset_id)
     if settings is None:
-        settings = DatasetSettings(dataset_id=dataset_id, balance_target=DEFAULT_BALANCE_TARGET)
+        settings = DatasetSettings(
+            dataset_id=dataset_id,
+            balance_target=DEFAULT_BALANCE_TARGET,
+            eval_share=DEFAULT_EVAL_SHARE,
+        )
         db.add(settings)
     for name, value in data.model_dump(exclude_unset=True).items():
         if value is not None:

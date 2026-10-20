@@ -19,7 +19,6 @@ from dent.modules.classification.models import (
 from dent.system.models import DATASET_NAME_MAX_LENGTH
 from dent.system.schemas import DESCRIPTION_MAX_LENGTH, HelperRunRead, SourceCreate
 from dent.system.training import (
-    BASE_MODEL_LAYERS,
     BATCH_RANGE,
     EPOCHS_RANGE,
     FOLDS_RANGE,
@@ -43,16 +42,20 @@ BALANCE_TARGET_RANGE = (1.0, 3.0)
 RecordStatusFilter = Literal["active", "included", "excluded", "trash"]
 
 # 문장 목록의 문제 거르기: 중복 · 라벨 충돌 · 짧은 문장 · 근접 중복 · 오라벨 의심(뒤 둘은 뜻 분석 결과)
-ProblemFilter = Literal["duplicate", "conflict", "short", "near_duplicate", "suspect"]
+# · 분할 누수(학습 · 평가 양쪽에 걸친 묶음)
+ProblemFilter = Literal["duplicate", "conflict", "short", "near_duplicate", "suspect", "split_leak"]
 
-# 여러 문장에 한 번에 하는 일
-BulkAction = Literal["exclude", "include", "trash", "restore", "set_label"]
+# 학습 · 평가 분할
+SplitName = Literal["train", "eval"]
+
+# 여러 문장에 한 번에 하는 일 (to_train · to_eval은 묶음째 옮긴다)
+BulkAction = Literal["exclude", "include", "trash", "restore", "set_label", "to_train", "to_eval"]
 
 # 진단 등급: 좋음 · 살펴볼 것 · 고칠 것
 Grade = Literal["good", "warn", "bad"]
 
 # 진단에서 찾은 문제 종류
-ProblemKind = Literal["imbalance", "duplicate", "conflict", "short"]
+ProblemKind = Literal["imbalance", "duplicate", "conflict", "short", "split_leak"]
 
 # 등급 경계를 견주는 방법: le(이하) · lt(미만)
 ThresholdOperator = Literal["le", "lt"]
@@ -190,6 +193,9 @@ class FieldMappingRead(BaseModel):
     # 라벨 열
     label: str | None
 
+    # 분할 열 (train · test …). 없으면 null
+    split: str | None = None
+
 
 class MappingSuggestCreate(BaseModel):
     """필드 맞춤 짐작 입력: 원본의 열 이름들."""
@@ -202,7 +208,7 @@ class MappingSuggestCreate(BaseModel):
 
 
 class FieldMappingCreate(BaseModel):
-    """가져올 때 쓸 필드 맞춤: 어느 열이 문장·라벨인지. 원본에 분할이 있어도 하나로 가져온다."""
+    """가져올 때 쓸 필드 맞춤: 어느 열이 문장 · 라벨 · 분할인지."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -211,6 +217,10 @@ class FieldMappingCreate(BaseModel):
 
     # 라벨 열 이름
     label: str = Field(min_length=1, max_length=COLUMN_NAME_MAX_LENGTH)
+
+    # 분할 열 이름 (선택). 값(train · test · validation …)으로 학습 · 평가를 정하고, 모르는 값 · 빈 칸은 규칙으로 나눈다.
+    # 허깅페이스의 여러 분할은 이 칸 없이도 분할 이름으로 정한다.
+    split: str | None = Field(default=None, min_length=1, max_length=COLUMN_NAME_MAX_LENGTH)
 
 
 class ImportCreate(SourceCreate):
@@ -289,6 +299,9 @@ class RecordRead(BaseModel):
 
     # 학습에서 뺀 이유: manual · duplicate. null이면 학습에 쓴다.
     exclude_reason: ExcludeReason | None
+
+    # 학습 · 평가 분할
+    split: SplitName
 
     # 휴지통에 있는지
     is_trashed: bool
@@ -430,6 +443,32 @@ class ShortRead(BaseModel):
 
     # 등급
     grade: Grade
+
+
+class SplitRead(BaseModel):
+    """학습 · 평가 분할: 쪽마다 문장 수 · 평가셋 몫 · 누수(한 묶음이 양쪽에 걸침)."""
+
+    # 쪽마다 문장 수 (휴지통 밖)
+    train: int
+    eval: int
+
+    # 평가셋 몫(%) 설정과 고를 수 있는 값
+    share: int
+    share_choices: list[int]
+
+    # 학습 · 평가 양쪽에 걸친 묶음(같은 글 · 근접 중복) 수와 그 문장 수
+    leak_groups: int
+    leak_records: int
+
+    # 등급: 누수가 있거나 평가셋이 비면 warn
+    grade: Grade
+
+
+class SplitResplit(BaseModel):
+    """다시 나누기 입력: 평가셋 몫(%)."""
+
+    # 평가셋 몫 (10 · 15 · 20)
+    share: int = Field(ge=1, le=50)
 
 
 class HistogramBinRead(BaseModel):
@@ -610,6 +649,9 @@ class OverviewRead(BaseModel):
 
     # 짧은 문장
     short: ShortRead
+
+    # 학습 · 평가 분할과 누수
+    split: SplitRead
 
     # 문장 길이 분포
     length_histogram: list[HistogramBinRead]
@@ -1046,10 +1088,7 @@ DEVICE_MAX_LENGTH = 16
 class TrainingSettingsInput(BaseModel):
     """사람이 직접 정한 학습 설정. 비운 칸(null)은 학습 도우미가 정한다."""
 
-    # 학습하는 위 층 수 (24는 전체 층)
-    unfreeze: int | None = Field(default=None, ge=1, le=BASE_MODEL_LAYERS)
-
-    # 학습률
+    # 학습률 (비우면 설정 찾기로 고른다)
     lr: float | None = Field(default=None, ge=LEARNING_RATE_RANGE[0], le=LEARNING_RATE_RANGE[1])
 
     # 최대 에폭 (검증 손실이 나빠지면 일찍 멈춘다)
@@ -1108,7 +1147,7 @@ class DeviceFitRead(BaseModel):
 class TrainingSettingsRead(BaseModel):
     """한 판을 학습하는 설정."""
 
-    # 학습하는 위 층 수 · 학습률 · 최대 에폭 · 배치 크기 · 최대 토큰 길이 · 겹 수
+    # 학습하는 층 수(늘 전체) · 학습률 · 최대 에폭 · 배치 크기 · 최대 토큰 길이 · 겹 수
     unfreeze: int
     lr: float
     epochs: int
@@ -1134,8 +1173,14 @@ class TrainingPlanRead(BaseModel):
     auto: TrainingSettingsRead
     manual: list[str]
 
-    # 장치마다 학습 도우미의 설정 (학습하는 층은 장치 메모리, 배치는 장치 종류에 따라 다르다)
+    # 장치마다 학습 도우미의 설정 (배치가 장치 종류에 따라 다르다)
     device_auto: dict[str, TrainingSettingsRead]
+
+    # 설정 찾기(학습률)에 드는 시간이 판 하나 어림의 몇 배인지. 학습률을 직접 정했으면 null(찾지 않음)
+    search_share: float | None
+
+    # 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
+    split_leaks: int
 
     # 직접 정할 때 고르는 값(층 · 학습률 · 겹)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
     choices: dict[str, list[float]]

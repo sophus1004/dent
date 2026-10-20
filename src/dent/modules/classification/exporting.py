@@ -3,17 +3,17 @@
 파일 자리 · 기록 · 내려받기 · 보관은 시스템(system/exports.py)이 한다.
 
 파일 모양
-- train_jsonl: 한 줄에 {"text", "label", "label_text", "source", "label_source", "group"}. label은 라벨 목록의 번호(0부터),
-  label_text는 라벨 이름이다(SetFit · 허깅페이스 datasets가 쓰는 칸 이름).
-- train_table: csv text · label · label_text (+ source · label_source · group, 고를 수 있다).
+- train_jsonl: 한 줄에 {"text", "label", "label_text", "split", "source", "label_source", "group"}. label은 라벨 목록의
+  번호(0부터), label_text는 라벨 이름이다(SetFit · 허깅페이스 datasets가 쓰는 칸 이름). split은 train · eval.
+- train_table: csv text · label · label_text · split (+ source · label_source · group, 고를 수 있다).
 - labels: json {"id2label": {"0": 이름}, "label2id": {이름: 0}} (transformers 모델 설정에 그대로 넣는다).
 라벨 번호는 학습에 쓰는 문장이 있는 라벨에 라벨 번호(만든 순)대로 0부터 매긴다. 넣을 출처를 골라도 번호는
 바뀌지 않아, 따로 만든 파일끼리도 번호가 같다.
-train · valid · test로 나누지 않는다. 학습에 쓰는 문장(학습 제외 · 휴지통 · 라벨 없음은 뺌)을 모두 넣고,
-출처 칸(original · synthetic)으로 도우미가 만든 새 문장을, 라벨 출처 칸(original · helper)으로 도우미가 바꾼
-라벨을 가를 수 있게 한다(학습 · 평가에서 AI가 손댄 것을 빼거나 따로 볼 수 있게).
+학습에 쓰는 문장(학습 제외 · 휴지통 · 라벨 없음은 뺌)을 모두 한 파일에 넣고, 데이터 쪽에서 정한 분할을 split 칸에 싣는다
+(받은 쪽이 split으로 학습 · 평가를 가른다). 출처 칸(original · synthetic)으로 도우미가 만든 새 문장을, 라벨 출처 칸
+(original · helper)으로 도우미가 바꾼 라벨을 가를 수 있게 한다(학습 · 평가에서 AI가 손댄 것을 빼거나 따로 볼 수 있게).
 묶음 칸(group)은 같은 글이거나 가장 최근 뜻 분석의 근접 중복 쌍으로 이어진 문장들의 대표 번호(가장 작은 문장 번호)다.
-받은 쪽이 학습 · 평가로 나눌 때 묶음 단위로 나누면(GroupShuffleSplit 등) 거의 같은 문장이 양쪽에 들어가지 않는다.
+분할을 다시 나눌 때 묶음 단위로 나누면(GroupShuffleSplit 등) 거의 같은 문장이 양쪽에 들어가지 않는다.
 심각이 남아도 막지 않는다. 미리 보기가 남은 심각 · 주의를 보인다.
 """
 
@@ -70,6 +70,9 @@ LABEL_SOURCE_HELPER = "helper"
 
 # 묶음 칸 이름 (같은 글 · 근접 중복으로 이어진 문장들의 대표 번호)
 GROUP_COLUMN = "group"
+
+# 분할 칸 이름 (train · eval, 데이터 쪽에서 정한 학습 · 평가)
+SPLIT_COLUMN = "split"
 
 # 파일을 쓸 때 DB에서 한 번에 받는 줄 수 (수백만 건을 한꺼번에 메모리에 올리지 않게)
 STREAM_BATCH = 5_000
@@ -233,7 +236,14 @@ def _source_filter(sources: list[str]) -> ColumnElement[bool]:
 def _rows_query(dataset_id: int, sources: list[str]) -> Any:
     # 번호 순으로 한 번 더 정렬해 파일이 늘 같게 한다.
     return (
-        select(Record.id, Record.text, Record.label_id, SOURCE_OF_RECORD, LABEL_SOURCE_OF_RECORD)
+        select(
+            Record.id,
+            Record.text,
+            Record.label_id,
+            SOURCE_OF_RECORD,
+            LABEL_SOURCE_OF_RECORD,
+            Record.split,
+        )
         .where(Record.dataset_id == dataset_id, IS_EXPORTABLE, _source_filter(sources))
         .order_by(Record.id)
     )
@@ -285,32 +295,33 @@ async def group_numbers(db: AsyncSession, *, dataset_id: int) -> dict[int, int]:
     return {record_id: lowest[grouped.find(text_hash)] for record_id, text_hash in members}
 
 
-# 내보낼 문장 한 줄: (글, 라벨 번호, 출처, 라벨 출처, 묶음 대표 번호)
-Row = tuple[str, int, str, str, int]
+# 내보낼 문장 한 줄: (글, 라벨 번호, 출처, 라벨 출처, 묶음 대표 번호, 분할)
+Row = tuple[str, int, str, str, int, str]
 
 
 async def _rows(
     db: AsyncSession, *, dataset_id: int, sources: list[str], groups: dict[int, int]
 ) -> AsyncIterator[Row]:
-    """내보낼 문장 (글, 라벨 번호, 출처, 라벨 출처, 묶음)을 번호 순으로 묶음마다 받아 하나씩 낸다."""
+    """내보낼 문장 (글, 라벨 번호, 출처, 라벨 출처, 묶음, 분할)을 번호 순으로 묶음마다 받아 하나씩 낸다."""
     result = await db.stream(
         _rows_query(dataset_id, sources).execution_options(yield_per=STREAM_BATCH)
     )
-    async for record_id, text, label_id, source, label_source in result:
-        yield text, label_id, source, label_source, groups.get(record_id, record_id)
+    async for record_id, text, label_id, source, label_source, split in result:
+        yield text, label_id, source, label_source, groups.get(record_id, record_id), split
 
 
 # ---------- 쓰기 ----------
 
 
 def _line(
-    text: str, *, label: tuple[int, str], source: str, label_source: str, group: int
+    text: str, *, label: tuple[int, str], source: str, label_source: str, group: int, split: str
 ) -> dict[str, Any]:
     number, name = label
     return {
         "text": text,
         "label": number,
         "label_text": name,
+        SPLIT_COLUMN: split,
         SOURCE_COLUMN: source,
         LABEL_SOURCE_COLUMN: label_source,
         GROUP_COLUMN: group,
@@ -323,13 +334,14 @@ async def _write_jsonl(
     count = 0
     # 줄바꿈은 OS와 상관없이 \n이다(Windows에서 \r\n이 되지 않게: 같은 데이터면 어느 PC에서나 같은 파일).
     with path.open("w", encoding="utf-8", newline="\n") as file:
-        async for text, label_id, source, label_source, group in rows:
+        async for text, label_id, source, label_source, group, split in rows:
             line = _line(
                 text,
                 label=labels[label_id],
                 source=source,
                 label_source=label_source,
                 group=group,
+                split=split,
             )
             file.write(json.dumps(line, ensure_ascii=False) + "\n")
             count += 1
@@ -347,11 +359,11 @@ async def _write_table(
     with path.open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
         source_columns = [SOURCE_COLUMN, LABEL_SOURCE_COLUMN, GROUP_COLUMN] if source_column else []
-        writer.writerow(["text", "label", "label_text", *source_columns])
-        async for text, label_id, source, label_source, group in rows:
+        writer.writerow(["text", "label", "label_text", SPLIT_COLUMN, *source_columns])
+        async for text, label_id, source, label_source, group, split in rows:
             number, name = labels[label_id]
             sources = [source, label_source, group] if source_column else []
-            writer.writerow([text, number, name, *sources])
+            writer.writerow([text, number, name, split, *sources])
             count += 1
     return {"records": count, "labels": len(labels)}
 
@@ -387,7 +399,7 @@ async def _preview_line(
     first = (await db.execute(_rows_query(dataset_id, data.sources).limit(1))).first()
     if first is None:
         return "—"
-    record_id, text, label_id, source, label_source = first
+    record_id, text, label_id, source, label_source, split = first
     clipped = text if len(text) <= PREVIEW_TEXT_LENGTH else text[:PREVIEW_TEXT_LENGTH] + "…"
     # 미리 보기는 묶음을 세지 않는다: 첫 줄은 번호가 가장 작아 묶음이 있어도 대개 그 대표다.
     line = _line(
@@ -396,5 +408,6 @@ async def _preview_line(
         source=source,
         label_source=label_source,
         group=record_id,
+        split=split,
     )
     return json.dumps(line, ensure_ascii=False)

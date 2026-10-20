@@ -1,4 +1,4 @@
-// 데이터 탭의 거르기 · 쪽 · 연 문장 · 보기. 모두 주소 뒤 ?에 둔다(?q=&label=&status=&problem=&model=&page=&record=&view=).
+// 데이터 탭의 거르기 · 쪽 · 연 문장 · 보기. 모두 주소 뒤 ?에 둔다(?q=&label=&status=&problem=&model=&split=&page=&record=&view=).
 // 그래서 새로고침해도, 뒤로·앞으로 가도 같은 화면이 나온다. 기본값(첫 쪽, 상태 전체 등)은 주소에 쓰지 않는다.
 import type { LocationQuery, LocationQueryRaw } from 'vue-router'
 
@@ -8,6 +8,7 @@ import type {
   RecordProblem,
   RecordQuery,
   RecordStatus,
+  SplitName,
 } from '@/modules/classification/types'
 
 // 한 쪽에 보이는 문장 수
@@ -25,13 +26,22 @@ export const STATUS_NAMES: Record<RecordStatus, string> = {
 
 // 문제 거르기. 한 번에 하나만 고른다(API가 하나만 받는다).
 // 근접 중복 · 오라벨 의심은 다 만든 뜻 분석의 결과다(없으면 0건).
-export const PROBLEMS: RecordProblem[] = ['duplicate', 'conflict', 'short', 'near_duplicate', 'suspect']
+// 분할 누수는 학습 · 평가 양쪽에 걸친 묶음(같은 글 · 근접 중복)의 문장이다.
+export const PROBLEMS: RecordProblem[] = ['duplicate', 'conflict', 'short', 'near_duplicate', 'suspect', 'split_leak']
 export const PROBLEM_NAMES: Record<RecordProblem, string> = {
   duplicate: '중복',
   conflict: '라벨 충돌',
   short: '짧은 문장',
   near_duplicate: '근접 중복',
   suspect: '오라벨 의심',
+  split_leak: '분할 누수',
+}
+
+// 학습 · 평가 분할 거르기
+export const SPLITS: SplitName[] = ['train', 'eval']
+export const SPLIT_NAMES: Record<SplitName, string> = {
+  train: '학습',
+  eval: '평가',
 }
 
 // 쓰는 모델이 틀린 문장의 칸 (학습 모드의 '틀린 것' · 세 칸에서 [데이터에서 열기]로 온다)
@@ -65,6 +75,8 @@ export interface DataFilters {
   problem: RecordProblem | null
   // 쓰는 모델이 틀린 문장의 칸. 없으면 null
   modelBucket: ModelBucket | null
+  // 학습 · 평가 한쪽. 없으면 null
+  split: SplitName | null
 }
 
 // 주소에서 읽은 데이터 탭의 모든 값
@@ -84,6 +96,7 @@ export const NO_FILTERS: DataFilters = {
   status: DEFAULT_STATUS,
   problem: null,
   modelBucket: null,
+  split: null,
 }
 
 /** 주소 뒤 ?를 읽는다. 모르는 값은 없는 것으로 본다. */
@@ -91,12 +104,14 @@ export function readDataQuery(query: LocationQuery): DataQuery {
   const status = text(query.status) as RecordStatus
   const problem = text(query.problem) as RecordProblem
   const modelBucket = text(query.model) as ModelBucket
+  const split = text(query.split) as SplitName
   return {
     q: text(query.q).trim(),
     labelId: positiveInt(query.label),
     status: STATUSES.includes(status) ? status : DEFAULT_STATUS,
     problem: PROBLEMS.includes(problem) ? problem : null,
     modelBucket: MODEL_BUCKETS.includes(modelBucket) ? modelBucket : null,
+    split: SPLITS.includes(split) ? split : null,
     page: positiveInt(query.page) ?? 1,
     recordId: positiveInt(query.record),
     view: text(query.view) === 'map' ? 'map' : DEFAULT_VIEW,
@@ -111,6 +126,7 @@ export function writeDataQuery(value: DataQuery): LocationQueryRaw {
   if (value.status !== DEFAULT_STATUS) query.status = value.status
   if (value.problem) query.problem = value.problem
   if (value.modelBucket) query.model = value.modelBucket
+  if (value.split) query.split = value.split
   if (value.page > 1) query.page = String(value.page)
   if (value.recordId !== null) query.record = String(value.recordId)
   if (value.view !== DEFAULT_VIEW) query.view = value.view
@@ -124,6 +140,7 @@ export function toRecordQuery(value: DataQuery): RecordQuery {
     label_id: value.labelId,
     problem: value.problem,
     model_bucket: value.modelBucket,
+    split: value.split,
     q: value.q || null,
     limit: PAGE_SIZE,
     offset: (value.page - 1) * PAGE_SIZE,
@@ -137,7 +154,8 @@ export function hasFilters(value: DataFilters): boolean {
     value.labelId === null &&
     value.status === DEFAULT_STATUS &&
     value.problem === null &&
-    value.modelBucket === null
+    value.modelBucket === null &&
+    value.split === null
   return !isDefault
 }
 
