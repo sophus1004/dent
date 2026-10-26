@@ -2,7 +2,7 @@
   곁 패널의 '계보' 칸: 넓은 계보 화면으로 들어가는 곳.
     학습한 모델  고른 판의 길(출발 모델 → … → 이 판, 판마다 처음부터 · 이어 학습 · 점수) · 자식 n · 같은 나무 판 n · [계보 보기 →]
     내장 모델    이 모델에서 학습한 판 n · 이어 학습 n · 데이터셋 n · [계보 보기 →]
-  [계보 보기]는 #/models/lineage?pick=(v:<판 번호> · r:<출발 모델>)로 간다. 계보는 부모(ModelPanel)가 읽어 넘긴다.
+  [계보 보기]는 #/models/lineage?tree=<출발 모델>&pick=(v:<판 번호> · r:<출발 모델>)로 간다. 계보는 부모(ModelPanel)가 읽어 넘긴다.
 -->
 <script setup lang="ts">
 import { ArrowRight, GitFork } from '@lucide/vue'
@@ -43,7 +43,11 @@ const tree = computed(() => {
     datasets: new Set(versions.map((item) => item.dataset_id)).size,
   }
 })
-const link = computed(() => ({ path: '/models/lineage', query: { pick: pickKey.value ?? undefined } }))
+// [계보 보기]: 이 판이 든 나무(길의 맨 위 출발 모델)를 열고 이 판을 고른다
+const link = computed(() => ({
+  path: '/models/lineage',
+  query: { tree: chain.value[0]?.root ?? props.repo ?? undefined, pick: pickKey.value ?? undefined },
+}))
 
 // 판이 어떻게 생겼는지 한 낱말: 출발 모델 · 처음부터(부모가 출발 모델) · 이어 학습
 function wayOf(row: LineageRow): string {

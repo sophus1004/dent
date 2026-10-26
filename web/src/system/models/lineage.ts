@@ -1,5 +1,7 @@
 // 계보 화면의 줄과 줄기. 판 · 접힌 판들 · 출발 모델을 새것부터 줄로 두고(출발 모델은 그 나무의 맨 아래),
 // 깃 그래프처럼 줄기(lane)를 매긴다. 선은 '가중치를 이어받음' 하나만이고 부모는 하나뿐이라 갈라지기만 한다.
+// 나무는 베이스 모델(출발 모델)마다 하나이고, 화면은 깃에서 저장소를 고르듯 나무 하나를 골라 본다.
+// 판이 든 나무는 부모를 따라 올라간 맨 위 판의 베이스 모델이다.
 // 처음부터 학습한 끝 판이 한 데이터셋에 여럿이면 한 줄로 접는다(쓰는 판 · 가장 좋은 판 · 고른 판 · 학습 중인 판은 접지 않는다).
 import type { LineageRead, LineageVersionRead } from '@/system/types'
 
@@ -21,7 +23,7 @@ export interface LineageRow {
 }
 
 export interface LineageFilter {
-  // 출발 모델 하나만(없으면 모든 나무)
+  // 보는 나무(출발 모델)
   root: string | null
   // 데이터셋 하나만
   datasetId: number | null
@@ -48,11 +50,55 @@ function timeOf(version: LineageVersionRead): number {
   return Date.parse(version.finished_at ?? version.created_at)
 }
 
+export interface TreeSummary {
+  // 출발 모델 이름 · 출처(builtin · other)
+  name: string
+  source: string
+  // 이 나무의 판 · 이어 학습한 판 · 데이터셋 · 쓰는 판 수
+  versions: number
+  continued: number
+  datasets: number
+  used: number
+}
+
+/** 판이 든 나무(출발 모델): 부모를 따라 올라간 맨 위 판의 베이스 모델. */
+export function treeOf(version: LineageVersionRead, byId: Map<number, LineageVersionRead>): string {
+  let current = version
+  const seen = new Set<number>([version.id])
+  while (current.parent_id !== null && byId.has(current.parent_id) && !seen.has(current.parent_id)) {
+    seen.add(current.parent_id)
+    current = byId.get(current.parent_id) as LineageVersionRead
+  }
+  return current.base_model
+}
+
+/** 나무마다 수, 판이 많은 나무부터(같으면 이름 순). 판이 없는 출발 모델은 뺀다. */
+export function treeSummaries(data: LineageRead): TreeSummary[] {
+  const byId = new Map(data.versions.map((version) => [version.id, version]))
+  const groups = new Map<string, LineageVersionRead[]>()
+  for (const version of data.versions) {
+    const tree = treeOf(version, byId)
+    groups.set(tree, [...(groups.get(tree) ?? []), version])
+  }
+  return [...groups]
+    .map(([name, versions]) => ({
+      name,
+      source: data.roots.find((root) => root.name === name)?.source ?? 'other',
+      versions: versions.length,
+      continued: versions.filter((version) => version.parent_id !== null).length,
+      datasets: new Set(versions.map((version) => version.dataset_id)).size,
+      used: versions.filter((version) => version.is_used).length,
+    }))
+    .sort((a, b) => b.versions - a.versions || a.name.localeCompare(b.name))
+}
+
 /** 판 · 접힌 판들 · 출발 모델 줄(차례 없음). expanded에 든 접힌 줄은 펼친다. */
 export function buildRows(data: LineageRead, picked: string | null, expanded: Set<string>, folding: boolean): LineageRow[] {
   const byId = new Map(data.versions.map((version) => [version.id, version]))
+  const trees = new Map(data.versions.map((version) => [version.id, treeOf(version, byId)]))
+  const treeName = (version: LineageVersionRead): string => trees.get(version.id) ?? version.base_model
   const parentKeyOf = (version: LineageVersionRead): string =>
-    version.parent_id !== null && byId.has(version.parent_id) ? versionKey(version.parent_id) : rootKey(version.base_model)
+    version.parent_id !== null && byId.has(version.parent_id) ? versionKey(version.parent_id) : rootKey(treeName(version))
   const withChildren = new Set(
     data.versions.filter((version) => version.parent_id !== null && byId.has(version.parent_id)).map((version) => version.parent_id as number),
   )
@@ -60,9 +106,9 @@ export function buildRows(data: LineageRead, picked: string | null, expanded: Se
   const buckets = new Map<string, LineageVersionRead[]>()
   for (const version of data.versions) {
     if (!folding) break
-    const isFromScratchEnd = parentKeyOf(version) === rootKey(version.base_model) && !withChildren.has(version.id)
+    const isFromScratchEnd = parentKeyOf(version) === rootKey(treeName(version)) && !withChildren.has(version.id)
     const isPlain = !version.is_used && !version.is_best && !ACTIVE_STATUSES.has(version.status) && versionKey(version.id) !== picked
-    const key = groupKey(version.base_model, version.dataset_id)
+    const key = groupKey(treeName(version), version.dataset_id)
     if (!isFromScratchEnd || !isPlain || expanded.has(key)) continue
     buckets.set(key, [...(buckets.get(key) ?? []), version])
   }
@@ -76,8 +122,8 @@ export function buildRows(data: LineageRead, picked: string | null, expanded: Se
     rows.push({
       key,
       kind: 'group',
-      parent: rootKey(first.base_model),
-      root: first.base_model,
+      parent: rootKey(treeName(first)),
+      root: treeName(first),
       version: null,
       members: [...members].sort((a, b) => a.number - b.number),
       time: Math.max(...members.map(timeOf)),
@@ -89,16 +135,16 @@ export function buildRows(data: LineageRead, picked: string | null, expanded: Se
       key: versionKey(version.id),
       kind: 'version',
       parent: parentKeyOf(version),
-      root: version.base_model,
+      root: treeName(version),
       version,
       members: [],
       time: timeOf(version),
     })
   }
-  for (const root of data.roots) {
-    const times = rows.filter((row) => row.root === root.name).map((row) => row.time)
+  for (const name of new Set(rows.map((row) => row.root))) {
+    const times = rows.filter((row) => row.root === name).map((row) => row.time)
     // 출발 모델은 그 나무의 가장 오래된 판 바로 아래
-    rows.push({ key: rootKey(root.name), kind: 'root', parent: null, root: root.name, version: null, members: [], time: Math.min(...times) - 1 })
+    rows.push({ key: rootKey(name), kind: 'root', parent: null, root: name, version: null, members: [], time: Math.min(...times) - 1 })
   }
   return rows
 }
@@ -161,8 +207,8 @@ export function visibleRows(rows: LineageRow[], filter: LineageFilter): LineageR
   for (const row of rows) {
     if (isMatch(row)) for (const key of ancestorsOf(row.key, byKey)) keep.add(key)
   }
-  const isFiltering = filter.root !== null || filter.datasetId !== null || query !== ''
-  if (!isFiltering) keep = new Set(rows.map((row) => row.key))
+  const isFiltering = filter.datasetId !== null || query !== ''
+  if (!isFiltering) keep = new Set(rows.filter((row) => filter.root === null || row.root === filter.root).map((row) => row.key))
   if (filter.focus !== null && byKey.has(filter.focus)) {
     const focus = new Set([...ancestorsOf(filter.focus, byKey), ...descendantsOf(filter.focus, rows)])
     keep = new Set([...keep].filter((key) => focus.has(key)))

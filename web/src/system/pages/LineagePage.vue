@@ -1,14 +1,16 @@
 <!--
-  모델 계보 (#/models/lineage?pick=…): 모든 판의 가중치 계보를 깃 그래프처럼 넓게 본다. 곁 패널의 [계보 보기]로 들어온다.
+  모델 계보 (#/models/lineage?tree=…&pick=…): 베이스 모델(나무) 하나의 가중치 계보를 깃 그래프처럼 넓게 본다.
+  깃에서 저장소를 고르듯 나무를 하나 골라 본다(모든 나무를 한꺼번에 보지 않는다). 곁 패널의 [계보 보기]로 들어온다.
     틀      열려 있는 동안 사이드바는 아이콘 줄로 접힌다(넓게 쓰는 화면, layout/rail.ts의 useWideScreen)
-    위      [← 모델] 계보 · 나무 n · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
-    거르기  나무(모든 나무 · 출발 모델마다) · 데이터셋 · 찾기 · [초점](고른 판의 조상 · 자손만) · [접기](처음부터 학습한 끝 판을 데이터셋마다 한 줄로) · [견주기]
+    위      [← 모델] 계보 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
+    거르기  데이터셋 · 찾기 · [초점](고른 판의 조상 · 자손만) · [접기](처음부터 학습한 끝 판을 데이터셋마다 한 줄로) · [견주기]
     본문    깃 그래프 표(LineageGraph) + 오른쪽 자세히(LineageDetail, 고른 줄이 있을 때) + 알림 줄
-  고른 줄은 주소 뒤 ?pick=(v:<판 번호> · r:<출발 모델>)에 둔다. 접힌 줄을 누르면 펼치고 그 가운데 가장 새 판을 고른다. Esc는 고르기를 푼다.
+  보는 나무는 ?tree=, 없으면 고른 판의 나무, 그것도 없으면 판이 가장 많은 나무. 고른 줄은 ?pick=(v:<판 번호> · r:<출발 모델>).
+  접힌 줄을 누르면 펼치고 그 가운데 가장 새 판을 고른다. Esc는 고르기를 푼다.
   GET /api/v1/models/lineage. 판 기록 지우기는 이 화면의 자세히에만 있다.
 -->
 <script setup lang="ts">
-import { ArrowLeft, Box, Crosshair, FoldVertical, GitCompareArrows, GitFork, Search } from '@lucide/vue'
+import { ArrowLeft, Box, Check, ChevronDown, Crosshair, FoldVertical, GitCompareArrows, GitFork, Search } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -24,6 +26,7 @@ import {
   buildRows,
   descendantsOf,
   rowMap,
+  treeSummaries,
   versionKey,
   visibleRows,
 } from '@/system/models/lineage'
@@ -31,12 +34,10 @@ import LineageDetail from '@/system/models/LineageDetail.vue'
 import LineageGraph from '@/system/models/LineageGraph.vue'
 import type { LineageRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/system/ui/dropdown-menu'
 import { Input } from '@/system/ui/input'
 import { NativeSelect } from '@/system/ui/native-select'
-import { Segmented, type SegmentedOption } from '@/system/ui/segmented'
 import { Skeleton } from '@/system/ui/skeleton'
-
-const ALL = 'all'
 
 useWideScreen()
 
@@ -45,7 +46,6 @@ const router = useRouter()
 
 const data = ref<LineageRead | null>(null)
 const error = ref<string | null>(null)
-const tree = ref<string>(ALL)
 const datasetId = ref<string | null>(null)
 const query = ref('')
 const focusing = ref(false)
@@ -57,10 +57,21 @@ const picked = computed(() => (typeof route.query.pick === 'string' ? route.quer
 
 const rows = computed(() => (data.value ? buildRows(data.value, picked.value, expanded.value, folding.value) : []))
 const byKey = computed(() => rowMap(rows.value))
-const pickedRow = computed(() => (picked.value ? byKey.value.get(picked.value) ?? null : null))
+// 주소의 고른 줄. 보는 나무에 든 것만 고른 줄로 친다(다른 나무의 판이면 고르지 않은 것으로).
+const pickCandidate = computed(() => (picked.value ? byKey.value.get(picked.value) ?? null : null))
+// 나무마다 수(판이 많은 나무부터) · 보는 나무: ?tree= → 고른 판의 나무 → 판이 가장 많은 나무
+const trees = computed(() => (data.value ? treeSummaries(data.value) : []))
+const tree = computed(() => {
+  const asked = typeof route.query.tree === 'string' ? route.query.tree : null
+  if (asked && trees.value.some((item) => item.name === asked)) return asked
+  return pickCandidate.value?.root ?? trees.value[0]?.name ?? null
+})
+const pickedRow = computed(() => (pickCandidate.value?.root === tree.value ? pickCandidate.value : null))
+const treeInfo = computed(() => trees.value.find((item) => item.name === tree.value) ?? null)
+
 const shown = computed(() =>
   visibleRows(rows.value, {
-    root: tree.value === ALL ? null : tree.value,
+    root: tree.value,
     datasetId: datasetId.value === null ? null : Number(datasetId.value),
     query: query.value,
     focus: focusing.value && pickedRow.value ? pickedRow.value.key : null,
@@ -70,27 +81,17 @@ const layout = computed(() => assignLanes(shown.value))
 const path = computed(() => new Set(pickedRow.value ? ancestorsOf(pickedRow.value.key, byKey.value) : []))
 const down = computed(() => (pickedRow.value ? descendantsOf(pickedRow.value.key, rows.value) : new Set<string>()))
 
-const summary = computed(() => {
-  const versions = data.value?.versions ?? []
-  return [
-    `나무 ${fmt(data.value?.roots.length ?? 0)}`,
-    `판 ${fmt(versions.length)}`,
-    `이어 학습 ${fmt(versions.filter((version) => version.parent_id !== null).length)}`,
-    `데이터셋 ${fmt(new Set(versions.map((version) => version.dataset_id)).size)}`,
-    `쓰는 판 ${fmt(versions.filter((version) => version.is_used).length)}`,
-  ].join(' · ')
-})
+function treeText(item: { versions: number; continued: number; datasets: number }): string {
+  return [`판 ${fmt(item.versions)}`, `이어 학습 ${fmt(item.continued)}`, `데이터셋 ${fmt(item.datasets)}`].join(' · ')
+}
 
-// 나무 고르기: 판이 많은 나무부터(같으면 이름 순)
-const treeOptions = computed<SegmentedOption<string>[]>(() => {
-  const count = (name: string): number => data.value?.versions.filter((version) => version.base_model === name).length ?? 0
-  const roots = [...(data.value?.roots ?? [])].sort((a, b) => count(b.name) - count(a.name) || a.name.localeCompare(b.name))
-  return [{ value: ALL, label: '모든 나무' }, ...roots.map((root) => ({ value: root.name, label: root.name.split('/').pop() ?? root.name }))]
-})
-
+// 이 나무의 데이터셋(거르기)
 const datasets = computed(() => {
   const seen = new Map<number, string>()
-  for (const version of data.value?.versions ?? []) seen.set(version.dataset_id, version.dataset_name)
+  for (const row of rows.value) {
+    if (row.root !== tree.value) continue
+    for (const version of row.version ? [row.version] : row.members) seen.set(version.dataset_id, version.dataset_name)
+  }
   return [...seen].sort((a, b) => a[1].localeCompare(b[1]))
 })
 
@@ -100,8 +101,16 @@ const backLink = computed(() => {
 })
 
 function pick(key: string | null): void {
-  void router.replace({ query: { ...route.query, pick: key ?? undefined } })
+  void router.replace({ query: { ...route.query, tree: tree.value ?? undefined, pick: key ?? undefined } })
   if (key === null) focusing.value = false
+}
+
+// 나무를 바꾸면 고르기 · 거르기를 비우고 그 나무의 출발 모델에서 본다
+function chooseTree(name: string): void {
+  datasetId.value = null
+  query.value = ''
+  focusing.value = false
+  void router.replace({ query: { tree: name, pick: undefined } })
 }
 
 // 접힌 줄을 누르면 펼치고 그 가운데 가장 새 판을 고른다(접힌 줄 열쇠는 펼치면 없어진다).
@@ -153,14 +162,33 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         <Button variant="quiet" size="sm" as-child>
           <RouterLink :to="backLink"><ArrowLeft />모델</RouterLink>
         </Button>
-        <span class="flex items-baseline gap-2">
-          <b class="text-title font-semibold">계보</b>
-          <span v-if="data" class="text-ui text-muted-foreground">{{ summary }}</span>
-        </span>
+        <b class="text-title font-semibold">계보</b>
+        <DropdownMenu v-if="tree">
+          <DropdownMenuTrigger as-child>
+            <Button variant="outline" class="max-w-full" data-action="lineage-tree" aria-label="베이스 모델 고르기">
+              <span class="text-muted-foreground">베이스</span>
+              <b class="truncate font-mono text-[12.5px] font-semibold">{{ tree }}</b>
+              <ChevronDown class="text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" class="max-h-80 min-w-72 overflow-y-auto">
+            <DropdownMenuLabel>베이스 모델</DropdownMenuLabel>
+            <DropdownMenuItem v-for="item in trees" :key="item.name" class="h-auto items-start py-1.5" :data-tree="item.name" @select="chooseTree(item.name)">
+              <Check class="mt-0.5 size-3.5 shrink-0" :class="item.name === tree ? 'text-primary' : 'invisible'" />
+              <span class="grid min-w-0 gap-0.5">
+                <span class="flex items-center gap-1.5">
+                  <b class="truncate font-mono text-[12.5px] font-semibold">{{ item.name }}</b>
+                  <span v-if="item.source === 'builtin'" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">내장</span>
+                </span>
+                <span class="text-meta text-muted-foreground">{{ treeText(item) }}</span>
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <span v-if="treeInfo" class="text-ui text-muted-foreground">{{ treeText(treeInfo) }} · 쓰는 판 {{ fmt(treeInfo.used) }}</span>
       </div>
 
       <div class="flex flex-wrap items-center gap-2" data-lineage-filters>
-        <Segmented v-model="tree" :options="treeOptions" label="나무" />
         <NativeSelect v-model="datasetId" class="w-48" aria-label="데이터셋">
           <option :value="null">데이터셋 전체</option>
           <option v-for="[id, name] in datasets" :key="id" :value="String(id)">{{ name }}</option>
