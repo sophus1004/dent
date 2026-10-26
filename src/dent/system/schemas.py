@@ -695,3 +695,177 @@ class ExportRead(BaseModel):
 
     # 파일을 지운 시각 (보관 기간이 지남)
     deleted_at: datetime | None
+
+
+# ---------- 모델 목록 (/api/v1/models) ----------
+
+# 정리 한 번에 고르는 열쇠 하나의 길이 상한 (storage 안 경로를 담는다)
+CLEANUP_KEY_MAX_LENGTH = 1024
+
+# 정리 한 번에 받는 열쇠 수 상한
+CLEANUP_MAX_KEYS = 500
+
+
+class ModelUseRead(BaseModel):
+    """모델을 쓰는 곳 하나."""
+
+    # 모듈 이름(예: classification). 모든 모듈이 같이 쓰는 연결이면 null
+    module: str | None
+
+    # 쓰는 일: 쓰는 모델 · 학습한 판 · 임베딩 연결 · Jev 연결 · 학습 베이스 · 길이 세기
+    role: str
+
+
+class ModelEntryRead(BaseModel):
+    """목록의 한 줄: 모델 하나(학습한 모델은 데이터셋 하나)."""
+
+    # 줄 열쇠: trained:<데이터셋> · builtin:<이름> · tokenizer:<폴더>
+    key: str
+
+    # 출처: trained · builtin · tokenizer
+    source: Literal["trained", "builtin", "tokenizer"]
+
+    # 보일 이름: 데이터셋 이름 · 허깅페이스 저장소
+    name: str
+
+    # 학습한 모델의 모듈 · 데이터셋. 아니면 null
+    module: str | None
+    dataset_id: int | None
+
+    # 쓰는 곳
+    uses: list[ModelUseRead]
+
+    # 이 PC(storage)에서 차지하는 크기(바이트)
+    size_bytes: int
+
+    # 마지막으로 바뀐 때. 모르면 null
+    last_at: datetime | None
+
+    # 학습한 모델: 판 수 · 쓰는 판 · 그 점수 · 가장 좋은 판 · 학습이 도는지
+    versions: int
+    used_number: int | None
+    used_score: float | None
+    best_number: int | None
+    running: bool
+
+    # 내장 모델 · 토크나이저: 상태(ready · folder · missing) · 저장소 · 커밋 · 폴더 · 파일 수 · 받을 크기
+    state: str
+    repo: str | None
+    revision: str | None
+    folder: str | None
+    file_count: int
+    total_bytes: int
+
+
+class ModelCatalogRead(BaseModel):
+    """모델 목록과 합계."""
+
+    entries: list[ModelEntryRead]
+
+    # 모두 더한 크기 · storage 디스크 여유 · 정리하면 비울 수 있는 크기(바이트)
+    total_bytes: int
+    free_bytes: int
+    cleanable_bytes: int
+
+
+class TrainedVersionRead(BaseModel):
+    """학습한 모델의 판 하나."""
+
+    # 판 번호(#n)와 상태
+    number: int
+    status: str
+
+    # 바탕 모델 · 장치
+    base_model: str
+    device: str
+
+    # 평가셋 점수(모듈의 주 지표) · 쓰는 판인지 · 가장 좋은 판인지 · 학습 도우미의 결정(유지 · 되돌림)
+    score: float | None
+    is_used: bool
+    is_best: bool
+    kept: bool | None
+
+    # 학습에 쓴 줄 수 · 평가셋 줄 수
+    train_count: int
+    eval_count: int
+
+    # 학습 설정(학습률 · 에폭 · 배치 · 최대 길이 · 폴드 …)과 걸린 초
+    settings: dict[str, Any]
+    seconds: float | None
+
+    # 파일 크기(바이트). 파일을 지웠으면 0 · 파일이 있는지
+    size_bytes: int
+    has_files: bool
+
+    # 만든 실행 번호
+    run_id: int | None
+
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class TrainedLineRead(BaseModel):
+    """데이터셋 하나의 판 줄."""
+
+    dataset_id: int
+    dataset_name: str
+    module: str
+
+    # 판들, 새것부터
+    versions: list[TrainedVersionRead]
+
+
+class CleanupItemRead(BaseModel):
+    """정리할 수 있는 것 하나."""
+
+    # 열쇠: version:<모델 번호> · folder:<storage 안 경로> · part:<storage 안 경로>
+    key: str
+    name: str
+    why: str
+    size_bytes: int
+
+
+class CleanupGroupRead(BaseModel):
+    """까닭이 같은 정리 묶음."""
+
+    # versions · folders · parts
+    key: str
+    title: str
+    items: list[CleanupItemRead]
+
+
+class ProtectedModelRead(BaseModel):
+    """지우지 않는 것 하나."""
+
+    name: str
+    why: str
+
+
+class CleanupPlanRead(BaseModel):
+    """정리할 수 있는 것과 지우지 않는 것."""
+
+    groups: list[CleanupGroupRead]
+    protected: list[ProtectedModelRead]
+
+    # 모두 더한 크기(바이트)
+    total_bytes: int
+
+
+class CleanupCreate(BaseModel):
+    """정리 입력: 지울 것의 열쇠들."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 지울 것의 열쇠(정리 계획의 key). 그사이 정리할 것이 아니게 된 열쇠는 건너뛴다.
+    keys: list[Annotated[str, Field(min_length=1, max_length=CLEANUP_KEY_MAX_LENGTH)]] = Field(
+        min_length=1, max_length=CLEANUP_MAX_KEYS
+    )
+
+
+class CleanupResultRead(BaseModel):
+    """정리한 결과."""
+
+    # 지운 것 수 · 비운 크기(바이트) · 건너뛴 수
+    removed: int
+    freed_bytes: int
+    skipped: int

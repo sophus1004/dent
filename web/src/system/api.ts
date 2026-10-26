@@ -1,9 +1,11 @@
 // 시스템 API를 부르는 함수: 올린 파일, 허깅페이스 미리 보기, 데이터셋 목록, 가져오기 기록, 작업, 작업 실행기, 내보낸 파일,
-// 외부 모델 연결.
+// 외부 모델 연결, 모델 목록.
 // 주소 하나에 함수 하나이고, 이름은 백엔드 라우터 함수와 같다. 모두 /api/v1 아래에 있다.
 // 실패하면 http.ts의 ApiError(한국어 문장)를 던진다. 모듈만의 API는 각 모듈의 api.ts에 있다.
 import { request, upload, type UploadOptions } from '@/system/http'
 import type {
+  CleanupPlanRead,
+  CleanupResultRead,
   ConnectionCheckRead,
   ConnectionRead,
   ConnectionRole,
@@ -20,6 +22,8 @@ import type {
   JobPageRead,
   JobQuery,
   JobRead,
+  ModelCatalogRead,
+  TrainedLineRead,
   WorkersRead,
 } from '@/system/types'
 
@@ -161,4 +165,26 @@ export function listHelperEvents(runId: number, after: number, signal?: AbortSig
 /** [멈추기]. 도우미는 다음 도구를 부르기 전에 멈춘다. 도는 중이 아니면 409. */
 export function stopHelperRun(runId: number): Promise<HelperRunRead> {
   return request('POST', `${BASE}/helper/runs/${runId}/stop`)
+}
+
+// ---------- 모델 목록 ----------
+
+/** 이 PC의 모델 목록(학습한 모델 · 내장 모델 · 토크나이저)과 합계. */
+export function getCatalog(signal?: AbortSignal): Promise<ModelCatalogRead> {
+  return request('GET', `${BASE}/models`, { signal })
+}
+
+/** 데이터셋 하나의 판 줄(새것부터). 데이터셋이 없으면 404. */
+export function getTrainedLine(datasetId: number, signal?: AbortSignal): Promise<TrainedLineRead> {
+  return request('GET', `${BASE}/models/trained/${datasetId}`, { signal })
+}
+
+/** 정리할 수 있는 것(까닭별 묶음)과 지우지 않는 것. */
+export function getCleanup(signal?: AbortSignal): Promise<CleanupPlanRead> {
+  return request('GET', `${BASE}/models/cleanup`, { signal })
+}
+
+/** 고른 것의 파일을 지운다(기록은 남는다). 그사이 정리할 것이 아니게 된 것은 건너뛴다. */
+export function runCleanup(keys: string[]): Promise<CleanupResultRead> {
+  return request('POST', `${BASE}/models/cleanup`, { body: { keys } })
 }

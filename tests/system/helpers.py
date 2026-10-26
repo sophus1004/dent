@@ -1,5 +1,5 @@
 """시스템 테스트 도우미: 파일 올리기와 올린 파일 상태, 테스트용 엑셀·Parquet 내용, 가짜 허깅페이스,
-가짜 외부 모델 서버(임베딩 · Jev). 임베딩은 연결 확인용(늘 같은 벡터)과 계산용(문장마다 다른 벡터) 두 가지다.
+가짜 외부 모델 서버(임베딩 · Jev), 학습한 모델 판 줄(make_trained_line). 임베딩은 연결 확인용(늘 같은 벡터)과 계산용(문장마다 다른 벡터) 두 가지다.
 
 모듈 테스트도 가져오기를 돌릴 때 이 도우미를 쓴다(원본을 읽는 것은 시스템의 일이므로).
 """
@@ -15,9 +15,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dent.system import training
 from dent.system import uploads as uploads_service
 from dent.system.config import get_settings
-from dent.system.models import File
+from dent.system.models import Dataset, File, TrainedModel, TrainingStatus
 from dent.system.schemas import FilePreviewRead
 
 # 가짜 허깅페이스의 저장소 이름과 뷰어 API 주소
@@ -359,3 +360,41 @@ def busy_transport(
     transport = httpx.MockTransport(handle)
     transport.busy_replies = busy_replies  # type: ignore[attr-defined]
     return transport
+
+
+# 학습한 모델 판 파일의 크기(바이트)
+FILE_BYTES = 10
+
+
+async def make_trained_line(
+    db_session: AsyncSession, name: str, specs: list[tuple[int, float, bool, bool]]
+) -> Dataset:
+    """데이터셋 하나와 판들: (번호, 점수, 쓰는 판, 파일 있음)."""
+    settings = get_settings()
+    dataset = Dataset(module="classification", name=name)
+    db_session.add(dataset)
+    await db_session.flush()
+    for number, score, used, has_files in specs:
+        folder = None
+        if has_files:
+            model_dir = (
+                training.model_folder(settings, dataset_id=dataset.id, number=number) / "model"
+            )
+            model_dir.mkdir(parents=True, exist_ok=True)
+            (model_dir / "model.safetensors").write_bytes(b"0" * FILE_BYTES)
+            folder = str(model_dir.relative_to(settings.storage_path))
+        db_session.add(
+            TrainedModel(
+                dataset_id=dataset.id,
+                module="classification",
+                number=number,
+                status=TrainingStatus.DONE,
+                base_model="BAAI/bge-m3",
+                device="cpu",
+                score=score,
+                is_used=used,
+                folder=folder,
+            )
+        )
+    await db_session.commit()
+    return dataset

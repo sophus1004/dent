@@ -43,6 +43,8 @@ export interface DentModule {
   jobKinds: Record<string, ModuleJobKind>
   // 이 모듈이 넣은 작업이 끝났을 때(완료 · 실패 · 멈춤) 부른다. 예: 가져오기가 끝나면 사이드바 목록을 다시 읽는다.
   onJobFinished?: (job: JobRead) => void
+  // 데이터셋의 학습한 모델을 보는 화면 주소(모델 화면의 [데이터셋]). 학습이 없는 모듈은 두지 않는다(데이터셋 첫 화면으로 간다).
+  modelsPath?: (datasetId: number) => string
 }
 
 const MODULES_KEY: InjectionKey<DentModule[]> = Symbol('dent-modules')

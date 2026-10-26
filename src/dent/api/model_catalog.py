@@ -1,0 +1,134 @@
+"""모델 목록 API (/api/v1/models): 이 PC의 모델(학습한 모델 · 내장 모델 · 토크나이저)을 한 곳에서 보고 파일을 정리한다.
+
+정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델 · 학습 중인 데이터셋은 지우지 않는다.
+"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dent.system import model_catalog as catalog_service
+from dent.system.config import get_settings
+from dent.system.db import get_db
+from dent.system.schemas import (
+    CleanupCreate,
+    CleanupGroupRead,
+    CleanupItemRead,
+    CleanupPlanRead,
+    CleanupResultRead,
+    ModelCatalogRead,
+    ModelEntryRead,
+    ModelUseRead,
+    ProtectedModelRead,
+    TrainedLineRead,
+    TrainedVersionRead,
+)
+
+router = APIRouter(prefix="/models", tags=["모델"])
+
+Db = Annotated[AsyncSession, Depends(get_db)]
+
+
+@router.get("")
+async def get_catalog(db: Db) -> ModelCatalogRead:
+    """모델 목록 · 모두 더한 크기 · 디스크 여유 · 정리하면 비울 크기."""
+    catalog = await catalog_service.list_catalog(db, settings=get_settings())
+    return ModelCatalogRead(
+        entries=[_entry_read(entry) for entry in catalog.entries],
+        total_bytes=catalog.total_bytes,
+        free_bytes=catalog.free_bytes,
+        cleanable_bytes=catalog.cleanable_bytes,
+    )
+
+
+@router.get("/trained/{dataset_id}")
+async def get_trained_line(dataset_id: int, db: Db) -> TrainedLineRead:
+    """데이터셋 하나의 판 줄(새것부터). 데이터셋이 없으면 404."""
+    line = await catalog_service.trained_line(db, settings=get_settings(), dataset_id=dataset_id)
+    return TrainedLineRead(
+        dataset_id=line.dataset.id,
+        dataset_name=line.dataset.name,
+        module=line.dataset.module,
+        versions=[_version_read(version) for version in line.versions],
+    )
+
+
+@router.get("/cleanup")
+async def get_cleanup(db: Db) -> CleanupPlanRead:
+    """정리할 수 있는 것(까닭별 묶음)과 지우지 않는 것."""
+    plan = await catalog_service.cleanup_plan(db, settings=get_settings())
+    return CleanupPlanRead(
+        groups=[
+            CleanupGroupRead(
+                key=group.key,
+                title=group.title,
+                items=[
+                    CleanupItemRead(
+                        key=item.key, name=item.name, why=item.why, size_bytes=item.size_bytes
+                    )
+                    for item in group.items
+                ],
+            )
+            for group in plan.groups
+        ],
+        protected=[ProtectedModelRead(name=name, why=why) for name, why in plan.protected],
+        total_bytes=sum(item.size_bytes for item in plan.items),
+    )
+
+
+@router.post("/cleanup")
+async def run_cleanup(data: CleanupCreate, db: Db) -> CleanupResultRead:
+    """고른 것의 파일을 지운다(기록은 남는다). 열쇠가 비었으면 422."""
+    result = await catalog_service.clean(db, settings=get_settings(), keys=data.keys)
+    return CleanupResultRead(
+        removed=result.removed, freed_bytes=result.freed_bytes, skipped=result.skipped
+    )
+
+
+def _entry_read(entry: catalog_service.ModelEntry) -> ModelEntryRead:
+    return ModelEntryRead(
+        key=entry.key,
+        source=entry.source,
+        name=entry.name,
+        module=entry.module,
+        dataset_id=entry.dataset_id,
+        uses=[ModelUseRead(module=use.module, role=use.role) for use in entry.uses],
+        size_bytes=entry.size_bytes,
+        last_at=entry.last_at,
+        versions=entry.versions,
+        used_number=entry.used_number,
+        used_score=entry.used_score,
+        best_number=entry.best_number,
+        running=entry.running,
+        state=entry.state,
+        repo=entry.repo,
+        revision=entry.revision,
+        folder=entry.folder,
+        file_count=entry.file_count,
+        total_bytes=entry.total_bytes,
+    )
+
+
+def _version_read(version: catalog_service.TrainedVersion) -> TrainedVersionRead:
+    model = version.model
+    seconds = (model.metrics or {}).get("seconds")
+    return TrainedVersionRead(
+        number=model.number,
+        status=model.status,
+        base_model=model.base_model,
+        device=model.device,
+        score=model.score,
+        is_used=model.is_used,
+        is_best=version.is_best,
+        kept=model.kept,
+        train_count=model.train_count,
+        eval_count=model.eval_count,
+        settings=model.settings or {},
+        seconds=float(seconds) if isinstance(seconds, (int, float)) else None,
+        size_bytes=version.size_bytes,
+        has_files=model.folder is not None,
+        run_id=model.run_id,
+        created_at=model.created_at,
+        finished_at=model.finished_at,
+    )

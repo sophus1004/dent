@@ -1,6 +1,7 @@
 <!--
   학습 준비 카드 (학습 모드 · 진행 탭의 처음 · [새 학습]): 사람은 방식 · 장치 · 시간을 고르고, 설정은 학습 도우미에 맡기거나 직접 정한다.
     방식  한 번 학습 · 자동 개선(학습 → 틀린 것 나누기 → 데이터 탓 고치기를 시간 안에서 되풀이)
+    베이스 모델  지금은 바탕 모델에서 처음부터 하나뿐(이어 학습 · 다른 모델 고르기는 아직) · [모델 화면]
     장치  이 PC의 장치마다 맞음(들어감 · 빠듯 · 안 들어감 · 느림) · 필요 / 여유 메모리 · 모델마다 어림. 학습 도우미가 권한 장치를 먼저 고른다.
           장치 표가 34rem보다 좁으면(도우미 창을 옆에 둘 때) 필요 / 여유 칸을 뺀다.
     시간  상한(10 · 30 · 60분 · 나아지지 않을 때까지). 나아지지 않으면 일찍 끝난다.
@@ -16,7 +17,7 @@
   [자동 개선 시작] → POST /classification/datasets/{id}/training. 시작할 수 없으면 까닭(blocked)을 보이고 버튼을 막는다.
 -->
 <script setup lang="ts">
-import { GraduationCap, LoaderCircle, OctagonAlert, Play } from '@lucide/vue'
+import { Box, GitBranchPlus, GraduationCap, LoaderCircle, OctagonAlert, Package, Play } from '@lucide/vue'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -238,6 +239,19 @@ function start(): void {
         <span class="text-meta text-muted-foreground">
           {{ mode === 'auto' ? '학습 → 틀린 것 나누기 → 데이터 탓 고치기를 시간 안에서 되풀이' : '모델 하나 · 데이터는 그대로' }}
         </span>
+      </span>
+    </div>
+
+    <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3" data-training-base>
+      <span class="pt-1 text-ui font-semibold text-muted-foreground">베이스 모델</span>
+      <span class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex h-8 items-center gap-2 rounded-md border border-border-strong bg-card px-2.5 text-ui shadow-(--shadow-xs)">
+          <Package class="size-3.5 text-muted-foreground" /><b class="font-mono text-[12.5px] font-semibold">{{ plan.base_model }}</b>
+          <span class="text-meta text-muted-foreground">처음부터</span>
+        </span>
+        <!-- 기능 미구현: 사용자와 함께 구현 -->
+        <Button variant="quiet" size="sm" data-todo="training-base-pick"><GitBranchPlus />이어 학습 · 다른 모델</Button>
+        <RouterLink to="/models" class="inline-flex items-center gap-1 text-meta font-semibold text-accent-foreground hover:underline"><Box class="size-3" />모델 화면</RouterLink>
       </span>
     </div>
 

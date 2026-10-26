@@ -452,3 +452,114 @@ export interface ExportRead {
   // 파일을 지운 시각 (보관 기간이 지남)
   deleted_at: string | null
 }
+
+// ---------- 모델 목록 (/api/v1/models) ----------
+
+// 모델을 쓰는 곳 하나. module이 null이면 모든 모듈이 같이 쓰는 연결
+export interface ModelUseRead {
+  module: string | null
+  // 쓰는 모델 · 학습한 판 · 임베딩 연결 · Jev 연결 · 학습 베이스 · 길이 세기
+  role: string
+}
+
+// 목록의 한 줄: 모델 하나(학습한 모델은 데이터셋 하나)
+export interface ModelEntryRead {
+  // trained:<데이터셋> · builtin:<이름> · tokenizer:<폴더>
+  key: string
+  source: 'trained' | 'builtin' | 'tokenizer'
+  // 데이터셋 이름 · 허깅페이스 저장소
+  name: string
+  module: string | null
+  dataset_id: number | null
+  uses: ModelUseRead[]
+  // 이 PC(storage)에서 차지하는 크기
+  size_bytes: number
+  last_at: string | null
+  // 학습한 모델: 판 수 · 쓰는 판 · 그 점수 · 가장 좋은 판 · 학습 중
+  versions: number
+  used_number: number | null
+  used_score: number | null
+  best_number: number | null
+  running: boolean
+  // 내장 모델 · 토크나이저: ready(받아 둠) · folder(이 PC 폴더) · missing(없음)
+  state: string
+  repo: string | null
+  revision: string | null
+  folder: string | null
+  file_count: number
+  // 받을 크기(내장 모델)
+  total_bytes: number
+}
+
+// GET /api/v1/models
+export interface ModelCatalogRead {
+  entries: ModelEntryRead[]
+  total_bytes: number
+  free_bytes: number
+  // 정리하면 비울 수 있는 크기
+  cleanable_bytes: number
+}
+
+// 학습한 모델의 판 하나
+export interface TrainedVersionRead {
+  number: number
+  status: string
+  base_model: string
+  device: string
+  // 평가셋 점수(모듈의 주 지표)
+  score: number | null
+  is_used: boolean
+  is_best: boolean
+  // 학습 도우미의 결정: 유지 · 되돌림 · 아직
+  kept: boolean | null
+  train_count: number
+  eval_count: number
+  // 학습 설정(lr · epochs · batch · max_len · folds …)
+  settings: Record<string, unknown>
+  seconds: number | null
+  size_bytes: number
+  has_files: boolean
+  run_id: number | null
+  created_at: string
+  finished_at: string | null
+}
+
+// GET /api/v1/models/trained/{dataset_id}
+export interface TrainedLineRead {
+  dataset_id: number
+  dataset_name: string
+  module: string
+  // 새것부터
+  versions: TrainedVersionRead[]
+}
+
+// 정리할 수 있는 것 하나
+export interface CleanupItemRead {
+  // version:<모델 번호> · folder:<경로> · part:<경로>
+  key: string
+  name: string
+  why: string
+  size_bytes: number
+}
+
+// 까닭이 같은 정리 묶음: versions · folders · parts
+export interface CleanupGroupRead {
+  key: string
+  title: string
+  items: CleanupItemRead[]
+}
+
+// GET /api/v1/models/cleanup
+export interface CleanupPlanRead {
+  groups: CleanupGroupRead[]
+  // 지우지 않는 것
+  protected: { name: string; why: string }[]
+  total_bytes: number
+}
+
+// POST /api/v1/models/cleanup의 답
+export interface CleanupResultRead {
+  removed: number
+  freed_bytes: number
+  skipped: number
+}

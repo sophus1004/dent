@@ -1,0 +1,554 @@
+"""모델 목록: 이 PC에 있는 모델을 한 곳에 모은다 — 학습한 모델 · 내장 모델 · 받은 토크나이저.
+
+목록의 한 줄은 모델 하나다. 학습한 모델은 데이터셋 하나가 한 줄이고(판 줄), 판 · 파일은 자세히에서 본다.
+정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델은 지우지 않고, 학습이 도는 데이터셋은 건드리지 않는다.
+고르는 것: 쓰지 않는 판의 파일, 학습이 남긴 폴더(기록이 없거나 파일을 지운 판 · 지운 데이터셋), 오래 멈춘 받다 만 파일(.part).
+"""
+
+import shutil
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dent.system import datasets as datasets_service
+from dent.system import embedded_models
+from dent.system import training as training_service
+from dent.system.config import Settings
+from dent.system.models import ConnectionRole, Dataset, Job, JobStatus, TrainedModel, TrainingStatus
+from dent.system.tokenizers import TOKENIZERS_DIR_NAME
+
+# 받다 만 파일(.part)을 멈춘 것으로 볼 시간(초). 받는 중인 파일은 계속 바뀌므로 그보다 오래 그대로면 멈춘 것이다.
+PART_STALE_S = 3600
+
+# 멈춘 시간을 시간 단위로 보인다
+SECONDS_PER_HOUR = 3600
+
+# 도는 학습: 이 데이터셋의 판 파일 · 폴더는 정리하지 않는다(학습 프로세스가 쓰는 중)
+ACTIVE_STATUSES = (TrainingStatus.QUEUED, TrainingStatus.RUNNING)
+
+# 데이터셋에 기다리거나 도는 작업이 있으면 그 데이터셋의 폴더도 건드리지 않는다
+# (판 기록이 생기기 전인 메모리 확인 · 설정 찾기도 작업 폴더를 쓴다)
+ACTIVE_JOB_STATUSES = (JobStatus.QUEUED, JobStatus.RUNNING)
+
+# 줄의 출처
+SOURCE_TRAINED = "trained"
+SOURCE_BUILTIN = "builtin"
+SOURCE_TOKENIZER = "tokenizer"
+
+# 내장 모델의 상태: 받아 둠(storage) · 이 PC 폴더에 있음 · 없음
+STATE_READY = "ready"
+STATE_FOLDER = "folder"
+STATE_MISSING = "missing"
+
+# 내장 모델 역할마다 쓰는 곳
+ROLE_USES = {ConnectionRole.EMBEDDING: "임베딩 연결", ConnectionRole.JEV: "Jev 연결"}
+BASE_USE = "학습 베이스"
+TOKENIZER_USE = "길이 세기"
+
+
+@dataclass
+class ModelUse:
+    """모델을 쓰는 곳 하나."""
+
+    # 모듈 이름(예: classification). 모든 모듈이 같이 쓰는 연결이면 None
+    module: str | None
+
+    # 쓰는 일: 쓰는 모델 · 임베딩 연결 · 학습 베이스 · 길이 세기 …
+    role: str
+
+
+@dataclass
+class ModelEntry:
+    """목록의 한 줄: 모델 하나."""
+
+    # 줄 열쇠: trained:<데이터셋> · builtin:<이름> · tokenizer:<폴더>
+    key: str
+
+    # 출처: trained · builtin · tokenizer
+    source: str
+
+    # 보일 이름: 데이터셋 이름 · 허깅페이스 저장소
+    name: str
+
+    # 학습한 모델의 모듈과 데이터셋. 아니면 None
+    module: str | None
+    dataset_id: int | None
+
+    # 쓰는 곳
+    uses: list[ModelUse]
+
+    # 이 PC에서 차지하는 크기(바이트)
+    size_bytes: int
+
+    # 마지막으로 바뀐 때(학습이 끝난 때 · 파일을 받은 때). 모르면 None
+    last_at: datetime | None
+
+    # 학습한 모델: 판 수 · 쓰는 판 · 그 점수 · 가장 좋은 판 · 학습이 도는지
+    versions: int = 0
+    used_number: int | None = None
+    used_score: float | None = None
+    best_number: int | None = None
+    running: bool = False
+
+    # 내장 모델 · 토크나이저: 상태 · 저장소 · 커밋 · 폴더 · 파일 수 · 받을 크기
+    state: str = ""
+    repo: str | None = None
+    revision: str | None = None
+    folder: str | None = None
+    file_count: int = 0
+    total_bytes: int = 0
+
+
+@dataclass
+class ModelCatalog:
+    """모델 목록과 합계."""
+
+    # 줄들: 학습한 모델(최근 학습 순) → 내장 모델 → 토크나이저
+    entries: list[ModelEntry]
+
+    # 모두 더한 크기 · storage 디스크의 여유 · 정리하면 비울 수 있는 크기(바이트)
+    total_bytes: int
+    free_bytes: int
+    cleanable_bytes: int
+
+
+@dataclass
+class TrainedVersion:
+    """학습한 모델의 판 하나(자세히)."""
+
+    model: TrainedModel
+
+    # 파일 크기(바이트). 파일을 지웠으면 0
+    size_bytes: int
+
+    # 데이터셋에서 점수가 가장 좋은 판인지
+    is_best: bool
+
+
+@dataclass
+class TrainedLine:
+    """데이터셋 하나의 판 줄(자세히)."""
+
+    dataset: Dataset
+
+    # 판들, 새것부터
+    versions: list[TrainedVersion]
+
+
+@dataclass
+class CleanupItem:
+    """정리할 수 있는 것 하나."""
+
+    # 열쇠: version:<모델 번호> · folder:<storage 안 경로> · part:<storage 안 경로>
+    key: str
+
+    # 보일 이름과 까닭
+    name: str
+    why: str
+
+    # 비울 크기(바이트)
+    size_bytes: int
+
+    # 지울 자리. 판이면 그 모델 기록도 함께 고친다
+    path: Path
+    model_id: int | None = None
+
+
+@dataclass
+class CleanupGroup:
+    """까닭이 같은 정리 묶음."""
+
+    # 묶음 열쇠: versions · folders · parts
+    key: str
+    title: str
+    items: list[CleanupItem] = field(default_factory=list)
+
+
+@dataclass
+class CleanupPlan:
+    """정리할 수 있는 것과 지우지 않는 것."""
+
+    groups: list[CleanupGroup]
+
+    # 지우지 않는 것: (이름, 까닭)
+    protected: list[tuple[str, str]]
+
+    @property
+    def items(self) -> list[CleanupItem]:
+        """묶음을 펼친 모든 것."""
+        return [item for group in self.groups for item in group.items]
+
+
+@dataclass
+class CleanupResult:
+    """정리한 결과."""
+
+    # 지운 것 수 · 비운 크기(바이트) · 고른 것 가운데 이미 정리할 것이 아니어서 건너뛴 수
+    removed: int
+    freed_bytes: int
+    skipped: int
+
+
+async def list_catalog(db: AsyncSession, *, settings: Settings) -> ModelCatalog:
+    """이 PC의 모델 목록과 합계."""
+    entries = [
+        *await _trained_entries(db, settings=settings),
+        *_builtin_entries(settings),
+        *_tokenizer_entries(settings),
+    ]
+    plan = await cleanup_plan(db, settings=settings)
+    return ModelCatalog(
+        entries=entries,
+        total_bytes=sum(entry.size_bytes for entry in entries),
+        free_bytes=_free_bytes(settings.storage_path),
+        cleanable_bytes=sum(item.size_bytes for item in plan.items),
+    )
+
+
+async def trained_line(db: AsyncSession, *, settings: Settings, dataset_id: int) -> TrainedLine:
+    """데이터셋 하나의 판 줄. 데이터셋이 없으면 NotFoundError."""
+    dataset = await datasets_service.get_dataset(db, dataset_id=dataset_id)
+    models = list(
+        await db.scalars(
+            select(TrainedModel)
+            .where(TrainedModel.dataset_id == dataset_id)
+            .order_by(TrainedModel.number.desc(), TrainedModel.id.desc())
+        )
+    )
+    best = _best_number(models)
+    versions = [
+        TrainedVersion(
+            model=model,
+            size_bytes=_model_bytes(settings, model),
+            is_best=best is not None and model.number == best,
+        )
+        for model in models
+    ]
+    return TrainedLine(dataset=dataset, versions=versions)
+
+
+async def cleanup_plan(db: AsyncSession, *, settings: Settings) -> CleanupPlan:
+    """정리할 수 있는 것(까닭별 묶음)과 지우지 않는 것."""
+    rows = list(
+        await db.execute(
+            select(TrainedModel, Dataset.name)
+            .join(Dataset, Dataset.id == TrainedModel.dataset_id)
+            .order_by(TrainedModel.dataset_id, TrainedModel.number.desc())
+        )
+    )
+    by_dataset: dict[int, list[TrainedModel]] = {}
+    names: dict[int, str] = {}
+    for model, name in rows:
+        by_dataset.setdefault(model.dataset_id, []).append(model)
+        names[model.dataset_id] = name
+    busy = {
+        dataset_id
+        for dataset_id, models in by_dataset.items()
+        if any(model.status in ACTIVE_STATUSES for model in models)
+    } | await _datasets_with_active_jobs(db)
+
+    versions = CleanupGroup(key="versions", title="쓰지 않는 판")
+    protected: list[tuple[str, str]] = []
+    for dataset_id, models in by_dataset.items():
+        best = _best_number(models)
+        used = next((model for model in models if model.is_used), None)
+        for model in models:
+            label = f"{names[dataset_id]} #{model.number}"
+            if model.folder is None:
+                continue
+            if model.is_used:
+                protected.append((label, "쓰는 판"))
+                continue
+            if model.number == best:
+                protected.append((label, "가장 좋은 판"))
+                continue
+            if dataset_id in busy:
+                protected.append((label, "학습 중"))
+                continue
+            why = f"#{used.number}이 쓰임" if used is not None else "쓰는 판 없음"
+            versions.items.append(
+                CleanupItem(
+                    key=f"version:{model.id}",
+                    name=label,
+                    why=why,
+                    size_bytes=_model_bytes(settings, model),
+                    path=training_service.model_folder(
+                        settings, dataset_id=dataset_id, number=model.number
+                    ),
+                    model_id=model.id,
+                )
+            )
+
+    folders = CleanupGroup(key="folders", title="학습이 남긴 폴더")
+    folders.items = await _leftover_folders(db, settings=settings, by_dataset=by_dataset, busy=busy)
+    parts = CleanupGroup(key="parts", title="받다 멈춘 파일")
+    parts.items = _stale_parts(settings)
+
+    for model in embedded_models.CATALOG.values():
+        if _builtin_state(settings, model)[0] != STATE_MISSING:
+            protected.append((model.repo, "내장 모델"))
+    groups = [group for group in (versions, folders, parts) if group.items]
+    return CleanupPlan(groups=groups, protected=protected)
+
+
+async def clean(db: AsyncSession, *, settings: Settings, keys: list[str]) -> CleanupResult:
+    """고른 것을 지운다. 그사이 정리할 것이 아니게 된 열쇠(쓰는 판이 됨 · 학습이 시작됨)는 건너뛴다. 커밋한다."""
+    wanted = set(keys)
+    plan = await cleanup_plan(db, settings=settings)
+    chosen = [item for item in plan.items if item.key in wanted]
+    freed = 0
+    for item in chosen:
+        freed += item.size_bytes
+        if item.path.is_dir():
+            shutil.rmtree(item.path, ignore_errors=True)
+        elif item.path.exists():
+            item.path.unlink(missing_ok=True)
+        if item.model_id is not None:
+            model = await db.get(TrainedModel, item.model_id)
+            if model is not None:
+                model.folder = None
+    await db.commit()
+    return CleanupResult(removed=len(chosen), freed_bytes=freed, skipped=len(wanted) - len(chosen))
+
+
+# ---------- 줄 만들기 ----------
+
+
+async def _trained_entries(db: AsyncSession, *, settings: Settings) -> list[ModelEntry]:
+    rows = list(
+        await db.execute(
+            select(TrainedModel, Dataset.name)
+            .join(Dataset, Dataset.id == TrainedModel.dataset_id)
+            .order_by(TrainedModel.dataset_id, TrainedModel.number.desc())
+        )
+    )
+    grouped: dict[int, tuple[str, list[TrainedModel]]] = {}
+    for model, name in rows:
+        grouped.setdefault(model.dataset_id, (name, []))[1].append(model)
+    entries = []
+    for dataset_id, (name, models) in grouped.items():
+        used = next((model for model in models if model.is_used), None)
+        finished = [model.finished_at or model.created_at for model in models]
+        module = models[0].module
+        uses = [ModelUse(module=module, role="쓰는 모델" if used is not None else "학습한 판")]
+        entries.append(
+            ModelEntry(
+                key=f"{SOURCE_TRAINED}:{dataset_id}",
+                source=SOURCE_TRAINED,
+                name=name,
+                module=module,
+                dataset_id=dataset_id,
+                uses=uses,
+                size_bytes=sum(_model_bytes(settings, model) for model in models),
+                last_at=max(finished) if finished else None,
+                versions=len(models),
+                used_number=used.number if used is not None else None,
+                used_score=used.score if used is not None else None,
+                best_number=_best_number(models),
+                running=any(model.status in ACTIVE_STATUSES for model in models),
+            )
+        )
+    # 최근에 학습한 데이터셋부터(같으면 데이터셋 번호 순)
+    entries.sort(
+        key=lambda entry: (
+            -(entry.last_at.timestamp() if entry.last_at else 0),
+            entry.dataset_id or 0,
+        )
+    )
+    return entries
+
+
+def _builtin_entries(settings: Settings) -> list[ModelEntry]:
+    entries = []
+    for model in embedded_models.CATALOG.values():
+        state, folder = _builtin_state(settings, model)
+        uses = [ModelUse(module=None, role=ROLE_USES[model.role])]
+        if model.key == training_service.BASE_MODEL_KEY:
+            uses.append(ModelUse(module=None, role=BASE_USE))
+        entries.append(
+            ModelEntry(
+                key=f"{SOURCE_BUILTIN}:{model.key}",
+                source=SOURCE_BUILTIN,
+                name=model.repo,
+                module=None,
+                dataset_id=None,
+                uses=uses,
+                # 이 PC 폴더에 있는 모델은 storage를 차지하지 않는다
+                size_bytes=model.total_bytes if state == STATE_READY else 0,
+                last_at=None,
+                running=embedded_models.chosen_model(model.role) is not None,
+                state=state,
+                repo=model.repo,
+                revision=model.revision,
+                folder=str(folder),
+                file_count=len(model.files),
+                total_bytes=model.total_bytes,
+            )
+        )
+    return entries
+
+
+def _tokenizer_entries(settings: Settings) -> list[ModelEntry]:
+    root = settings.embedded_models_path / TOKENIZERS_DIR_NAME
+    if not root.is_dir():
+        return []
+    entries = []
+    for folder in sorted(item for item in root.iterdir() if item.is_dir()):
+        files = [path for path in folder.rglob("*") if path.is_file()]
+        if not files:
+            continue
+        stamp = max(path.stat().st_mtime for path in files)
+        entries.append(
+            ModelEntry(
+                key=f"{SOURCE_TOKENIZER}:{folder.name}",
+                source=SOURCE_TOKENIZER,
+                name=folder.name.replace("--", "/"),
+                module=None,
+                dataset_id=None,
+                uses=[ModelUse(module=None, role=TOKENIZER_USE)],
+                size_bytes=sum(path.stat().st_size for path in files),
+                last_at=datetime.fromtimestamp(stamp).astimezone(),
+                state=STATE_READY,
+                folder=str(folder),
+                file_count=len(files),
+            )
+        )
+    return entries
+
+
+def _builtin_state(settings: Settings, model: embedded_models.EmbeddedModel) -> tuple[str, Path]:
+    """내장 모델의 상태와 폴더: 지난번에 고른 이 PC 폴더가 있으면 그것, 아니면 storage/models/<이름>."""
+    choice = embedded_models.load_last_choices(settings).get(model.role)
+    if choice is not None and choice.folder is not None:
+        folder = embedded_models.model_folder(settings, choice)
+        if embedded_models.layout_of(folder, model) is not None:
+            return STATE_FOLDER, folder
+    folder = settings.embedded_models_path / model.key
+    if embedded_models.layout_of(folder, model) is not None:
+        return STATE_READY, folder
+    return STATE_MISSING, folder
+
+
+# ---------- 정리 후보 ----------
+
+
+async def _leftover_folders(
+    db: AsyncSession,
+    *,
+    settings: Settings,
+    by_dataset: dict[int, list[TrainedModel]],
+    busy: set[int],
+) -> list[CleanupItem]:
+    """학습한 모델 폴더 가운데 기록이 가리키지 않는 것: 지운 데이터셋 · 기록이 없거나 파일을 지운 판 · 판 밖의 폴더."""
+    root = settings.embedded_models_path / training_service.TRAINED_DIR_NAME
+    if not root.is_dir():
+        return []
+    folder_ids = [
+        int(item.name) for item in root.iterdir() if item.is_dir() and item.name.isdigit()
+    ]
+    alive = (
+        set(await db.scalars(select(Dataset.id).where(Dataset.id.in_(folder_ids))))
+        if folder_ids
+        else set()
+    )
+    items = []
+    for dataset_dir in sorted(item for item in root.iterdir() if item.is_dir()):
+        if not dataset_dir.name.isdigit():
+            continue
+        dataset_id = int(dataset_dir.name)
+        if dataset_id not in alive:
+            items.append(
+                _folder_item(settings, dataset_dir, f"데이터셋 {dataset_id}", "지운 데이터셋")
+            )
+            continue
+        if dataset_id in busy:
+            continue
+        kept = {
+            model.number for model in by_dataset.get(dataset_id, []) if model.folder is not None
+        }
+        for child in sorted(item for item in dataset_dir.iterdir() if item.is_dir()):
+            is_kept_version = child.name.isdigit() and int(child.name) in kept
+            if is_kept_version:
+                continue
+            why = "파일을 지운 판" if child.name.isdigit() else "학습 중간 폴더"
+            items.append(
+                _folder_item(settings, child, f"데이터셋 {dataset_id} · {child.name}", why)
+            )
+    return items
+
+
+def _folder_item(settings: Settings, path: Path, name: str, why: str) -> CleanupItem:
+    relative = path.relative_to(settings.storage_path)
+    return CleanupItem(
+        key=f"folder:{relative.as_posix()}",
+        name=name,
+        why=why,
+        size_bytes=embedded_models.folder_bytes(path),
+        path=path,
+    )
+
+
+def _stale_parts(settings: Settings) -> list[CleanupItem]:
+    root = settings.embedded_models_path
+    if not root.is_dir():
+        return []
+    now = time.time()
+    items = []
+    for path in sorted(root.rglob(f"*{embedded_models.PART_SUFFIX}")):
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        idle = now - stat.st_mtime
+        if idle < PART_STALE_S:
+            continue
+        relative = path.relative_to(settings.storage_path)
+        items.append(
+            CleanupItem(
+                key=f"part:{relative.as_posix()}",
+                name=relative.as_posix(),
+                why=f"멈춘 지 {int(idle // SECONDS_PER_HOUR)}시간",
+                size_bytes=stat.st_size,
+                path=path,
+            )
+        )
+    return items
+
+
+# ---------- 작은 도움 ----------
+
+
+async def _datasets_with_active_jobs(db: AsyncSession) -> set[int]:
+    """기다리거나 도는 작업이 있는 데이터셋 번호."""
+    rows = await db.scalars(
+        select(Job.dataset_id)
+        .where(Job.status.in_(ACTIVE_JOB_STATUSES), Job.dataset_id.is_not(None))
+        .distinct()
+    )
+    return {int(dataset_id) for dataset_id in rows}
+
+
+def _best_number(models: list[TrainedModel]) -> int | None:
+    """점수가 가장 좋은 끝난 판 번호(같으면 나중 판). 없으면 None."""
+    scored = [
+        model for model in models if model.status == TrainingStatus.DONE and model.score is not None
+    ]
+    if not scored:
+        return None
+    return max(scored, key=lambda model: (model.score, model.number)).number
+
+
+def _model_bytes(settings: Settings, model: TrainedModel) -> int:
+    if model.folder is None:
+        return 0
+    return embedded_models.folder_bytes(settings.storage_path / model.folder)
+
+
+def _free_bytes(path: Path) -> int:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return 0

@@ -45,6 +45,8 @@ const classification: DentModule = {
     if (job.kind === 'import') void loadDatasets()
     if (job.kind === 'map') notifyAnalysisFinished(job)
   },
+  // 모델 화면의 [데이터셋]은 학습 모드의 모델 탭으로 간다.
+  modelsPath: (datasetId) => `/classification/${datasetId}/training/models`,
 }
 
 export default classification
