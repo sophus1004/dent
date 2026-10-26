@@ -407,6 +407,9 @@ class Dataset(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
+    # 마지막으로 매긴 학습한 모델 판 번호. 판 기록을 지워도 그 번호를 다시 쓰지 않게 따로 둔다.
+    last_model_number: Mapped[int] = mapped_column(Integer, server_default="0")
+
 
 class Import(Base):
     """가져오기 한 번의 기록. 어디서 무엇을 어떻게 가져왔고, 몇 줄을 넣고 몇 줄을 건너뛰었는지."""

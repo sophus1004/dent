@@ -869,3 +869,10 @@ class CleanupResultRead(BaseModel):
     removed: int
     freed_bytes: int
     skipped: int
+
+
+class ModelRemovedRead(BaseModel):
+    """모델 하나를 지운 결과."""
+
+    # 비운 크기(바이트)
+    freed_bytes: int

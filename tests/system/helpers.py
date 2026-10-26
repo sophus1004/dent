@@ -369,9 +369,10 @@ FILE_BYTES = 10
 async def make_trained_line(
     db_session: AsyncSession, name: str, specs: list[tuple[int, float, bool, bool]]
 ) -> Dataset:
-    """데이터셋 하나와 판들: (번호, 점수, 쓰는 판, 파일 있음)."""
+    """데이터셋 하나와 판들: (번호, 점수, 쓰는 판, 파일 있음). 마지막 판 번호도 학습이 매긴 것처럼 적는다."""
     settings = get_settings()
-    dataset = Dataset(module="classification", name=name)
+    last_number = max((number for number, *_ in specs), default=0)
+    dataset = Dataset(module="classification", name=name, last_model_number=last_number)
     db_session.add(dataset)
     await db_session.flush()
     for number, score, used, has_files in specs:

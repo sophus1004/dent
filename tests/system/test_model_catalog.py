@@ -1,12 +1,26 @@
 """모델 목록 테스트: 학습한 모델 줄(쓰는 판 · 가장 좋은 판 · 크기), 내장 모델 상태, 정리 계획(지우지 않는 것 · 남은 폴더 ·
-받다 멈춘 파일), 정리(파일만 지우고 기록은 남김 · 그사이 바뀐 것은 건너뜀)."""
+받다 멈춘 파일), 정리(파일만 지우고 기록은 남김 · 그사이 바뀐 것은 건너뜀),
+하나씩 바꾸기 · 지우기(쓰는 모델로 · 판 파일 · 판 기록 · 번호 다시 안 씀 · 받아 둔 내장 모델 · 토크나이저 · 막는 까닭)."""
 
+import json
 import os
 import time
 
-from dent.system import jobs, model_catalog, training
+import pytest
+from sqlalchemy import select
+
+from dent.system import embedded_models, jobs, model_catalog, tokenizers, training
 from dent.system.config import get_settings
-from dent.system.models import TrainedModel, TrainingStatus
+from dent.system.exceptions import ConflictError, NotFoundError
+from dent.system.models import (
+    ConnectionRole,
+    Dataset,
+    HelperRun,
+    HelperRunKind,
+    HelperRunStatus,
+    TrainedModel,
+    TrainingStatus,
+)
 from tests.system.helpers import FILE_BYTES, make_trained_line
 
 
@@ -168,3 +182,214 @@ async def test_cleanup_plan_skips_folders_of_a_dataset_with_a_waiting_or_running
     # 확인
     assert plan.items == []
     training.remove_dataset_models(settings, dataset_id=dataset.id)
+
+
+async def test_use_version_moves_the_used_mark(db_session):
+    # 준비
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+
+    # 실행
+    line = await model_catalog.use_version(
+        db_session, settings=get_settings(), dataset_id=dataset.id, number=1
+    )
+
+    # 확인
+    assert [(version.model.number, version.model.is_used) for version in line.versions] == [
+        (2, False),
+        (1, True),
+    ]
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_use_version_raises_conflict_when_the_version_is_not_done(db_session):
+    # 준비: #2는 멈춘 판
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
+    db_session.add(
+        TrainedModel(
+            dataset_id=dataset.id,
+            module="classification",
+            number=2,
+            status=TrainingStatus.STOPPED,
+            base_model="BAAI/bge-m3",
+            device="cpu",
+        )
+    )
+    await db_session.commit()
+
+    # 실행 · 확인
+    with pytest.raises(ConflictError):
+        await model_catalog.use_version(
+            db_session, settings=get_settings(), dataset_id=dataset.id, number=2
+        )
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_files_frees_bytes_and_keeps_the_record(db_session):
+    # 준비
+    settings = get_settings()
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+
+    # 실행
+    freed = await model_catalog.delete_version_files(
+        db_session, settings=settings, dataset_id=dataset.id, number=1
+    )
+
+    # 확인
+    assert freed == FILE_BYTES
+    assert not training.model_folder(settings, dataset_id=dataset.id, number=1).exists()
+    model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
+    assert (model.folder, model.score) == (None, 0.90)
+    training.remove_dataset_models(settings, dataset_id=dataset.id)
+
+
+async def test_delete_version_files_raises_conflict_when_the_version_is_used(db_session):
+    # 준비
+    settings = get_settings()
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
+
+    # 실행 · 확인
+    with pytest.raises(ConflictError):
+        await model_catalog.delete_version_files(
+            db_session, settings=settings, dataset_id=dataset.id, number=1
+        )
+    assert training.model_folder(settings, dataset_id=dataset.id, number=1).exists()
+    training.remove_dataset_models(settings, dataset_id=dataset.id)
+
+
+async def test_delete_version_raises_conflict_while_the_dataset_trains(db_session):
+    # 준비: 판 기록이 생기기 전의 학습 도우미 실행(메모리 확인 · 설정 찾기)
+    settings = get_settings()
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+    db_session.add(
+        HelperRun(
+            module="classification",
+            dataset_id=dataset.id,
+            status=HelperRunStatus.RUNNING,
+            kind=HelperRunKind.TRAINING,
+        )
+    )
+    await db_session.commit()
+
+    # 실행 · 확인
+    with pytest.raises(ConflictError):
+        await model_catalog.delete_version(
+            db_session, settings=settings, dataset_id=dataset.id, number=1
+        )
+    training.remove_dataset_models(settings, dataset_id=dataset.id)
+
+
+async def test_delete_version_removes_the_record_and_its_number_is_not_reused(db_session):
+    # 준비: 마지막 판 #3을 지운다
+    settings = get_settings()
+    dataset = await make_trained_line(
+        db_session,
+        "고객 문의",
+        [(1, 0.90, True, True), (2, 0.95, False, True), (3, 0.93, False, True)],
+    )
+    updated_at = dataset.updated_at
+
+    # 실행
+    freed = await model_catalog.delete_version(
+        db_session, settings=settings, dataset_id=dataset.id, number=3
+    )
+    number = await training.next_number(db_session, dataset_id=dataset.id)
+    await db_session.commit()
+
+    # 확인
+    assert freed == FILE_BYTES
+    numbers = [
+        model.number for model in await training.list_models(db_session, dataset_id=dataset.id)
+    ]
+    assert numbers == [2, 1]
+    assert number == 4
+    # 판 번호를 매겨도 데이터셋 수정 시각(뜻 분석 이후 바뀜)은 그대로다
+    stamp = await db_session.scalar(select(Dataset.updated_at).where(Dataset.id == dataset.id))
+    assert stamp == updated_at
+    training.remove_dataset_models(settings, dataset_id=dataset.id)
+
+
+async def test_delete_version_raises_not_found_when_the_number_is_missing(db_session):
+    # 준비
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
+
+    # 실행 · 확인
+    with pytest.raises(NotFoundError):
+        await model_catalog.delete_version(
+            db_session, settings=get_settings(), dataset_id=dataset.id, number=9
+        )
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_builtin_removes_downloaded_files_and_last_choice(db_session):
+    # 준비: 받아 둔 bge-m3(지난번에 '받아 둠'을 고름)
+    settings = get_settings()
+    folder = settings.embedded_models_path / "bge-m3"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "model.safetensors").write_bytes(b"0" * FILE_BYTES)
+    choice = embedded_models.ModelChoice(role=ConnectionRole.EMBEDDING, device="cpu")
+    embedded_models.save_choices(settings, {ConnectionRole.EMBEDDING: choice})
+
+    # 실행
+    freed = await model_catalog.delete_builtin(db_session, settings=settings, key="bge-m3")
+
+    # 확인: 다음에 실행할 때 묻지 않고 다시 받지 않게 '올리지 않음'
+    assert freed == FILE_BYTES
+    assert not folder.exists()
+    assert embedded_models.load_last_choices(settings) == {ConnectionRole.EMBEDDING: None}
+    (settings.embedded_models_path / embedded_models.CHOICES_NAME).unlink()
+
+
+async def test_delete_builtin_raises_conflict_when_chosen_in_this_run(
+    db_session, choose_embedded_models
+):
+    # 준비
+    choose_embedded_models(embedding="bge-m3")
+
+    # 실행 · 확인
+    with pytest.raises(ConflictError):
+        await model_catalog.delete_builtin(db_session, settings=get_settings(), key="bge-m3")
+
+
+async def test_delete_builtin_raises_not_found_for_an_unknown_model(db_session):
+    # 실행 · 확인
+    with pytest.raises(NotFoundError):
+        await model_catalog.delete_builtin(db_session, settings=get_settings(), key="없음")
+
+
+def test_delete_tokenizer_removes_files_but_keeps_a_download_in_progress():
+    # 준비
+    settings = get_settings()
+    path = tokenizers.tokenizer_path(settings, "Qwen/Qwen3-8B")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"model": {}}), encoding="utf-8")
+    partial = path.with_name(f"{path.name}.abc.part")
+    partial.write_bytes(b"0")
+
+    # 실행
+    freed = model_catalog.delete_tokenizer(settings, name="Qwen--Qwen3-8B")
+
+    # 확인
+    assert freed == len(json.dumps({"model": {}}))
+    assert not path.exists()
+    assert partial.exists()
+    partial.unlink()
+    path.parent.rmdir()
+
+
+@pytest.mark.parametrize("name", ["..", ".", "없음"])
+def test_delete_tokenizer_raises_not_found_outside_the_tokenizer_folder(name):
+    # 준비
+    settings = get_settings()
+    (settings.embedded_models_path / tokenizers.TOKENIZERS_DIR_NAME).mkdir(
+        parents=True, exist_ok=True
+    )
+
+    # 실행 · 확인
+    with pytest.raises(NotFoundError):
+        model_catalog.delete_tokenizer(settings, name=name)

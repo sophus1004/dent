@@ -20,6 +20,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -589,6 +590,27 @@ def folder_bytes(folder: Path) -> int:
     if not folder.is_dir():
         return 0
     return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+
+
+def remove_downloaded(settings: Settings, model: EmbeddedModel) -> int:
+    """storage/models/<이름>에 받아 둔 파일을 지운다(이 PC의 다른 폴더는 건드리지 않는다). 비운 바이트.
+
+    확인 기록도 지운다. 지난번에 받아 둔 것을 골랐으면 '올리지 않음'으로 바꾼다
+    (다음에 실행할 때 묻지 않고(-y) 수 GB를 다시 받지 않게).
+    """
+    folder = settings.embedded_models_path / model.key
+    freed = folder_bytes(folder)
+    shutil.rmtree(folder, ignore_errors=True)
+    records = _read_verified(settings)
+    if records.pop(_folder_key(folder), None) is not None:
+        path = settings.embedded_models_path / VERIFIED_NAME
+        path.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+    decided = load_last_choices(settings)
+    last = decided.get(model.role)
+    if last is not None and last.folder is None:
+        decided[model.role] = None
+        save_choices(settings, decided)
+    return freed
 
 
 # ---------- 모델 서버 상태 ----------

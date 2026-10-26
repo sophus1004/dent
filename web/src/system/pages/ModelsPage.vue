@@ -3,7 +3,8 @@
     결론    모델 n · 모두 n GB · 여유 n GB · 정리할 수 있음 n GB [정리]
     거르기  어디에 쓰나(전체 · 학습한 모델이 있는 모듈) · 찾기. 내장 모델은 모든 모듈이 쓰므로 늘 보인다.
     목록    출처 묶음(DENT에서 학습 · 내장 · 허깅페이스 토크나이저), 한 줄 = 이름 + 기본 하나(쓰는 판 · 점수) · 쓸 곳 · 크기 · 마지막
-    곁 패널 줄을 누르면 ModelPanel(판 버튼 · 이름: 값 · 파일 · 할 일). 연 줄은 주소 뒤 ?model=에 둔다. Esc로 닫는다.
+    곁 패널 줄을 누르면 ModelPanel(판 버튼 · 이름: 값 · 파일 · 할 일 · 지우기). 연 줄은 주소 뒤 ?model=에 둔다. Esc로 닫는다.
+            패널에서 바꾸거나 지우면 목록을 다시 읽고, 줄이 없어졌으면(마지막 판 기록 · 토크나이저를 지움) 패널을 닫는다.
 -->
 <script setup lang="ts">
 import { Box, Download, GraduationCap, Package, Plus, Search, Sparkles } from '@lucide/vue'
@@ -90,6 +91,8 @@ async function load(): Promise<void> {
   try {
     catalog.value = await getCatalog(controller.signal)
     error.value = null
+    const isGone = selectedKey.value !== null && !catalog.value.entries.some((entry) => entry.key === selectedKey.value)
+    if (isGone) select(null)
   } catch (failure) {
     if (!isAbortError(failure)) error.value = errorMessage(failure)
   }
@@ -173,6 +176,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       </section>
     </div>
 
-    <ModelPanel v-if="selected" :key="selected.key" :entry="selected" @close="select(null)" />
+    <ModelPanel v-if="selected" :key="selected.key" :entry="selected" @close="select(null)" @changed="load" />
   </div>
 </template>

@@ -1,4 +1,4 @@
-"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리, 규칙 위반(404 · 422)."""
+"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기, 규칙 위반(404 · 409 · 422)."""
 
 from fastapi import status
 
@@ -80,3 +80,121 @@ async def test_cleanup_returns_422_when_no_keys_are_given(client, db_session):
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_use_version_returns_the_line_with_the_new_used_version(client, db_session):
+    # 준비
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+
+    # 실행
+    response = await client.post(f"{API}/trained/{dataset.id}/1/use")
+
+    # 확인
+    assert response.status_code == status.HTTP_200_OK
+    used = [v["number"] for v in response.json()["versions"] if v["is_used"]]
+    assert used == [1]
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_use_version_returns_404_when_the_number_is_missing(client, db_session):
+    # 준비
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
+
+    # 실행
+    response = await client.post(f"{API}/trained/{dataset.id}/9/use")
+
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json() == {"detail": "학습한 모델을 찾을 수 없습니다."}
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_files_returns_freed_bytes(client, db_session):
+    # 준비
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/1/files")
+
+    # 확인
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {"freed_bytes": FILE_BYTES}
+    line = (await client.get(f"{API}/trained/{dataset.id}")).json()
+    assert [(v["number"], v["has_files"]) for v in line["versions"]] == [(2, True), (1, False)]
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_files_returns_409_when_the_version_is_used(client, db_session):
+    # 준비
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
+
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/1/files")
+
+    # 확인
+    assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json() == {
+        "detail": "쓰는 판입니다. 다른 판을 쓰는 모델로 둔 뒤 지울 수 있습니다."
+    }
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_removes_it_from_the_line(client, db_session):
+    # 준비
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/1")
+
+    # 확인
+    assert response.status_code == status.HTTP_200_OK
+    line = (await client.get(f"{API}/trained/{dataset.id}")).json()
+    assert [v["number"] for v in line["versions"]] == [2]
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_returns_404_when_the_number_is_missing(client, db_session):
+    # 준비
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
+
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/9")
+
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_builtin_returns_409_when_chosen_in_this_run(
+    client, db_session, choose_embedded_models
+):
+    # 준비
+    choose_embedded_models(jev="laya")
+
+    # 실행
+    response = await client.delete(f"{API}/builtin/laya")
+
+    # 확인
+    assert response.status_code == status.HTTP_409_CONFLICT
+
+
+async def test_delete_builtin_returns_404_for_an_unknown_model(client, db_session):
+    # 실행
+    response = await client.delete(f"{API}/builtin/없음")
+
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_delete_tokenizer_returns_404_when_missing(client, db_session):
+    # 실행
+    response = await client.delete(f"{API}/tokenizers/Qwen--없음")
+
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND

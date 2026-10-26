@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dent.system import datasets as datasets_service
 from dent.system import devices as devices_service
 from dent.system import embedded_models
 from dent.system.config import Settings
@@ -247,11 +248,23 @@ async def discard_orphan_models(db: AsyncSession, *, settings: Settings) -> int:
 
 
 async def next_number(db: AsyncSession, *, dataset_id: int) -> int:
-    """데이터셋의 다음 판 번호 (#1부터)."""
+    """데이터셋의 다음 판 번호 (#1부터). 지운 판의 번호는 다시 쓰지 않는다. 커밋은 부른 쪽이 한다."""
     last = await db.scalar(
         select(func.max(TrainedModel.number)).where(TrainedModel.dataset_id == dataset_id)
     )
-    return int(last or 0) + 1
+    number = await db.scalar(
+        update(Dataset)
+        .where(Dataset.id == dataset_id)
+        .values(
+            last_model_number=func.greatest(Dataset.last_model_number, int(last or 0)) + 1,
+            # 판 번호는 데이터가 아니다. 데이터셋 수정 시각(뜻 분석 이후 바뀜을 잰다)을 건드리지 않는다.
+            updated_at=Dataset.updated_at,
+        )
+        .returning(Dataset.last_model_number)
+    )
+    if number is None:
+        raise NotFoundError(datasets_service.DATASET_NOT_FOUND_MESSAGE)
+    return int(number)
 
 
 async def list_models(db: AsyncSession, *, dataset_id: int) -> list[TrainedModel]:

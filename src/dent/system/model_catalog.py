@@ -3,23 +3,37 @@
 목록의 한 줄은 모델 하나다. 학습한 모델은 데이터셋 하나가 한 줄이고(판 줄), 판 · 파일은 자세히에서 본다.
 정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델은 지우지 않고, 학습이 도는 데이터셋은 건드리지 않는다.
 고르는 것: 쓰지 않는 판의 파일, 학습이 남긴 폴더(기록이 없거나 파일을 지운 판 · 지운 데이터셋), 오래 멈춘 받다 만 파일(.part).
+
+하나씩 지우기는 사람이 고른 하나만 지운다: 판의 파일 · 판 기록(점수 · 예측까지) · 받아 둔 내장 모델 · 토크나이저.
+쓰는 판은 다른 판을 쓰는 모델로 둔 뒤에, 내장 모델은 이번 실행에 올리지 않았을 때만 지운다. 학습이 돌면 그 판 줄은 건드리지 않는다.
 """
 
+import contextlib
 import shutil
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.system import datasets as datasets_service
-from dent.system import embedded_models
+from dent.system import embedded_models, tokenizers
 from dent.system import training as training_service
 from dent.system.config import Settings
-from dent.system.models import ConnectionRole, Dataset, Job, JobStatus, TrainedModel, TrainingStatus
-from dent.system.tokenizers import TOKENIZERS_DIR_NAME
+from dent.system.exceptions import ConflictError, NotFoundError
+from dent.system.models import (
+    ConnectionRole,
+    Dataset,
+    HelperRun,
+    HelperRunKind,
+    HelperRunStatus,
+    Job,
+    JobStatus,
+    TrainedModel,
+    TrainingStatus,
+)
 
 # 받다 만 파일(.part)을 멈춘 것으로 볼 시간(초). 받는 중인 파일은 계속 바뀌므로 그보다 오래 그대로면 멈춘 것이다.
 PART_STALE_S = 3600
@@ -48,6 +62,16 @@ STATE_MISSING = "missing"
 ROLE_USES = {ConnectionRole.EMBEDDING: "임베딩 연결", ConnectionRole.JEV: "Jev 연결"}
 BASE_USE = "학습 베이스"
 TOKENIZER_USE = "길이 세기"
+
+TRAINING_BUSY_MESSAGE = "학습이 도는 동안은 이 데이터셋의 판을 지우거나 바꿀 수 없습니다."
+USED_VERSION_MESSAGE = "쓰는 판입니다. 다른 판을 쓰는 모델로 둔 뒤 지울 수 있습니다."
+NOT_DONE_MESSAGE = "다 학습한 판만 쓰는 모델로 둘 수 있습니다."
+BUILTIN_NOT_FOUND_MESSAGE = "내장 모델을 찾을 수 없습니다."
+BUILTIN_RUNNING_MESSAGE = (
+    "이번 실행에 올린 모델입니다. 실행할 때 '올리지 않음'을 고르면 지울 수 있습니다."
+)
+BASE_TRAINING_MESSAGE = "학습이 도는 동안은 베이스 모델을 지울 수 없습니다."
+TOKENIZER_NOT_FOUND_MESSAGE = "토크나이저를 찾을 수 없습니다."
 
 
 @dataclass
@@ -217,6 +241,8 @@ async def trained_line(db: AsyncSession, *, settings: Settings, dataset_id: int)
             select(TrainedModel)
             .where(TrainedModel.dataset_id == dataset_id)
             .order_by(TrainedModel.number.desc(), TrainedModel.id.desc())
+            # 쓰는 모델로 두기(UPDATE 문) 뒤에 읽어도 지금 값이 보이게
+            .execution_options(populate_existing=True)
         )
     )
     best = _best_number(models)
@@ -315,6 +341,134 @@ async def clean(db: AsyncSession, *, settings: Settings, keys: list[str]) -> Cle
     return CleanupResult(removed=len(chosen), freed_bytes=freed, skipped=len(wanted) - len(chosen))
 
 
+# ---------- 하나씩 바꾸기 · 지우기 ----------
+
+
+async def use_version(
+    db: AsyncSession, *, settings: Settings, dataset_id: int, number: int
+) -> TrainedLine:
+    """판을 쓰는 모델로 둔다. 데이터셋 · 판이 없으면 NotFoundError, 학습 중이거나 다 학습하지 않았으면 ConflictError."""
+    model = await _version(db, dataset_id=dataset_id, number=number)
+    if model.status != TrainingStatus.DONE:
+        raise ConflictError(NOT_DONE_MESSAGE)
+    await training_service.set_used(db, model=model)
+    await db.commit()
+    return await trained_line(db, settings=settings, dataset_id=dataset_id)
+
+
+async def delete_version_files(
+    db: AsyncSession, *, settings: Settings, dataset_id: int, number: int
+) -> int:
+    """판의 모델 파일만 지운다(기록 · 점수 · 예측은 남는다). 비운 바이트.
+
+    데이터셋 · 판이 없으면 NotFoundError, 학습 중이거나 쓰는 판이면 ConflictError. 이미 지웠으면 0.
+    """
+    model = await _removable_version(db, dataset_id=dataset_id, number=number)
+    freed = _remove_version_folder(settings, model)
+    model.folder = None
+    await db.commit()
+    return freed
+
+
+async def delete_version(
+    db: AsyncSession, *, settings: Settings, dataset_id: int, number: int
+) -> int:
+    """판 기록까지 지운다(점수 · 예측도 함께, 번호는 다시 쓰지 않는다). 비운 바이트.
+
+    데이터셋 · 판이 없으면 NotFoundError, 학습 중이거나 쓰는 판이면 ConflictError.
+    """
+    model = await _removable_version(db, dataset_id=dataset_id, number=number)
+    freed = _remove_version_folder(settings, model)
+    # 모듈의 예측 표는 판을 CASCADE로 참조한다. 시스템은 판 줄만 지운다.
+    await db.execute(delete(TrainedModel).where(TrainedModel.id == model.id))
+    await db.commit()
+    return freed
+
+
+async def delete_builtin(db: AsyncSession, *, settings: Settings, key: str) -> int:
+    """storage에 받아 둔 내장 모델 파일을 지운다(이 PC의 다른 폴더는 건드리지 않는다). 비운 바이트.
+
+    없는 모델이면 NotFoundError, 이번 실행에 올렸거나 베이스 모델인데 학습이 돌면 ConflictError.
+    """
+    model = embedded_models.CATALOG.get(key)
+    if model is None:
+        raise NotFoundError(BUILTIN_NOT_FOUND_MESSAGE)
+    if embedded_models.chosen_choice(model.role) is not None:
+        raise ConflictError(BUILTIN_RUNNING_MESSAGE)
+    is_base_model = key == training_service.BASE_MODEL_KEY
+    if is_base_model and await _training_active(db):
+        raise ConflictError(BASE_TRAINING_MESSAGE)
+    return embedded_models.remove_downloaded(settings, model)
+
+
+def delete_tokenizer(settings: Settings, *, name: str) -> int:
+    """받은 토크나이저(storage/models/tokenizers/<소유자--이름>)를 지운다. 비운 바이트. 없으면 NotFoundError.
+
+    받는 중인 파일(.part)은 받는 작업이 옮겨 넣으므로 건드리지 않는다. 지운 뒤 새로 세는 글은 글자 수로 어림한다.
+    """
+    root = settings.embedded_models_path / tokenizers.TOKENIZERS_DIR_NAME
+    folder = root / name
+    # 주소의 이름이 폴더 밖(.. 같은 것)을 가리키지 않게
+    is_child = name not in {"", ".", ".."} and Path(name).name == name
+    if not is_child or not folder.is_dir():
+        raise NotFoundError(TOKENIZER_NOT_FOUND_MESSAGE)
+    freed = 0
+    for path in folder.rglob("*"):
+        if path.is_file() and not path.name.endswith(embedded_models.PART_SUFFIX):
+            freed += path.stat().st_size
+            path.unlink(missing_ok=True)
+    # 받는 중인 파일이 남아 있으면 폴더는 그대로 둔다
+    with contextlib.suppress(OSError):
+        folder.rmdir()
+    tokenizers.load.cache_clear()
+    return freed
+
+
+async def _version(db: AsyncSession, *, dataset_id: int, number: int) -> TrainedModel:
+    """바꿀 수 있는 판. 데이터셋 · 판이 없으면 NotFoundError, 학습이 돌면 ConflictError."""
+    await datasets_service.get_dataset(db, dataset_id=dataset_id)
+    model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
+    if await _training_active(db, dataset_id=dataset_id):
+        raise ConflictError(TRAINING_BUSY_MESSAGE)
+    return model
+
+
+async def _removable_version(db: AsyncSession, *, dataset_id: int, number: int) -> TrainedModel:
+    """지울 수 있는 판. _version에 더해 쓰는 판이면 ConflictError."""
+    model = await _version(db, dataset_id=dataset_id, number=number)
+    if model.is_used:
+        raise ConflictError(USED_VERSION_MESSAGE)
+    return model
+
+
+def _remove_version_folder(settings: Settings, model: TrainedModel) -> int:
+    """판 폴더(모델 파일 · 학습 설정)를 지운다. 비운 바이트."""
+    folder = training_service.model_folder(
+        settings, dataset_id=model.dataset_id, number=model.number
+    )
+    freed = embedded_models.folder_bytes(folder)
+    shutil.rmtree(folder, ignore_errors=True)
+    return freed
+
+
+async def _training_active(db: AsyncSession, *, dataset_id: int | None = None) -> bool:
+    """학습이 기다리거나 도는지: 학습 도우미 실행 · 대기하거나 학습 중인 판. 데이터셋을 주지 않으면 어느 데이터셋이든.
+
+    판 기록이 생기기 전(메모리 확인 · 설정 찾기)에도 실행은 돈다. 학습은 앞 판의 점수 · 예측과 견주므로 그동안 판을 건드리지 않는다.
+    """
+    run_where = [
+        HelperRun.kind == HelperRunKind.TRAINING,
+        HelperRun.status == HelperRunStatus.RUNNING,
+    ]
+    model_where = [TrainedModel.status.in_(ACTIVE_STATUSES)]
+    if dataset_id is not None:
+        run_where.append(HelperRun.dataset_id == dataset_id)
+        model_where.append(TrainedModel.dataset_id == dataset_id)
+    running = await db.scalar(select(exists().where(*run_where)))
+    training = await db.scalar(select(exists().where(*model_where)))
+    return bool(running or training)
+
+
 # ---------- 줄 만들기 ----------
 
 
@@ -329,6 +483,7 @@ async def _trained_entries(db: AsyncSession, *, settings: Settings) -> list[Mode
     grouped: dict[int, tuple[str, list[TrainedModel]]] = {}
     for model, name in rows:
         grouped.setdefault(model.dataset_id, (name, []))[1].append(model)
+    training_runs = await _datasets_with_training_runs(db)
     entries = []
     for dataset_id, (name, models) in grouped.items():
         used = next((model for model in models if model.is_used), None)
@@ -349,7 +504,8 @@ async def _trained_entries(db: AsyncSession, *, settings: Settings) -> list[Mode
                 used_number=used.number if used is not None else None,
                 used_score=used.score if used is not None else None,
                 best_number=_best_number(models),
-                running=any(model.status in ACTIVE_STATUSES for model in models),
+                running=dataset_id in training_runs
+                or any(model.status in ACTIVE_STATUSES for model in models),
             )
         )
     # 최근에 학습한 데이터셋부터(같으면 데이터셋 번호 순)
@@ -393,7 +549,7 @@ def _builtin_entries(settings: Settings) -> list[ModelEntry]:
 
 
 def _tokenizer_entries(settings: Settings) -> list[ModelEntry]:
-    root = settings.embedded_models_path / TOKENIZERS_DIR_NAME
+    root = settings.embedded_models_path / tokenizers.TOKENIZERS_DIR_NAME
     if not root.is_dir():
         return []
     entries = []
@@ -519,6 +675,16 @@ def _stale_parts(settings: Settings) -> list[CleanupItem]:
 
 
 # ---------- 작은 도움 ----------
+
+
+async def _datasets_with_training_runs(db: AsyncSession) -> set[int]:
+    """학습 도우미가 도는 데이터셋 번호(판 기록이 생기기 전인 메모리 확인 · 설정 찾기도)."""
+    rows = await db.scalars(
+        select(HelperRun.dataset_id).where(
+            HelperRun.kind == HelperRunKind.TRAINING, HelperRun.status == HelperRunStatus.RUNNING
+        )
+    )
+    return {int(dataset_id) for dataset_id in rows}
 
 
 async def _datasets_with_active_jobs(db: AsyncSession) -> set[int]:

@@ -563,3 +563,8 @@ export interface CleanupResultRead {
   freed_bytes: number
   skipped: number
 }
+
+/** 모델 하나를 지운 결과. */
+export interface ModelRemovedRead {
+  freed_bytes: number
+}

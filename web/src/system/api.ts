@@ -23,6 +23,7 @@ import type {
   JobQuery,
   JobRead,
   ModelCatalogRead,
+  ModelRemovedRead,
   TrainedLineRead,
   WorkersRead,
 } from '@/system/types'
@@ -187,4 +188,29 @@ export function getCleanup(signal?: AbortSignal): Promise<CleanupPlanRead> {
 /** 고른 것의 파일을 지운다(기록은 남는다). 그사이 정리할 것이 아니게 된 것은 건너뛴다. */
 export function runCleanup(keys: string[]): Promise<CleanupResultRead> {
   return request('POST', `${BASE}/models/cleanup`, { body: { keys } })
+}
+
+/** 판을 쓰는 모델로 둔다. 학습 중이거나 다 학습하지 않았으면 409. 바뀐 판 줄을 돌려준다. */
+export function useVersion(datasetId: number, number: number): Promise<TrainedLineRead> {
+  return request('POST', `${BASE}/models/trained/${datasetId}/${number}/use`)
+}
+
+/** 판의 모델 파일만 지운다(기록 · 점수는 남음). 학습 중이거나 쓰는 판이면 409. */
+export function deleteVersionFiles(datasetId: number, number: number): Promise<ModelRemovedRead> {
+  return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}/files`)
+}
+
+/** 판 기록까지 지운다(점수 · 예측도). 학습 중이거나 쓰는 판이면 409. */
+export function deleteVersion(datasetId: number, number: number): Promise<ModelRemovedRead> {
+  return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}`)
+}
+
+/** 받아 둔 내장 모델 파일을 지운다. 이번 실행에 올렸거나 학습이 쓰는 중이면 409. */
+export function deleteBuiltin(key: string): Promise<ModelRemovedRead> {
+  return request('DELETE', `${BASE}/models/builtin/${encodeURIComponent(key)}`)
+}
+
+/** 받은 토크나이저를 지운다. */
+export function deleteTokenizer(name: string): Promise<ModelRemovedRead> {
+  return request('DELETE', `${BASE}/models/tokenizers/${encodeURIComponent(name)}`)
 }

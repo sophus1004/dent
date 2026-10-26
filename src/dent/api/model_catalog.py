@@ -1,6 +1,7 @@
 """모델 목록 API (/api/v1/models): 이 PC의 모델(학습한 모델 · 내장 모델 · 토크나이저)을 한 곳에서 보고 파일을 정리한다.
 
 정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델 · 학습 중인 데이터셋은 지우지 않는다.
+하나씩: 판을 쓰는 모델로 두기 · 판 파일 지우기 · 판 기록 지우기 · 받아 둔 내장 모델 지우기 · 토크나이저 지우기.
 """
 
 from typing import Annotated
@@ -19,6 +20,7 @@ from dent.system.schemas import (
     CleanupResultRead,
     ModelCatalogRead,
     ModelEntryRead,
+    ModelRemovedRead,
     ModelUseRead,
     ProtectedModelRead,
     TrainedLineRead,
@@ -46,12 +48,48 @@ async def get_catalog(db: Db) -> ModelCatalogRead:
 async def get_trained_line(dataset_id: int, db: Db) -> TrainedLineRead:
     """데이터셋 하나의 판 줄(새것부터). 데이터셋이 없으면 404."""
     line = await catalog_service.trained_line(db, settings=get_settings(), dataset_id=dataset_id)
-    return TrainedLineRead(
-        dataset_id=line.dataset.id,
-        dataset_name=line.dataset.name,
-        module=line.dataset.module,
-        versions=[_version_read(version) for version in line.versions],
+    return _line_read(line)
+
+
+@router.post("/trained/{dataset_id}/{number}/use")
+async def use_version(dataset_id: int, number: int, db: Db) -> TrainedLineRead:
+    """판을 쓰는 모델로 둔다. 없으면 404, 학습 중이거나 다 학습하지 않았으면 409."""
+    line = await catalog_service.use_version(
+        db, settings=get_settings(), dataset_id=dataset_id, number=number
     )
+    return _line_read(line)
+
+
+@router.delete("/trained/{dataset_id}/{number}/files")
+async def delete_version_files(dataset_id: int, number: int, db: Db) -> ModelRemovedRead:
+    """판의 모델 파일만 지운다(기록 · 점수는 남는다). 없으면 404, 학습 중이거나 쓰는 판이면 409."""
+    freed = await catalog_service.delete_version_files(
+        db, settings=get_settings(), dataset_id=dataset_id, number=number
+    )
+    return ModelRemovedRead(freed_bytes=freed)
+
+
+@router.delete("/trained/{dataset_id}/{number}")
+async def delete_version(dataset_id: int, number: int, db: Db) -> ModelRemovedRead:
+    """판 기록까지 지운다(점수 · 예측도). 없으면 404, 학습 중이거나 쓰는 판이면 409."""
+    freed = await catalog_service.delete_version(
+        db, settings=get_settings(), dataset_id=dataset_id, number=number
+    )
+    return ModelRemovedRead(freed_bytes=freed)
+
+
+@router.delete("/builtin/{key}")
+async def delete_builtin(key: str, db: Db) -> ModelRemovedRead:
+    """받아 둔 내장 모델 파일을 지운다. 없으면 404, 이번 실행에 올렸거나 학습이 쓰는 중이면 409."""
+    freed = await catalog_service.delete_builtin(db, settings=get_settings(), key=key)
+    return ModelRemovedRead(freed_bytes=freed)
+
+
+@router.delete("/tokenizers/{name}")
+async def delete_tokenizer(name: str) -> ModelRemovedRead:
+    """받은 토크나이저를 지운다. 없으면 404."""
+    freed = catalog_service.delete_tokenizer(get_settings(), name=name)
+    return ModelRemovedRead(freed_bytes=freed)
 
 
 @router.get("/cleanup")
@@ -107,6 +145,15 @@ def _entry_read(entry: catalog_service.ModelEntry) -> ModelEntryRead:
         folder=entry.folder,
         file_count=entry.file_count,
         total_bytes=entry.total_bytes,
+    )
+
+
+def _line_read(line: catalog_service.TrainedLine) -> TrainedLineRead:
+    return TrainedLineRead(
+        dataset_id=line.dataset.id,
+        dataset_name=line.dataset.name,
+        module=line.dataset.module,
+        versions=[_version_read(version) for version in line.versions],
     )
 
 

@@ -2,21 +2,39 @@
   모델 화면의 곁 패널: 고른 줄 하나의 자세한 것.
     학습한 모델   머리(이름 · 계보 한 줄 '베이스 → 이 모델') · 판 버튼(#1 · #2 … 쓰는 판에 표, 넘치면 옆으로) ·
                   고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 베이스 · 결정) · 파일(체크포인트 · 크기 · 지움) ·
-                  [이 판에서 이어 학습] [내려받기] [데이터셋]
-    내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행
-    토크나이저    이름 · 폴더 · 크기 · 받은 때
+                  [이 판에서 이어 학습] [쓰는 모델로] [내려받기] [데이터셋] · 지우기 [파일] [기록까지]
+    내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행 · 지우기 [파일](storage에 받아 둔 것만)
+    토크나이저    이름 · 폴더 · 크기 · 받은 때 · 지우기
   판 줄은 GET /api/v1/models/trained/{데이터셋}에서 읽는다. 처음 고른 판은 쓰는 판, 없으면 가장 새 판.
+  지우기는 확인 창(ModelDeleteDialog)을 거친다. 가장 좋은 판은 한 번 더 묻는다. 잠김: 쓰는 판(다른 판을 쓰는 모델로 두면 풀림) ·
+  학습 중 · 이번 실행에 올린 내장 모델 · 이 PC 폴더의 내장 모델(DENT가 지우지 않음). 바꾸면 changed를 알린다(목록을 다시 읽음).
 -->
 <script setup lang="ts">
-import { BadgeCheck, Download, FileBox, FileX, GitBranchPlus, GitFork, GraduationCap, Package, SquareArrowOutUpRight, X } from '@lucide/vue'
+import {
+  BadgeCheck,
+  Download,
+  FileBox,
+  FileX,
+  GitBranchPlus,
+  GitFork,
+  GraduationCap,
+  LoaderCircle,
+  Lock,
+  Package,
+  SquareArrowOutUpRight,
+  Trash2,
+  X,
+} from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { getTrainedLine } from '@/system/api'
+import { deleteBuiltin, deleteTokenizer, deleteVersion, deleteVersionFiles, getTrainedLine, useVersion } from '@/system/api'
 import { dateTimeText, fileSize, fmt, relativeTime } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import { useModules } from '@/system/module'
+import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { builtinState, keptText, scoreText, secondsText, settingsText } from '@/system/models/words'
+import { pushToast } from '@/system/toasts'
 import type { ModelEntryRead, TrainedLineRead, TrainedVersionRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
@@ -27,13 +45,22 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  changed: []
 }>()
+
+// 지우기 단추: 빨강 글자의 테두리 단추
+const DELETE_BUTTON_CLASS = 'text-danger-ink hover:text-danger-ink'
+
+type DeleteKind = 'files' | 'record' | 'builtin' | 'tokenizer'
 
 const modules = useModules()
 
 const line = ref<TrainedLineRead | null>(null)
 const error = ref<string | null>(null)
 const picked = ref<number | null>(null)
+const using = ref(false)
+const deleting = ref<DeleteKind | null>(null)
+const deleteOpen = ref(false)
 let controller: AbortController | null = null
 
 // 판 버튼은 오래된 판부터 왼쪽으로(#1 · #2 …)
@@ -48,26 +75,137 @@ const datasetLink = computed(() => {
   return module?.modelsPath?.(props.entry.dataset_id) ?? `/${props.entry.module}/${props.entry.dataset_id}`
 })
 
+// 판 지우기를 막는 까닭(잠김). 없으면 null
+const versionLock = computed(() => {
+  if (props.entry.running) return '학습 중 · 잠김'
+  if (version.value?.is_used) return '쓰는 판 · 잠김 · 다른 판을 쓰는 모델로 두면 풀림'
+  return null
+})
+
+// 내장 모델 지우기를 막는 까닭. storage에 받아 둔 것만 지운다.
+const builtinLock = computed(() => {
+  if (props.entry.state === 'folder') return '이 PC 폴더 · DENT가 지우지 않음'
+  if (props.entry.running) return '이번 실행에 올림 · 잠김'
+  return null
+})
+
+const canUse = computed(() => version.value !== null && version.value.status === 'done' && !version.value.is_used && !props.entry.running)
+
+// 확인 창의 제목 · 줄 · 한 번 더 묻기
+const deleteDialog = computed(() => {
+  const item = version.value
+  const kind = deleting.value
+  if (kind === 'files' && item) {
+    return {
+      title: `#${item.number} 파일 지우기`,
+      rows: [
+        { name: '지움', value: `모델 파일 · ${fileSize(item.size_bytes)}` },
+        { name: '그대로', value: '기록 · 점수 · 예측' },
+      ],
+      ack: item.is_best ? `가장 좋은 판 · ${scoreText(item.score)}` : null,
+    }
+  }
+  if (kind === 'record' && item) {
+    return {
+      title: `#${item.number} 기록 지우기`,
+      rows: [
+        { name: '지움', value: ['기록 · 점수 · 예측', item.has_files ? `파일 ${fileSize(item.size_bytes)}` : null].filter(Boolean).join(' · ') },
+        { name: '번호', value: `#${item.number} 다시 쓰지 않음` },
+        { name: '그대로', value: '다른 판 · 데이터' },
+      ],
+      ack: item.is_best ? `가장 좋은 판 · ${scoreText(item.score)}` : null,
+    }
+  }
+  if (kind === 'builtin') {
+    return {
+      title: '내장 모델 파일 지우기',
+      rows: [
+        { name: '지움', value: `${props.entry.name} · 받아 둔 파일 ${fileSize(props.entry.size_bytes)}` },
+        { name: '다음 실행', value: '올리지 않음 · 받으려면 실행할 때 고름' },
+        { name: '그대로', value: '이 PC의 다른 폴더' },
+      ],
+      ack: null,
+    }
+  }
+  return {
+    title: '토크나이저 지우기',
+    rows: [
+      { name: '지움', value: `${props.entry.name} · ${fileSize(props.entry.size_bytes)}` },
+      { name: '그대로', value: '잰 토큰 수' },
+      { name: '새로 세는 글', value: '글자 수 어림' },
+    ],
+    ack: null,
+  }
+})
+
 watch(
   () => props.entry.key,
   () => void load(),
   { immediate: true },
 )
 
-async function load(): Promise<void> {
+async function load(keep: number | null = null): Promise<void> {
   controller?.abort()
-  line.value = null
+  if (keep === null) {
+    line.value = null
+    picked.value = null
+  }
   error.value = null
-  picked.value = null
   if (props.entry.source !== 'trained' || props.entry.dataset_id === null) return
   controller = new AbortController()
   try {
-    const read = await getTrainedLine(props.entry.dataset_id, controller.signal)
-    line.value = read
-    picked.value = read.versions.find((item) => item.is_used)?.number ?? read.versions[0]?.number ?? null
+    show(await getTrainedLine(props.entry.dataset_id, controller.signal), keep)
   } catch (failure) {
     if (!isAbortError(failure)) error.value = errorMessage(failure)
   }
+}
+
+// 판 줄을 보이고 판을 고른다: 남아 있으면 그 판, 아니면 쓰는 판, 없으면 가장 새 판
+function show(read: TrainedLineRead, keep: number | null): void {
+  line.value = read
+  const kept = read.versions.find((item) => item.number === keep)
+  picked.value = kept?.number ?? read.versions.find((item) => item.is_used)?.number ?? read.versions[0]?.number ?? null
+}
+
+async function use(): Promise<void> {
+  const item = version.value
+  if (!item || props.entry.dataset_id === null || using.value) return
+  using.value = true
+  try {
+    show(await useVersion(props.entry.dataset_id, item.number), item.number)
+    pushToast({ tone: 'done', title: `쓰는 모델 #${item.number}`, detail: props.entry.name, actions: [] })
+    emit('changed')
+  } catch (failure) {
+    pushToast({ tone: 'fail', title: '쓰는 모델로 두지 못함', detail: errorMessage(failure), actions: [] })
+  } finally {
+    using.value = false
+  }
+}
+
+function ask(kind: DeleteKind): void {
+  deleting.value = kind
+  deleteOpen.value = true
+}
+
+// 확인 창의 [지우기]: 지우고 알린 뒤 다시 읽는다. 실패하면 창이 까닭을 보인다.
+async function remove(): Promise<void> {
+  const kind = deleting.value
+  const item = version.value
+  const datasetId = props.entry.dataset_id
+  let freed = 0
+  let detail = props.entry.name
+  if ((kind === 'files' || kind === 'record') && item && datasetId !== null) {
+    const removed = kind === 'files' ? await deleteVersionFiles(datasetId, item.number) : await deleteVersion(datasetId, item.number)
+    freed = removed.freed_bytes
+    detail = `${props.entry.name} #${item.number} · ${kind === 'files' ? '파일' : '기록'}`
+    await load(kind === 'files' ? item.number : null)
+  } else if (kind === 'builtin') {
+    freed = (await deleteBuiltin(props.entry.key.slice('builtin:'.length))).freed_bytes
+  } else if (kind === 'tokenizer') {
+    freed = (await deleteTokenizer(props.entry.key.slice('tokenizer:'.length))).freed_bytes
+  }
+  pushToast({ tone: 'done', title: `비움 ${fileSize(freed)}`, detail, actions: [] })
+  emit('changed')
 }
 </script>
 
@@ -154,13 +292,31 @@ async function load(): Promise<void> {
             <!-- 기능 미구현: 사용자와 함께 구현 -->
             <Button size="sm" data-todo="model-continue" :disabled="!version?.has_files"><GitBranchPlus />#{{ picked }}에서 이어 학습</Button>
             <div class="grid grid-cols-2 gap-1.5">
+              <Button variant="outline" size="sm" :disabled="!canUse || using" data-action="model-use" @click="use">
+                <LoaderCircle v-if="using" class="animate-spin" /><BadgeCheck v-else />{{ version?.is_used ? '쓰는 중' : '쓰는 모델로' }}
+              </Button>
               <!-- 기능 미구현: 사용자와 함께 구현 -->
               <Button variant="outline" size="sm" data-todo="model-download" :disabled="!version?.has_files"><Download />내려받기</Button>
-              <Button v-if="datasetLink" variant="outline" size="sm" as-child>
-                <RouterLink :to="datasetLink"><SquareArrowOutUpRight />데이터셋</RouterLink>
+            </div>
+            <Button v-if="datasetLink" variant="outline" size="sm" as-child>
+              <RouterLink :to="datasetLink"><SquareArrowOutUpRight />데이터셋</RouterLink>
+            </Button>
+          </div>
+
+          <section v-if="version" class="mx-4 border-t pt-3" data-version-delete>
+            <div class="mb-1.5 text-meta font-semibold text-muted-foreground">지우기</div>
+            <div v-if="versionLock" class="flex items-center gap-1.5 text-meta text-muted-foreground" data-delete-lock>
+              <Lock class="size-3.5 shrink-0" />{{ versionLock }}
+            </div>
+            <div v-else class="grid grid-cols-2 gap-1.5">
+              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" :disabled="!version.has_files" data-action="model-delete-files" @click="ask('files')">
+                <Trash2 />파일{{ version.has_files ? ` ${fileSize(version.size_bytes)}` : ' 없음' }}
+              </Button>
+              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" data-action="model-delete-record" @click="ask('record')">
+                <FileX />기록까지
               </Button>
             </div>
-          </div>
+          </section>
         </template>
       </template>
 
@@ -186,9 +342,18 @@ async function load(): Promise<void> {
           <dd class="m-0 text-muted-foreground">uv run dent · 실행할 때 고름</dd>
         </template>
       </dl>
+      <section v-if="entry.source === 'builtin' && entry.state !== 'missing'" class="mx-4 border-t pt-3" data-builtin-delete>
+        <div class="mb-1.5 text-meta font-semibold text-muted-foreground">지우기</div>
+        <div v-if="builtinLock" class="flex items-center gap-1.5 text-meta text-muted-foreground" data-delete-lock>
+          <Lock class="size-3.5 shrink-0" />{{ builtinLock }}
+        </div>
+        <Button v-else variant="outline" size="sm" class="w-full" :class="DELETE_BUTTON_CLASS" data-action="model-delete-builtin" @click="ask('builtin')">
+          <Trash2 />파일 {{ fileSize(entry.size_bytes) }}
+        </Button>
+      </section>
 
       <!-- 토크나이저 -->
-      <dl v-else class="m-0 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-4 text-ui" data-tokenizer-facts>
+      <dl v-if="entry.source === 'tokenizer'" class="m-0 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-4 text-ui" data-tokenizer-facts>
         <dt class="text-muted-foreground">쓰는 곳</dt>
         <dd class="m-0 font-semibold">길이 세기 · 학습할 모델</dd>
         <dt class="text-muted-foreground">파일</dt>
@@ -198,6 +363,20 @@ async function load(): Promise<void> {
         <dt class="text-muted-foreground">폴더</dt>
         <dd class="m-0 font-mono text-[12px] break-all">{{ entry.folder }}</dd>
       </dl>
+      <section v-if="entry.source === 'tokenizer'" class="mx-4 border-t pt-3" data-tokenizer-delete>
+        <div class="mb-1.5 text-meta font-semibold text-muted-foreground">지우기</div>
+        <Button variant="outline" size="sm" class="w-full" :class="DELETE_BUTTON_CLASS" data-action="model-delete-tokenizer" @click="ask('tokenizer')">
+          <Trash2 />파일 {{ fileSize(entry.size_bytes) }}
+        </Button>
+      </section>
     </div>
+
+    <ModelDeleteDialog
+      v-model:open="deleteOpen"
+      :title="deleteDialog.title"
+      :rows="deleteDialog.rows"
+      :ack="deleteDialog.ack"
+      :remove="remove"
+    />
   </aside>
 </template>
