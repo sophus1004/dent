@@ -5,9 +5,9 @@
 고르는 것: 쓰지 않는 판의 파일, 학습이 남긴 폴더(기록이 없거나 파일을 지운 판 · 지운 데이터셋), 오래 멈춘 받다 만 파일(.part).
 
 하나씩 지우기는 사람이 고른 하나만 지운다: 판의 파일 · 받아 둔 내장 모델 · 토크나이저.
-파일을 지워도 판은 계보에 남는다. 판 기록(점수 · 예측)은 계보 화면에서만, 자식 판이 없는 끝 판만 지운다.
+파일을 지워도 판은 그래프에 남는다. 판 기록(점수 · 예측)은 그래프 화면에서만, 자식 판이 없는 끝 판만 지운다.
 
-계보: 판마다 부모는 하나(이어 학습한 판)이거나 없다(바탕 모델에서 처음부터). 바탕 모델이 나무의 출발 모델이다.
+그래프: 판마다 부모는 하나(이어 학습한 판)이거나 없다(바탕 모델에서 처음부터). 바탕 모델이 나무의 뿌리(베이스 모델)다.
 쓰는 판은 다른 판을 쓰는 모델로 둔 뒤에, 내장 모델은 이번 실행에 올리지 않았을 때만 지운다. 학습이 돌면 그 판 줄은 건드리지 않는다.
 """
 
@@ -77,7 +77,7 @@ BASE_TRAINING_MESSAGE = "학습이 도는 동안은 베이스 모델을 지울 �
 TOKENIZER_NOT_FOUND_MESSAGE = "토크나이저를 찾을 수 없습니다."
 HAS_CHILDREN_MESSAGE = "이어 학습한 자식 판이 있는 판은 지울 수 없습니다. 자식 판을 먼저 지우세요."
 
-# 출발 모델의 출처: 내장 모델(목록에 있는 저장소) · 그 밖
+# 베이스 모델의 출처: 내장 모델(목록에 있는 저장소) · 그 밖
 ROOT_BUILTIN = "builtin"
 ROOT_OTHER = "other"
 
@@ -172,8 +172,8 @@ class TrainedLine:
 
 
 @dataclass
-class LineageVersion:
-    """계보의 판 하나."""
+class GraphVersion:
+    """그래프의 판 하나."""
 
     model: TrainedModel
 
@@ -188,8 +188,8 @@ class LineageVersion:
 
 
 @dataclass
-class LineageRoot:
-    """출발 모델(나무) 하나: 판들의 바탕 모델."""
+class GraphRoot:
+    """베이스 모델(나무) 하나: 판들의 바탕 모델."""
 
     # 바탕 모델 이름(예: BAAI/bge-m3)
     name: str
@@ -199,14 +199,14 @@ class LineageRoot:
 
 
 @dataclass
-class Lineage:
-    """모든 판의 계보."""
+class ModelGraph:
+    """판 그래프."""
 
-    # 출발 모델들, 가장 먼저 쓴 것부터
-    roots: list[LineageRoot]
+    # 베이스 모델들, 가장 먼저 쓴 것부터
+    roots: list[GraphRoot]
 
     # 판들, 만든 차례대로
-    versions: list[LineageVersion]
+    versions: list[GraphVersion]
 
     # 학습이 기다리거나 도는 데이터셋(그 판들은 바꾸거나 지우지 않는다)
     busy_dataset_ids: list[int]
@@ -408,7 +408,7 @@ async def use_version(
 async def delete_version_files(
     db: AsyncSession, *, settings: Settings, dataset_id: int, number: int
 ) -> int:
-    """판의 모델 파일만 지운다(기록 · 점수 · 예측은 남아 판은 계보에 그대로 있다). 비운 바이트.
+    """판의 모델 파일만 지운다(기록 · 점수 · 예측은 남아 판은 그래프에 그대로 있다). 비운 바이트.
 
     데이터셋 · 판이 없으면 NotFoundError, 학습 중이거나 쓰는 판이면 ConflictError. 이미 지웠으면 0.
     """
@@ -419,8 +419,8 @@ async def delete_version_files(
     return freed
 
 
-async def read_lineage(db: AsyncSession, *, settings: Settings) -> Lineage:
-    """모든 데이터셋의 판과 출발 모델(계보 화면)."""
+async def read_graph(db: AsyncSession, *, settings: Settings) -> ModelGraph:
+    """모든 데이터셋의 판과 베이스 모델(그래프 화면)."""
     rows = list(
         await db.execute(
             select(TrainedModel, Dataset.name)
@@ -433,7 +433,7 @@ async def read_lineage(db: AsyncSession, *, settings: Settings) -> Lineage:
         by_dataset.setdefault(model.dataset_id, []).append(model)
     best = {dataset_id: _best_number(models) for dataset_id, models in by_dataset.items()}
     versions = [
-        LineageVersion(
+        GraphVersion(
             model=model,
             dataset_name=name,
             size_bytes=_model_bytes(settings, model),
@@ -442,22 +442,22 @@ async def read_lineage(db: AsyncSession, *, settings: Settings) -> Lineage:
         for model, name in rows
     ]
     builtin_repos = {model.repo for model in embedded_models.CATALOG.values()}
-    roots: list[LineageRoot] = []
+    roots: list[GraphRoot] = []
     for version in versions:
         name = version.model.base_model
         if all(root.name != name for root in roots):
             source = ROOT_BUILTIN if name in builtin_repos else ROOT_OTHER
-            roots.append(LineageRoot(name=name, source=source))
+            roots.append(GraphRoot(name=name, source=source))
     busy = await _datasets_with_training_runs(db) | {
         model.dataset_id for model, _name in rows if model.status in ACTIVE_STATUSES
     }
-    return Lineage(roots=roots, versions=versions, busy_dataset_ids=sorted(busy))
+    return ModelGraph(roots=roots, versions=versions, busy_dataset_ids=sorted(busy))
 
 
 async def delete_version(
     db: AsyncSession, *, settings: Settings, dataset_id: int, number: int
 ) -> int:
-    """판 기록까지 지운다(점수 · 예측 · 파일, 번호는 다시 쓰지 않는다). 계보 화면에서만 쓴다. 비운 바이트.
+    """판 기록까지 지운다(점수 · 예측 · 파일, 번호는 다시 쓰지 않는다). 그래프 화면에서만 쓴다. 비운 바이트.
 
     데이터셋 · 판이 없으면 NotFoundError, 학습 중 · 쓰는 판 · 이어 학습한 자식 판이 있으면 ConflictError.
     """

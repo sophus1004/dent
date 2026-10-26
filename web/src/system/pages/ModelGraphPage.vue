@@ -1,13 +1,13 @@
 <!--
-  모델 계보 (#/models/lineage?tree=…&pick=…): 베이스 모델(나무) 하나의 가중치 계보를 깃 그래프처럼 넓게 본다.
-  깃에서 저장소를 고르듯 나무를 하나 골라 본다(모든 나무를 한꺼번에 보지 않는다). 곁 패널의 [계보 보기]로 들어온다.
+  모델 그래프 (#/models/graph?tree=…&pick=…): 베이스 모델(나무) 하나에서 가중치를 이어받은 판들을 깃 그래프처럼 넓게 본다.
+  깃에서 저장소를 고르듯 나무를 하나 골라 본다(모든 나무를 한꺼번에 보지 않는다). 곁 패널의 [그래프 보기]로 들어온다.
     틀      열려 있는 동안 사이드바는 아이콘 줄로 접힌다(넓게 쓰는 화면, layout/rail.ts의 useWideScreen)
-    위      [← 모델] 계보 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
+    위      [← 모델] 그래프 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
     거르기  데이터셋 · 찾기 · [초점](고른 판의 조상 · 자손만) · [접기](처음부터 학습한 끝 판을 데이터셋마다 한 줄로) · [견주기]
-    본문    깃 그래프 표(LineageGraph) + 오른쪽 자세히(LineageDetail, 고른 줄이 있을 때) + 알림 줄
-  보는 나무는 ?tree=, 없으면 고른 판의 나무, 그것도 없으면 판이 가장 많은 나무. 고른 줄은 ?pick=(v:<판 번호> · r:<출발 모델>).
+    본문    깃 그래프 표(GraphTable) + 오른쪽 자세히(GraphDetail, 고른 줄이 있을 때) + 알림 줄
+  보는 나무는 ?tree=, 없으면 고른 판의 나무, 그것도 없으면 판이 가장 많은 나무. 고른 줄은 ?pick=(v:<판 번호> · r:<베이스 모델>).
   접힌 줄을 누르면 펼치고 그 가운데 가장 새 판을 고른다. Esc는 고르기를 푼다.
-  GET /api/v1/models/lineage. 판 기록 지우기는 이 화면의 자세히에만 있다.
+  GET /api/v1/models/graph. 판 기록 지우기는 이 화면의 자세히에만 있다.
 -->
 <script setup lang="ts">
 import { ArrowLeft, Box, Check, ChevronDown, Crosshair, FoldVertical, GitCompareArrows, GitFork, Search } from '@lucide/vue'
@@ -15,7 +15,7 @@ import { useEventListener } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
-import { getLineage } from '@/system/api'
+import { getGraph } from '@/system/api'
 import { fmt } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
@@ -29,10 +29,10 @@ import {
   treeSummaries,
   versionKey,
   visibleRows,
-} from '@/system/models/lineage'
-import LineageDetail from '@/system/models/LineageDetail.vue'
-import LineageGraph from '@/system/models/LineageGraph.vue'
-import type { LineageRead } from '@/system/types'
+} from '@/system/models/graph'
+import GraphDetail from '@/system/models/GraphDetail.vue'
+import GraphTable from '@/system/models/GraphTable.vue'
+import type { GraphRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/system/ui/dropdown-menu'
 import { Input } from '@/system/ui/input'
@@ -44,7 +44,7 @@ useWideScreen()
 const route = useRoute()
 const router = useRouter()
 
-const data = ref<LineageRead | null>(null)
+const data = ref<GraphRead | null>(null)
 const error = ref<string | null>(null)
 const datasetId = ref<string | null>(null)
 const query = ref('')
@@ -105,7 +105,7 @@ function pick(key: string | null): void {
   if (key === null) focusing.value = false
 }
 
-// 나무를 바꾸면 고르기 · 거르기를 비우고 그 나무의 출발 모델에서 본다
+// 나무를 바꾸면 고르기 · 거르기를 비우고 그 나무의 베이스 모델에서 본다
 function chooseTree(name: string): void {
   datasetId.value = null
   query.value = ''
@@ -135,7 +135,7 @@ async function load(): Promise<void> {
   controller?.abort()
   controller = new AbortController()
   try {
-    data.value = await getLineage(controller.signal)
+    data.value = await getGraph(controller.signal)
     error.value = null
     // 지운 판을 고르고 있었으면 고르기를 푼다
     if (picked.value && !rows.value.some((row) => row.key === picked.value)) pick(null)
@@ -152,20 +152,20 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 </script>
 
 <template>
-  <TopBar :crumbs="[{ label: '모델', icon: Box, to: '/models' }, { label: '계보' }]">
+  <TopBar :crumbs="[{ label: '모델', icon: Box, to: '/models' }, { label: '그래프' }]">
     <span class="text-meta text-muted-foreground">선 = 가중치를 이어받음 · 합쳐지는 선 없음</span>
   </TopBar>
 
   <div class="flex flex-1 items-start">
     <div class="min-w-0 flex-1 space-y-3 px-6 py-5">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2" data-lineage-summary>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2" data-graph-summary>
         <Button variant="quiet" size="sm" as-child>
           <RouterLink :to="backLink"><ArrowLeft />모델</RouterLink>
         </Button>
-        <b class="text-title font-semibold">계보</b>
+        <b class="text-title font-semibold">그래프</b>
         <DropdownMenu v-if="tree">
           <DropdownMenuTrigger as-child>
-            <Button variant="outline" class="max-w-full" data-action="lineage-tree" aria-label="베이스 모델 고르기">
+            <Button variant="outline" class="max-w-full" data-action="graph-tree" aria-label="베이스 모델 고르기">
               <span class="text-muted-foreground">베이스</span>
               <b class="truncate font-mono text-[12.5px] font-semibold">{{ tree }}</b>
               <ChevronDown class="text-muted-foreground" />
@@ -188,7 +188,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         <span v-if="treeInfo" class="text-ui text-muted-foreground">{{ treeText(treeInfo) }} · 쓰는 판 {{ fmt(treeInfo.used) }}</span>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2" data-lineage-filters>
+      <div class="flex flex-wrap items-center gap-2" data-graph-filters>
         <NativeSelect v-model="datasetId" class="w-48" aria-label="데이터셋">
           <option :value="null">데이터셋 전체</option>
           <option v-for="[id, name] in datasets" :key="id" :value="String(id)">{{ name }}</option>
@@ -203,7 +203,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             :class="{ 'border-primary bg-accent text-accent-foreground hover:bg-accent': focusing }"
             :disabled="!pickedRow"
             :aria-pressed="focusing"
-            data-action="lineage-focus"
+            data-action="graph-focus"
             @click="focusing = !focusing"
           >
             <Crosshair />초점
@@ -212,24 +212,24 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             variant="outline"
             :class="{ 'border-primary bg-accent text-accent-foreground hover:bg-accent': folding }"
             :aria-pressed="folding"
-            data-action="lineage-fold"
+            data-action="graph-fold"
             @click="toggleFolding"
           >
             <FoldVertical />접기
           </Button>
           <!-- 기능 미구현: 사용자와 함께 구현 -->
-          <Button variant="outline" data-todo="lineage-compare"><GitCompareArrows />견주기</Button>
+          <Button variant="outline" data-todo="graph-compare"><GitCompareArrows />견주기</Button>
         </span>
       </div>
 
       <div v-if="error" class="card p-4 text-ui text-danger-ink">{{ error }}</div>
       <div v-else-if="!data" class="space-y-2"><Skeleton class="h-10 w-full" /><Skeleton class="h-64 w-full" /></div>
-      <div v-else-if="data.versions.length === 0" class="card flex items-center gap-2.5 px-[18px] py-5 text-ui" data-lineage-empty>
+      <div v-else-if="data.versions.length === 0" class="card flex items-center gap-2.5 px-[18px] py-5 text-ui" data-graph-empty>
         <GitFork class="size-5 text-muted-foreground" /><b class="font-semibold">학습한 판 없음</b>
       </div>
       <template v-else>
         <div v-if="shown.length === 0" class="card p-6 text-center text-ui text-muted-foreground">맞는 판 없음</div>
-        <LineageGraph
+        <GraphTable
           v-else
           :rows="shown"
           :lanes="layout.lanes"
@@ -241,8 +241,8 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
           @pick="onPick"
           @expand="expand"
         />
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-muted-foreground" data-lineage-legend>
-          <span class="inline-flex items-center gap-1.5"><svg width="12" height="12"><rect x="1.5" y="1.5" width="9" height="9" rx="2" class="fill-card stroke-muted-foreground" stroke-width="1.5" /></svg>출발 모델</span>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-muted-foreground" data-graph-legend>
+          <span class="inline-flex items-center gap-1.5"><svg width="12" height="12"><rect x="1.5" y="1.5" width="9" height="9" rx="2" class="fill-card stroke-muted-foreground" stroke-width="1.5" /></svg>베이스 모델</span>
           <span class="inline-flex items-center gap-1.5"><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" class="fill-muted-foreground" /></svg>판</span>
           <span class="inline-flex items-center gap-1.5"><svg width="12" height="12"><circle cx="6" cy="6" r="4" class="fill-card stroke-muted-foreground" stroke-width="1.5" stroke-dasharray="2 2" /></svg>파일 지운 · 끝나지 못한 판</span>
           <span class="inline-flex items-center gap-1.5"><svg width="16" height="12"><rect x="1" y="2" width="14" height="8" rx="4" class="fill-card stroke-muted-foreground" stroke-width="1.5" /></svg>처음부터 여러 번(접힘)</span>
@@ -252,7 +252,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       </template>
     </div>
 
-    <LineageDetail
+    <GraphDetail
       v-if="pickedRow && data && pickedRow.kind !== 'group'"
       :key="pickedRow.key"
       :row="pickedRow"

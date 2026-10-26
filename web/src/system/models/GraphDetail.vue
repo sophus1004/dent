@@ -1,10 +1,10 @@
 <!--
-  계보 화면의 오른쪽 자세히: 고른 줄 하나.
-    판         머리(이름 · 쓰는 중 · 가장 좋은) · 길(출발 모델 → … → 이 판) · 이름: 값(점수 · 부모 대비 · 학습 · 한 일 · 데이터 · 설정 · 자식 · 파일) ·
+  그래프 화면의 오른쪽 자세히: 고른 줄 하나.
+    판         머리(이름 · 쓰는 중 · 가장 좋은) · 길(베이스 모델 → … → 이 판) · 이름: 값(점수 · 부모 대비 · 학습 · 한 일 · 데이터 · 설정 · 자식 · 파일) ·
                [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
-    출발 모델  이름 · 출처 · 이 나무의 판 · 이어 학습 · 데이터셋
+    베이스 모델  이름 · 출처 · 이 나무의 판 · 이어 학습 · 데이터셋
   판 기록 지우기는 이 화면에만 있다(목록 · 곁 패널은 파일만). 잠김: 학습 중 · 쓰는 판 · 이어 학습한 자식 판이 있는 판.
-  지우기는 확인 창(ModelDeleteDialog)을 거치고 가장 좋은 판은 한 번 더 묻는다. 바꾸면 changed를 알린다(계보를 다시 읽음).
+  지우기는 확인 창(ModelDeleteDialog)을 거치고 가장 좋은 판은 한 번 더 묻는다. 바꾸면 changed를 알린다(그래프를 다시 읽음).
 -->
 <script setup lang="ts">
 import { BadgeCheck, ChevronRight, Eraser, FileBox, FileX, GitBranchPlus, GitFork, LoaderCircle, Lock, PanelRightClose, SquareArrowOutUpRight, Trash2 } from '@lucide/vue'
@@ -20,20 +20,20 @@ import {
   deltaText,
   descendantsOf,
   howText,
-  type LineageRow,
+  type GraphRow,
   rowName,
-} from '@/system/models/lineage'
+} from '@/system/models/graph'
 import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { scoreText, secondsText, settingsText } from '@/system/models/words'
 import { pushToast } from '@/system/toasts'
-import type { LineageRootRead } from '@/system/types'
+import type { GraphRootRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 
 const props = defineProps<{
-  row: LineageRow
-  rows: LineageRow[]
-  byKey: Map<string, LineageRow>
-  roots: LineageRootRead[]
+  row: GraphRow
+  rows: GraphRow[]
+  byKey: Map<string, GraphRow>
+  roots: GraphRootRead[]
   busy: boolean
 }>()
 
@@ -51,7 +51,7 @@ const deleting = ref<'files' | 'record' | null>(null)
 const deleteOpen = ref(false)
 
 const version = computed(() => props.row.version)
-const chain = computed(() => ancestorsOf(props.row.key, props.byKey).map((key) => props.byKey.get(key) as LineageRow))
+const chain = computed(() => ancestorsOf(props.row.key, props.byKey).map((key) => props.byKey.get(key) as GraphRow))
 const children = computed(() => props.rows.filter((row) => row.parent === props.row.key))
 const descendantCount = computed(() => descendantsOf(props.row.key, props.rows).size)
 const delta = computed(() => deltaOf(props.row, props.byKey))
@@ -85,7 +85,7 @@ const deleteDialog = computed(() => {
       title: `${rowName(props.row)} 기록 지우기`,
       rows: [
         { name: '지움', value: ['기록 · 점수 · 예측', item.has_files ? `파일 ${fileSize(item.size_bytes)}` : null].filter(Boolean).join(' · ') },
-        { name: '계보', value: '끝 판 · 나무에서 빠짐' },
+        { name: '그래프', value: '끝 판 · 나무에서 빠짐' },
         { name: '번호', value: `#${item.number} 다시 쓰지 않음` },
       ],
       ack,
@@ -95,7 +95,7 @@ const deleteDialog = computed(() => {
     title: `${rowName(props.row)} 파일 지우기`,
     rows: [
       { name: '지움', value: `모델 파일 · ${fileSize(item.size_bytes)}` },
-      { name: '그대로', value: '기록 · 점수 · 예측 · 계보' },
+      { name: '그대로', value: '기록 · 점수 · 예측 · 그래프' },
     ],
     ack,
   }
@@ -140,7 +140,7 @@ async function remove(): Promise<void> {
   <aside
     class="sticky top-[52px] flex h-[calc(100vh-52px)] w-[360px] shrink-0 flex-col border-l bg-card shadow-(--shadow-panel)"
     :aria-label="rowName(row)"
-    data-panel="lineage"
+    data-panel="graph"
   >
     <div class="flex shrink-0 items-center gap-2 border-b py-2.5 pr-2 pl-4">
       <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground"><GitFork class="size-4" /></span>
@@ -151,8 +151,8 @@ async function remove(): Promise<void> {
     </div>
 
     <div class="flex-1 overflow-y-auto pb-16">
-      <!-- 길: 출발 모델 → … → 이 판 -->
-      <div class="flex flex-wrap items-center gap-x-1 gap-y-0.5 px-4 pt-3 text-meta" data-lineage-path>
+      <!-- 길: 베이스 모델 → … → 이 판 -->
+      <div class="flex flex-wrap items-center gap-x-1 gap-y-0.5 px-4 pt-3 text-meta" data-graph-path>
         <template v-for="(item, index) in chain" :key="item.key">
           <ChevronRight v-if="index > 0" class="size-3 text-subtle-foreground" />
           <button
@@ -166,7 +166,7 @@ async function remove(): Promise<void> {
 
       <!-- 판 -->
       <template v-if="version">
-        <dl class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-lineage-facts>
+        <dl class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-graph-facts>
           <dt class="text-muted-foreground">점수</dt>
           <dd class="m-0"><b class="font-semibold tabular-nums">{{ scoreText(version.score) }}</b><span class="text-muted-foreground"> · 평가셋 {{ fmt(version.eval_count) }}</span></dd>
           <dt class="text-muted-foreground">부모 대비</dt>
@@ -203,7 +203,7 @@ async function remove(): Promise<void> {
           <FileX v-else class="size-4 shrink-0 text-subtle-foreground" />
           <span class="grid min-w-0 flex-1">
             <b class="font-semibold">{{ version.has_files ? '체크포인트 1' : '파일 지움' }}</b>
-            <span class="text-meta text-muted-foreground">{{ version.has_files ? '대표 · 마지막 학습' : '기록 · 점수 · 계보는 남음' }}</span>
+            <span class="text-meta text-muted-foreground">{{ version.has_files ? '대표 · 마지막 학습' : '기록 · 점수 · 그래프는 남음' }}</span>
           </span>
           <span class="text-meta tabular-nums text-muted-foreground">{{ version.has_files ? fileSize(version.size_bytes) : '—' }}</span>
         </div>
@@ -212,7 +212,7 @@ async function remove(): Promise<void> {
           <!-- 기능 미구현: 사용자와 함께 구현 -->
           <Button size="sm" data-todo="model-continue" :disabled="!version.has_files"><GitBranchPlus />이 판에서 이어 학습</Button>
           <div class="grid grid-cols-2 gap-1.5">
-            <Button variant="outline" size="sm" :disabled="!canUse || using" data-action="lineage-use" @click="use">
+            <Button variant="outline" size="sm" :disabled="!canUse || using" data-action="graph-use" @click="use">
               <LoaderCircle v-if="using" class="animate-spin" /><BadgeCheck v-else />{{ version.is_used ? '쓰는 중' : '쓰는 모델로' }}
             </Button>
             <Button variant="outline" size="sm" as-child>
@@ -221,15 +221,15 @@ async function remove(): Promise<void> {
           </div>
         </div>
 
-        <section class="mx-4 border-t pt-3" data-lineage-delete>
+        <section class="mx-4 border-t pt-3" data-graph-delete>
           <div class="mb-1.5 text-meta font-semibold text-muted-foreground">지우기</div>
           <div v-if="lock" class="flex items-center gap-1.5 text-meta text-muted-foreground"><Lock class="size-3.5 shrink-0" />{{ lock }}</div>
           <template v-else>
             <div class="grid grid-cols-2 gap-1.5">
-              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" :disabled="!version.has_files" data-action="lineage-delete-files" @click="ask('files')">
+              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" :disabled="!version.has_files" data-action="graph-delete-files" @click="ask('files')">
                 <Trash2 />{{ version.has_files ? `파일 ${fileSize(version.size_bytes)}` : '파일 지움' }}
               </Button>
-              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" :disabled="children.length > 0" data-action="lineage-delete-record" @click="ask('record')">
+              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" :disabled="children.length > 0" data-action="graph-delete-record" @click="ask('record')">
                 <Eraser />기록 지우기
               </Button>
             </div>
@@ -240,8 +240,8 @@ async function remove(): Promise<void> {
         </section>
       </template>
 
-      <!-- 출발 모델 -->
-      <dl v-else class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-lineage-root>
+      <!-- 베이스 모델 -->
+      <dl v-else class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-graph-root>
         <dt class="text-muted-foreground">출처</dt>
         <dd class="m-0 font-semibold">{{ rootSource === 'builtin' ? '내장 모델' : '바탕 모델' }}</dd>
         <dt class="text-muted-foreground">판</dt>

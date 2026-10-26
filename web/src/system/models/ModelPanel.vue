@@ -1,13 +1,13 @@
 <!--
   모델 화면의 곁 패널: 고른 줄 하나의 자세한 것.
     학습한 모델   머리(이름 · 모듈 · 판 n) · 판 버튼(#1 · #2 … 쓰는 판에 표, 넘치면 옆으로) ·
-                  고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 결정) · '계보' 칸(LineageBox: 고른 판의 길 · [계보 보기]) ·
+                  고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 결정) · '그래프' 칸(GraphBox: 고른 판의 길 · [그래프 보기]) ·
                   파일(체크포인트 · 크기 · 지움) ·
                   [이 판에서 이어 학습] [쓰는 모델로] [내려받기] [데이터셋] · 지우기 [파일]
-    내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행 · '계보' 칸(학습한 판 수) · 지우기 [파일](storage에 받아 둔 것만)
+    내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행 · '그래프' 칸(학습한 판 수) · 지우기 [파일](storage에 받아 둔 것만)
     토크나이저    이름 · 폴더 · 크기 · 받은 때 · 지우기
   판 줄은 GET /api/v1/models/trained/{데이터셋}에서 읽는다. 처음 고른 판은 쓰는 판, 없으면 가장 새 판.
-  지우기는 확인 창(ModelDeleteDialog)을 거친다. 가장 좋은 판은 한 번 더 묻는다. 판은 파일만 지우고 기록 · 점수 · 계보는 남긴다
+  지우기는 확인 창(ModelDeleteDialog)을 거친다. 가장 좋은 판은 한 번 더 묻는다. 판은 파일만 지우고 기록 · 점수 · 그래프는 남긴다
   (판 기록은 여기서 지우지 않는다). 잠김: 쓰는 판(다른 판을 쓰는 모델로 두면 풀림) ·
   학습 중 · 이번 실행에 올린 내장 모델 · 이 PC 폴더의 내장 모델(DENT가 지우지 않음). 바꾸면 changed를 알린다(목록을 다시 읽음).
 -->
@@ -29,15 +29,15 @@ import {
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { deleteBuiltin, deleteTokenizer, deleteVersionFiles, getLineage, getTrainedLine, useVersion } from '@/system/api'
+import { deleteBuiltin, deleteTokenizer, deleteVersionFiles, getGraph, getTrainedLine, useVersion } from '@/system/api'
 import { dateTimeText, fileSize, fmt, relativeTime } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import { useModules } from '@/system/module'
-import LineageBox from '@/system/models/LineageBox.vue'
+import GraphBox from '@/system/models/GraphBox.vue'
 import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { builtinState, keptText, scoreText, secondsText, settingsText } from '@/system/models/words'
 import { pushToast } from '@/system/toasts'
-import type { LineageRead, ModelEntryRead, TrainedLineRead, TrainedVersionRead } from '@/system/types'
+import type { GraphRead, ModelEntryRead, TrainedLineRead, TrainedVersionRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
 
@@ -58,7 +58,7 @@ type DeleteKind = 'files' | 'builtin' | 'tokenizer'
 const modules = useModules()
 
 const line = ref<TrainedLineRead | null>(null)
-const lineage = ref<LineageRead | null>(null)
+const graph = ref<GraphRead | null>(null)
 const error = ref<string | null>(null)
 const picked = ref<number | null>(null)
 const using = ref(false)
@@ -103,7 +103,7 @@ const deleteDialog = computed(() => {
       title: `#${item.number} 파일 지우기`,
       rows: [
         { name: '지움', value: `모델 파일 · ${fileSize(item.size_bytes)}` },
-        { name: '그대로', value: `#${item.number} 기록 · 점수 · 예측 · 계보` },
+        { name: '그대로', value: `#${item.number} 기록 · 점수 · 예측 · 그래프` },
       ],
       ack: item.is_best ? `가장 좋은 판 · ${scoreText(item.score)}` : null,
     }
@@ -146,8 +146,8 @@ async function load(keep: number | null = null): Promise<void> {
   if (props.entry.source === 'tokenizer') return
   controller = new AbortController()
   try {
-    // 계보 칸은 모든 판의 계보로 고른 판의 길을 찾는다(판 줄과 함께 읽는다)
-    lineage.value = await getLineage(controller.signal)
+    // 그래프 칸은 판 그래프로 고른 판의 길을 찾는다(판 줄과 함께 읽는다)
+    graph.value = await getGraph(controller.signal)
     if (props.entry.source !== 'trained' || props.entry.dataset_id === null) return
     show(await getTrainedLine(props.entry.dataset_id, controller.signal), keep)
   } catch (failure) {
@@ -268,14 +268,14 @@ async function remove(): Promise<void> {
             </template>
           </dl>
 
-          <LineageBox v-if="version && lineage" :lineage="lineage" :dataset-id="entry.dataset_id" :number="version.number" />
+          <GraphBox v-if="version && graph" :graph="graph" :dataset-id="entry.dataset_id" :number="version.number" />
 
           <div v-if="version" class="mx-4 mt-3 flex items-center gap-2.5 rounded-[10px] border px-3 py-2 text-ui" data-version-files>
             <FileBox v-if="version.has_files" class="size-4 shrink-0 text-muted-foreground" />
             <FileX v-else class="size-4 shrink-0 text-subtle-foreground" />
             <span class="grid min-w-0 flex-1">
               <b class="font-semibold">{{ version.has_files ? '체크포인트 1' : '파일 지움' }}</b>
-              <span class="text-meta text-muted-foreground">{{ version.has_files ? '대표 · 마지막 학습' : '기록 · 점수 · 계보는 남음' }}</span>
+              <span class="text-meta text-muted-foreground">{{ version.has_files ? '대표 · 마지막 학습' : '기록 · 점수 · 그래프는 남음' }}</span>
             </span>
             <span class="text-meta tabular-nums text-muted-foreground">{{ version.has_files ? fileSize(version.size_bytes) : '—' }}</span>
           </div>
@@ -312,7 +312,7 @@ async function remove(): Promise<void> {
             >
               <Trash2 />{{ version.has_files ? `파일 ${fileSize(version.size_bytes)}` : '파일 지움' }}
             </Button>
-            <div class="mt-1.5 text-meta text-muted-foreground">기록 · 점수 · 계보는 남음</div>
+            <div class="mt-1.5 text-meta text-muted-foreground">기록 · 점수 · 그래프는 남음</div>
           </section>
         </template>
       </template>
@@ -339,7 +339,7 @@ async function remove(): Promise<void> {
           <dd class="m-0 text-muted-foreground">uv run dent · 실행할 때 고름</dd>
         </template>
       </dl>
-      <LineageBox v-if="entry.source === 'builtin' && lineage" :lineage="lineage" :repo="entry.repo" />
+      <GraphBox v-if="entry.source === 'builtin' && graph" :graph="graph" :repo="entry.repo" />
       <section v-if="entry.source === 'builtin' && entry.state !== 'missing'" class="mx-4 mt-3 border-t pt-3" data-builtin-delete>
         <div class="mb-1.5 text-meta font-semibold text-muted-foreground">지우기</div>
         <div v-if="builtinLock" class="flex items-center gap-1.5 text-meta text-muted-foreground" data-delete-lock>

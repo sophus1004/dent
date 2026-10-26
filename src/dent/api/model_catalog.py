@@ -2,7 +2,7 @@
 
 정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델 · 학습 중인 데이터셋은 지우지 않는다.
 하나씩: 판을 쓰는 모델로 두기 · 판 파일 지우기 · 받아 둔 내장 모델 지우기 · 토크나이저 지우기.
-계보: 모든 판과 출발 모델. 판 기록 지우기는 계보 화면만 쓴다(끝 판만, 파일을 지워도 판은 계보에 남는다).
+그래프: 모든 판과 베이스 모델. 판 기록 지우기는 그래프 화면만 쓴다(끝 판만, 파일을 지워도 판은 그래프에 남는다).
 """
 
 from typing import Annotated
@@ -19,9 +19,9 @@ from dent.system.schemas import (
     CleanupItemRead,
     CleanupPlanRead,
     CleanupResultRead,
-    LineageRead,
-    LineageRootRead,
-    LineageVersionRead,
+    GraphRead,
+    GraphRootRead,
+    GraphVersionRead,
     ModelCatalogRead,
     ModelEntryRead,
     ModelRemovedRead,
@@ -55,14 +55,14 @@ async def get_trained_line(dataset_id: int, db: Db) -> TrainedLineRead:
     return _line_read(line)
 
 
-@router.get("/lineage")
-async def get_lineage(db: Db) -> LineageRead:
-    """모든 판의 계보: 출발 모델 · 판(부모 · 데이터셋 · 점수) · 학습 중인 데이터셋."""
-    lineage = await catalog_service.read_lineage(db, settings=get_settings())
-    return LineageRead(
-        roots=[LineageRootRead(name=root.name, source=root.source) for root in lineage.roots],
-        versions=[_lineage_version_read(version) for version in lineage.versions],
-        busy_dataset_ids=lineage.busy_dataset_ids,
+@router.get("/graph")
+async def get_graph(db: Db) -> GraphRead:
+    """판 그래프: 베이스 모델 · 판(부모 · 데이터셋 · 점수) · 학습 중인 데이터셋."""
+    graph = await catalog_service.read_graph(db, settings=get_settings())
+    return GraphRead(
+        roots=[GraphRootRead(name=root.name, source=root.source) for root in graph.roots],
+        versions=[_graph_version_read(version) for version in graph.versions],
+        busy_dataset_ids=graph.busy_dataset_ids,
     )
 
 
@@ -86,7 +86,7 @@ async def delete_version_files(dataset_id: int, number: int, db: Db) -> ModelRem
 
 @router.delete("/trained/{dataset_id}/{number}")
 async def delete_version(dataset_id: int, number: int, db: Db) -> ModelRemovedRead:
-    """판 기록까지 지운다(계보 화면). 없으면 404, 학습 중 · 쓰는 판 · 자식 판이 있으면 409."""
+    """판 기록까지 지운다(그래프 화면). 없으면 404, 학습 중 · 쓰는 판 · 자식 판이 있으면 409."""
     freed = await catalog_service.delete_version(
         db, settings=get_settings(), dataset_id=dataset_id, number=number
     )
@@ -172,14 +172,14 @@ def _line_read(line: catalog_service.TrainedLine) -> TrainedLineRead:
     )
 
 
-def _lineage_version_read(version: catalog_service.LineageVersion) -> LineageVersionRead:
+def _graph_version_read(version: catalog_service.GraphVersion) -> GraphVersionRead:
     model = version.model
     base = _version_read(
         catalog_service.TrainedVersion(
             model=model, size_bytes=version.size_bytes, is_best=version.is_best
         )
     )
-    return LineageVersionRead(
+    return GraphVersionRead(
         **base.model_dump(),
         id=model.id,
         parent_id=model.parent_id,

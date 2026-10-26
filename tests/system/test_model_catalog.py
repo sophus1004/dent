@@ -1,7 +1,7 @@
 """모델 목록 테스트: 학습한 모델 줄(쓰는 판 · 가장 좋은 판 · 크기), 내장 모델 상태, 정리 계획(지우지 않는 것 · 남은 폴더 ·
 받다 멈춘 파일), 정리(파일만 지우고 기록은 남김 · 그사이 바뀐 것은 건너뜀),
 하나씩 바꾸기 · 지우기(쓰는 모델로 · 판 파일(기록은 남음) · 받아 둔 내장 모델 · 토크나이저 · 막는 까닭),
-계보(출발 모델 · 부모 · 가장 좋은 판 · 학습 중인 데이터셋 · 끝 판만 기록 지우기)."""
+그래프(베이스 모델 · 부모 · 가장 좋은 판 · 학습 중인 데이터셋 · 끝 판만 기록 지우기)."""
 
 import json
 import os
@@ -365,7 +365,7 @@ def test_delete_tokenizer_raises_not_found_outside_the_tokenizer_folder(name):
         model_catalog.delete_tokenizer(settings, name=name)
 
 
-async def test_read_lineage_marks_best_versions_parents_and_busy_datasets(db_session):
+async def test_read_graph_marks_best_versions_parents_and_busy_datasets(db_session):
     # 준비: 고객 #1 · #2(가장 좋음), 상담 #1은 고객 #2에서 이어 학습 · 상담은 학습 중
     settings = get_settings()
     customer = await make_trained_line(
@@ -384,15 +384,15 @@ async def test_read_lineage_marks_best_versions_parents_and_busy_datasets(db_ses
     await db_session.commit()
 
     # 실행
-    lineage = await model_catalog.read_lineage(db_session, settings=settings)
+    graph = await model_catalog.read_graph(db_session, settings=settings)
 
     # 확인
-    assert [(root.name, root.source) for root in lineage.roots] == [("BAAI/bge-m3", "builtin")]
-    by_key = {(v.dataset_name, v.model.number): v for v in lineage.versions}
+    assert [(root.name, root.source) for root in graph.roots] == [("BAAI/bge-m3", "builtin")]
+    by_key = {(v.dataset_name, v.model.number): v for v in graph.versions}
     assert by_key[("고객 문의", 2)].is_best
     assert by_key[("고객 문의", 2)].size_bytes == 0
     assert by_key[("상담 문의", 1)].model.parent_id == by_key[("고객 문의", 2)].model.id
-    assert lineage.busy_dataset_ids == [consult.id]
+    assert graph.busy_dataset_ids == [consult.id]
     for dataset in (customer, consult):
         training.remove_dataset_models(settings, dataset_id=dataset.id)
 

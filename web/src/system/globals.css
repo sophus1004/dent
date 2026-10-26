@@ -15,7 +15,7 @@
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 /* rail: 사이드바를 아이콘 줄로 접는 폭 (system/layout/rail.ts와 같은 경계, 기본 글꼴에서 1180px).
-   넓게 쓰는 화면(모델 계보)이 열려 있는 동안은 창 폭과 상관없이 접는다(html[data-rail]). */
+   넓게 쓰는 화면(모델 그래프)이 열려 있는 동안은 창 폭과 상관없이 접는다(html[data-rail]). */
 @custom-variant rail {
   @media (max-width: 73.75rem) {
     @slot;

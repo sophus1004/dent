@@ -1,8 +1,8 @@
 <!--
-  계보 화면의 깃 그래프 표: 줄마다 판 하나(또는 접힌 판들 · 출발 모델), 새것이 위.
+  그래프 화면의 깃 그래프 표: 줄마다 판 하나(또는 접힌 판들 · 베이스 모델), 새것이 위.
     칸      이어짐(줄기와 점) · 판 · 한 일 · F1 · 부모 대비 · 학습 · 파일
     줄기    가중치를 이어받은 사슬. 고른 판까지의 길은 보라, 고른 판의 자손은 옅은 보라, 나머지는 회색(줄기마다 색을 칠하지 않는다)
-    점      출발 모델 네모 · 판 동그라미(파일을 지웠거나 끝나지 못한 판은 빈 점선) · 접힌 판들 알약
+    점      베이스 모델 네모 · 판 동그라미(파일을 지웠거나 끝나지 못한 판은 빈 점선) · 접힌 판들 알약
   줄을 누르면 pick, 접힌 줄을 누르면 expand도 함께 알린다.
   놓인 칸이 51.25rem보다 좁으면(자세히가 열린 좁은 창) 학습 · 파일 칸을 뺀다.
 -->
@@ -17,16 +17,16 @@ import {
   deltaText,
   howText,
   isActive,
-  type LineageRow,
+  type GraphRow,
   rowName,
-} from '@/system/models/lineage'
+} from '@/system/models/graph'
 import { scoreText } from '@/system/models/words'
 
 const props = defineProps<{
-  rows: LineageRow[]
+  rows: GraphRow[]
   lanes: Map<string, number>
   laneCount: number
-  byKey: Map<string, LineageRow>
+  byKey: Map<string, GraphRow>
   picked: string | null
   path: Set<string>
   down: Set<string>
@@ -82,40 +82,40 @@ const edges = computed(() =>
   }),
 )
 
-function isHollow(row: LineageRow): boolean {
+function isHollow(row: GraphRow): boolean {
   const version = row.version
   if (!version) return false
   return version.status === 'failed' || version.status === 'stopped' || (version.status === 'done' && !version.has_files)
 }
 
-function whenText(row: LineageRow): string {
+function whenText(row: GraphRow): string {
   if (row.kind === 'root') return ''
   const stamp = new Date(row.time)
   const pad = (value: number): string => String(value).padStart(2, '0')
   return `${pad(stamp.getMonth() + 1)}-${pad(stamp.getDate())} ${pad(stamp.getHours())}:${pad(stamp.getMinutes())}`
 }
 
-function filesText(row: LineageRow): string {
+function filesText(row: GraphRow): string {
   if (row.kind === 'root') return ''
   const versions = row.version ? [row.version] : row.members
   const bytes = versions.reduce((sum, version) => sum + version.size_bytes, 0)
   return bytes > 0 ? fileSize(bytes) : '지움'
 }
 
-function scoreOf(row: LineageRow): number | null {
+function scoreOf(row: GraphRow): number | null {
   if (row.version) return row.version.score
   const scores = row.members.map((member) => member.score).filter((score): score is number => score !== null)
   return scores.length ? Math.max(...scores) : null
 }
 
-function pick(row: LineageRow): void {
+function pick(row: GraphRow): void {
   if (row.kind === 'group') emit('expand', row.key)
   emit('pick', row.key)
 }
 </script>
 
 <template>
-  <section ref="section" class="card overflow-clip" data-lineage-graph>
+  <section ref="section" class="card overflow-clip" data-graph-table>
     <div
       class="sticky top-[52px] z-10 grid items-center gap-x-3 border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] pr-[18px] text-meta font-semibold text-muted-foreground"
       :style="{ gridTemplateColumns: columns, height: '32px' }"
@@ -170,7 +170,7 @@ function pick(row: LineageRow): void {
         class="grid w-full items-center gap-x-3 border-b pr-[18px] text-left text-ui transition-colors last:border-b-0 hover:bg-muted/50"
         :class="row.key === picked ? 'bg-accent/70' : ''"
         :style="{ gridTemplateColumns: columns, height: `${ROW}px` }"
-        :data-lineage-row="row.key"
+        :data-graph-row="row.key"
         @click="pick(row)"
       >
         <span />

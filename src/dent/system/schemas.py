@@ -878,8 +878,8 @@ class ModelRemovedRead(BaseModel):
     freed_bytes: int
 
 
-class LineageVersionRead(TrainedVersionRead):
-    """계보의 판 하나: 판 자세히에 판 번호 · 부모 · 데이터셋을 더한 것."""
+class GraphVersionRead(TrainedVersionRead):
+    """그래프의 판 하나: 판 자세히에 판 번호 · 부모 · 데이터셋을 더한 것."""
 
     # 판 번호(모든 데이터셋에서 하나) · 가중치를 이어받은 부모 판 번호(처음부터면 None)
     id: int
@@ -891,8 +891,8 @@ class LineageVersionRead(TrainedVersionRead):
     module: str
 
 
-class LineageRootRead(BaseModel):
-    """출발 모델(나무) 하나."""
+class GraphRootRead(BaseModel):
+    """베이스 모델(나무) 하나."""
 
     # 바탕 모델 이름
     name: str
@@ -901,12 +901,12 @@ class LineageRootRead(BaseModel):
     source: Literal["builtin", "other"]
 
 
-class LineageRead(BaseModel):
-    """모든 판의 계보."""
+class GraphRead(BaseModel):
+    """판 그래프."""
 
-    # 출발 모델들(가장 먼저 쓴 것부터) · 판들(만든 차례대로)
-    roots: list[LineageRootRead]
-    versions: list[LineageVersionRead]
+    # 베이스 모델들(가장 먼저 쓴 것부터) · 판들(만든 차례대로)
+    roots: list[GraphRootRead]
+    versions: list[GraphVersionRead]
 
     # 학습이 기다리거나 도는 데이터셋(그 판들은 바꾸거나 지우지 않는다)
     busy_dataset_ids: list[int]

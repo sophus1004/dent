@@ -1,4 +1,4 @@
-"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기 · 계보(판 기록은 끝 판만), 규칙 위반(404 · 409 · 422)."""
+"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기 · 그래프(판 기록은 끝 판만), 규칙 위반(404 · 409 · 422)."""
 
 from fastapi import status
 
@@ -143,7 +143,7 @@ async def test_delete_version_files_returns_409_when_the_version_is_used(client,
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
-async def test_get_lineage_returns_roots_and_versions_with_parents(client, db_session):
+async def test_get_graph_returns_roots_and_versions_with_parents(client, db_session):
     # 준비: 고객 #2(쓰는 판)에서 이어 학습한 상담 #1
     customer = await make_trained_line(
         db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
@@ -152,7 +152,7 @@ async def test_get_lineage_returns_roots_and_versions_with_parents(client, db_se
     await link_parent(db_session, child=(consult.id, 1), parent=(customer.id, 2))
 
     # 실행
-    response = await client.get(f"{API}/lineage")
+    response = await client.get(f"{API}/graph")
 
     # 확인
     assert response.status_code == status.HTTP_200_OK
@@ -167,7 +167,7 @@ async def test_get_lineage_returns_roots_and_versions_with_parents(client, db_se
         training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
-async def test_delete_version_removes_an_end_version_from_the_lineage(client, db_session):
+async def test_delete_version_removes_an_end_version_from_the_graph(client, db_session):
     # 준비
     dataset = await make_trained_line(
         db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
@@ -179,7 +179,7 @@ async def test_delete_version_removes_an_end_version_from_the_lineage(client, db
     # 확인
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {"freed_bytes": FILE_BYTES}
-    versions = (await client.get(f"{API}/lineage")).json()["versions"]
+    versions = (await client.get(f"{API}/graph")).json()["versions"]
     assert [v["number"] for v in versions] == [2]
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 

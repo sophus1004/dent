@@ -3,7 +3,7 @@
 // 도우미 창은 이 순서에 맞춘다(system/helper/HelperPanel.vue): 사이드바가 펼쳐진 동안은 본문 옆에 둘 수 있고,
 // 겹치기는 사이드바가 제 규칙대로 접힌 뒤에만 온다. 모양은 globals.css의 rail: 변형이 바꾸고(두 곳의 경계가 같아야 한다),
 // 이 값은 접혔을 때만 툴팁을 켜는 데 쓴다.
-// 넓게 쓰는 화면(모델 계보)은 useWideScreen()으로 열려 있는 동안만 창 폭과 상관없이 접는다(html[data-rail]).
+// 넓게 쓰는 화면(모델 그래프)은 useWideScreen()으로 열려 있는 동안만 창 폭과 상관없이 접는다(html[data-rail]).
 import { useMediaQuery } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
