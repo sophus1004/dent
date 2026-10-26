@@ -2,11 +2,12 @@
   모델 화면의 곁 패널: 고른 줄 하나의 자세한 것.
     학습한 모델   머리(이름 · 계보 한 줄 '베이스 → 이 모델') · 판 버튼(#1 · #2 … 쓰는 판에 표, 넘치면 옆으로) ·
                   고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 베이스 · 결정) · 파일(체크포인트 · 크기 · 지움) ·
-                  [이 판에서 이어 학습] [쓰는 모델로] [내려받기] [데이터셋] · 지우기 [파일] [기록까지]
+                  [이 판에서 이어 학습] [쓰는 모델로] [내려받기] [데이터셋] · 지우기 [파일]
     내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행 · 지우기 [파일](storage에 받아 둔 것만)
     토크나이저    이름 · 폴더 · 크기 · 받은 때 · 지우기
   판 줄은 GET /api/v1/models/trained/{데이터셋}에서 읽는다. 처음 고른 판은 쓰는 판, 없으면 가장 새 판.
-  지우기는 확인 창(ModelDeleteDialog)을 거친다. 가장 좋은 판은 한 번 더 묻는다. 잠김: 쓰는 판(다른 판을 쓰는 모델로 두면 풀림) ·
+  지우기는 확인 창(ModelDeleteDialog)을 거친다. 가장 좋은 판은 한 번 더 묻는다. 판은 파일만 지우고 기록 · 점수 · 계보는 남긴다
+  (판 기록은 여기서 지우지 않는다). 잠김: 쓰는 판(다른 판을 쓰는 모델로 두면 풀림) ·
   학습 중 · 이번 실행에 올린 내장 모델 · 이 PC 폴더의 내장 모델(DENT가 지우지 않음). 바꾸면 changed를 알린다(목록을 다시 읽음).
 -->
 <script setup lang="ts">
@@ -28,7 +29,7 @@ import {
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { deleteBuiltin, deleteTokenizer, deleteVersion, deleteVersionFiles, getTrainedLine, useVersion } from '@/system/api'
+import { deleteBuiltin, deleteTokenizer, deleteVersionFiles, getTrainedLine, useVersion } from '@/system/api'
 import { dateTimeText, fileSize, fmt, relativeTime } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import { useModules } from '@/system/module'
@@ -51,7 +52,7 @@ const emit = defineEmits<{
 // 지우기 단추: 빨강 글자의 테두리 단추
 const DELETE_BUTTON_CLASS = 'text-danger-ink hover:text-danger-ink'
 
-type DeleteKind = 'files' | 'record' | 'builtin' | 'tokenizer'
+type DeleteKind = 'files' | 'builtin' | 'tokenizer'
 
 const modules = useModules()
 
@@ -100,18 +101,7 @@ const deleteDialog = computed(() => {
       title: `#${item.number} 파일 지우기`,
       rows: [
         { name: '지움', value: `모델 파일 · ${fileSize(item.size_bytes)}` },
-        { name: '그대로', value: '기록 · 점수 · 예측' },
-      ],
-      ack: item.is_best ? `가장 좋은 판 · ${scoreText(item.score)}` : null,
-    }
-  }
-  if (kind === 'record' && item) {
-    return {
-      title: `#${item.number} 기록 지우기`,
-      rows: [
-        { name: '지움', value: ['기록 · 점수 · 예측', item.has_files ? `파일 ${fileSize(item.size_bytes)}` : null].filter(Boolean).join(' · ') },
-        { name: '번호', value: `#${item.number} 다시 쓰지 않음` },
-        { name: '그대로', value: '다른 판 · 데이터' },
+        { name: '그대로', value: `#${item.number} 기록 · 점수 · 예측 · 계보` },
       ],
       ack: item.is_best ? `가장 좋은 판 · ${scoreText(item.score)}` : null,
     }
@@ -194,11 +184,10 @@ async function remove(): Promise<void> {
   const datasetId = props.entry.dataset_id
   let freed = 0
   let detail = props.entry.name
-  if ((kind === 'files' || kind === 'record') && item && datasetId !== null) {
-    const removed = kind === 'files' ? await deleteVersionFiles(datasetId, item.number) : await deleteVersion(datasetId, item.number)
-    freed = removed.freed_bytes
-    detail = `${props.entry.name} #${item.number} · ${kind === 'files' ? '파일' : '기록'}`
-    await load(kind === 'files' ? item.number : null)
+  if (kind === 'files' && item && datasetId !== null) {
+    freed = (await deleteVersionFiles(datasetId, item.number)).freed_bytes
+    detail = `${props.entry.name} #${item.number} · 파일`
+    await load(item.number)
   } else if (kind === 'builtin') {
     freed = (await deleteBuiltin(props.entry.key.slice('builtin:'.length))).freed_bytes
   } else if (kind === 'tokenizer') {
@@ -283,7 +272,7 @@ async function remove(): Promise<void> {
             <FileX v-else class="size-4 shrink-0 text-subtle-foreground" />
             <span class="grid min-w-0 flex-1">
               <b class="font-semibold">{{ version.has_files ? '체크포인트 1' : '파일 지움' }}</b>
-              <span class="text-meta text-muted-foreground">{{ version.has_files ? '대표 · 마지막 학습' : '기록 · 점수만 남음' }}</span>
+              <span class="text-meta text-muted-foreground">{{ version.has_files ? '대표 · 마지막 학습' : '기록 · 점수 · 계보는 남음' }}</span>
             </span>
             <span class="text-meta tabular-nums text-muted-foreground">{{ version.has_files ? fileSize(version.size_bytes) : '—' }}</span>
           </div>
@@ -308,14 +297,19 @@ async function remove(): Promise<void> {
             <div v-if="versionLock" class="flex items-center gap-1.5 text-meta text-muted-foreground" data-delete-lock>
               <Lock class="size-3.5 shrink-0" />{{ versionLock }}
             </div>
-            <div v-else class="grid grid-cols-2 gap-1.5">
-              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" :disabled="!version.has_files" data-action="model-delete-files" @click="ask('files')">
-                <Trash2 />파일{{ version.has_files ? ` ${fileSize(version.size_bytes)}` : ' 없음' }}
-              </Button>
-              <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" data-action="model-delete-record" @click="ask('record')">
-                <FileX />기록까지
-              </Button>
-            </div>
+            <Button
+              v-else
+              variant="outline"
+              size="sm"
+              class="w-full"
+              :class="DELETE_BUTTON_CLASS"
+              :disabled="!version.has_files"
+              data-action="model-delete-files"
+              @click="ask('files')"
+            >
+              <Trash2 />{{ version.has_files ? `파일 ${fileSize(version.size_bytes)}` : '파일 지움' }}
+            </Button>
+            <div class="mt-1.5 text-meta text-muted-foreground">기록 · 점수 · 계보는 남음</div>
           </section>
         </template>
       </template>

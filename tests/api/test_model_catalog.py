@@ -1,4 +1,4 @@
-"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기, 규칙 위반(404 · 409 · 422)."""
+"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기(판 기록은 지우지 않음), 규칙 위반(404 · 409 · 422)."""
 
 from fastapi import status
 
@@ -143,28 +143,30 @@ async def test_delete_version_files_returns_409_when_the_version_is_used(client,
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
-async def test_delete_version_removes_it_from_the_line(client, db_session):
+async def test_trained_versions_cannot_be_deleted_only_their_files(client, db_session):
     # 준비
     dataset = await make_trained_line(
         db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
     )
 
-    # 실행
-    response = await client.delete(f"{API}/trained/{dataset.id}/1")
+    # 실행: 판 기록을 지우는 길은 없다(파일을 지워도 판은 계보에 남는다)
+    record = await client.delete(f"{API}/trained/{dataset.id}/1")
+    files = await client.delete(f"{API}/trained/{dataset.id}/1/files")
 
     # 확인
-    assert response.status_code == status.HTTP_200_OK
+    assert record.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_405_METHOD_NOT_ALLOWED)
+    assert files.status_code == status.HTTP_200_OK
     line = (await client.get(f"{API}/trained/{dataset.id}")).json()
-    assert [v["number"] for v in line["versions"]] == [2]
+    assert [(v["number"], v["has_files"]) for v in line["versions"]] == [(2, True), (1, False)]
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
-async def test_delete_version_returns_404_when_the_number_is_missing(client, db_session):
+async def test_delete_version_files_returns_404_when_the_number_is_missing(client, db_session):
     # 준비
     dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
 
     # 실행
-    response = await client.delete(f"{API}/trained/{dataset.id}/9")
+    response = await client.delete(f"{API}/trained/{dataset.id}/9/files")
 
     # 확인
     assert response.status_code == status.HTTP_404_NOT_FOUND

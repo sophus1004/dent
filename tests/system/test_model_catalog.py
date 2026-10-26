@@ -1,20 +1,18 @@
 """모델 목록 테스트: 학습한 모델 줄(쓰는 판 · 가장 좋은 판 · 크기), 내장 모델 상태, 정리 계획(지우지 않는 것 · 남은 폴더 ·
 받다 멈춘 파일), 정리(파일만 지우고 기록은 남김 · 그사이 바뀐 것은 건너뜀),
-하나씩 바꾸기 · 지우기(쓰는 모델로 · 판 파일 · 판 기록 · 번호 다시 안 씀 · 받아 둔 내장 모델 · 토크나이저 · 막는 까닭)."""
+하나씩 바꾸기 · 지우기(쓰는 모델로 · 판 파일(기록은 남음) · 받아 둔 내장 모델 · 토크나이저 · 막는 까닭)."""
 
 import json
 import os
 import time
 
 import pytest
-from sqlalchemy import select
 
 from dent.system import embedded_models, jobs, model_catalog, tokenizers, training
 from dent.system.config import get_settings
 from dent.system.exceptions import ConflictError, NotFoundError
 from dent.system.models import (
     ConnectionRole,
-    Dataset,
     HelperRun,
     HelperRunKind,
     HelperRunStatus,
@@ -260,7 +258,7 @@ async def test_delete_version_files_raises_conflict_when_the_version_is_used(db_
     training.remove_dataset_models(settings, dataset_id=dataset.id)
 
 
-async def test_delete_version_raises_conflict_while_the_dataset_trains(db_session):
+async def test_delete_version_files_raises_conflict_while_the_dataset_trains(db_session):
     # 준비: 판 기록이 생기기 전의 학습 도우미 실행(메모리 확인 · 설정 찾기)
     settings = get_settings()
     dataset = await make_trained_line(
@@ -278,49 +276,20 @@ async def test_delete_version_raises_conflict_while_the_dataset_trains(db_sessio
 
     # 실행 · 확인
     with pytest.raises(ConflictError):
-        await model_catalog.delete_version(
+        await model_catalog.delete_version_files(
             db_session, settings=settings, dataset_id=dataset.id, number=1
         )
+    assert training.model_folder(settings, dataset_id=dataset.id, number=1).exists()
     training.remove_dataset_models(settings, dataset_id=dataset.id)
 
 
-async def test_delete_version_removes_the_record_and_its_number_is_not_reused(db_session):
-    # 준비: 마지막 판 #3을 지운다
-    settings = get_settings()
-    dataset = await make_trained_line(
-        db_session,
-        "고객 문의",
-        [(1, 0.90, True, True), (2, 0.95, False, True), (3, 0.93, False, True)],
-    )
-    updated_at = dataset.updated_at
-
-    # 실행
-    freed = await model_catalog.delete_version(
-        db_session, settings=settings, dataset_id=dataset.id, number=3
-    )
-    number = await training.next_number(db_session, dataset_id=dataset.id)
-    await db_session.commit()
-
-    # 확인
-    assert freed == FILE_BYTES
-    numbers = [
-        model.number for model in await training.list_models(db_session, dataset_id=dataset.id)
-    ]
-    assert numbers == [2, 1]
-    assert number == 4
-    # 판 번호를 매겨도 데이터셋 수정 시각(뜻 분석 이후 바뀜)은 그대로다
-    stamp = await db_session.scalar(select(Dataset.updated_at).where(Dataset.id == dataset.id))
-    assert stamp == updated_at
-    training.remove_dataset_models(settings, dataset_id=dataset.id)
-
-
-async def test_delete_version_raises_not_found_when_the_number_is_missing(db_session):
+async def test_delete_version_files_raises_not_found_when_the_number_is_missing(db_session):
     # 준비
     dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
 
     # 실행 · 확인
     with pytest.raises(NotFoundError):
-        await model_catalog.delete_version(
+        await model_catalog.delete_version_files(
             db_session, settings=get_settings(), dataset_id=dataset.id, number=9
         )
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)

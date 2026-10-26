@@ -4,7 +4,8 @@
 정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델은 지우지 않고, 학습이 도는 데이터셋은 건드리지 않는다.
 고르는 것: 쓰지 않는 판의 파일, 학습이 남긴 폴더(기록이 없거나 파일을 지운 판 · 지운 데이터셋), 오래 멈춘 받다 만 파일(.part).
 
-하나씩 지우기는 사람이 고른 하나만 지운다: 판의 파일 · 판 기록(점수 · 예측까지) · 받아 둔 내장 모델 · 토크나이저.
+하나씩 지우기는 사람이 고른 하나만 지운다: 판의 파일 · 받아 둔 내장 모델 · 토크나이저.
+판 기록(점수 · 예측 · 계보)은 지우지 않는다. 파일을 지워도 판은 계보에 남는다.
 쓰는 판은 다른 판을 쓰는 모델로 둔 뒤에, 내장 모델은 이번 실행에 올리지 않았을 때만 지운다. 학습이 돌면 그 판 줄은 건드리지 않는다.
 """
 
@@ -15,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.system import datasets as datasets_service
@@ -359,28 +360,13 @@ async def use_version(
 async def delete_version_files(
     db: AsyncSession, *, settings: Settings, dataset_id: int, number: int
 ) -> int:
-    """판의 모델 파일만 지운다(기록 · 점수 · 예측은 남는다). 비운 바이트.
+    """판의 모델 파일만 지운다(기록 · 점수 · 예측은 남아 판은 계보에 그대로 있다). 비운 바이트.
 
     데이터셋 · 판이 없으면 NotFoundError, 학습 중이거나 쓰는 판이면 ConflictError. 이미 지웠으면 0.
     """
     model = await _removable_version(db, dataset_id=dataset_id, number=number)
     freed = _remove_version_folder(settings, model)
     model.folder = None
-    await db.commit()
-    return freed
-
-
-async def delete_version(
-    db: AsyncSession, *, settings: Settings, dataset_id: int, number: int
-) -> int:
-    """판 기록까지 지운다(점수 · 예측도 함께, 번호는 다시 쓰지 않는다). 비운 바이트.
-
-    데이터셋 · 판이 없으면 NotFoundError, 학습 중이거나 쓰는 판이면 ConflictError.
-    """
-    model = await _removable_version(db, dataset_id=dataset_id, number=number)
-    freed = _remove_version_folder(settings, model)
-    # 모듈의 예측 표는 판을 CASCADE로 참조한다. 시스템은 판 줄만 지운다.
-    await db.execute(delete(TrainedModel).where(TrainedModel.id == model.id))
     await db.commit()
     return freed
 

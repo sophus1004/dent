@@ -1,5 +1,6 @@
 """학습의 바탕 테스트: 장치 맞음 · 권함, 학습 프로세스 띄우기
-(진행 넘기기 · 결과 읽기 · 실패 까닭 · 멈추면 프로세스 끝내기), 바탕 모델 폴더 찾기, 지운 데이터셋의 모델 파일 정리.
+(진행 넘기기 · 결과 읽기 · 실패 까닭 · 멈추면 프로세스 끝내기), 바탕 모델 폴더 찾기, 지운 데이터셋의 모델 파일 정리,
+판 번호 매기기(마지막 번호 뒤로 · 데이터셋 수정 시각은 그대로).
 
 학습 프로세스는 PyTorch 없이 도는 가짜 파이썬 글(-c)로 바꿔 잰다.
 """
@@ -8,12 +9,14 @@ import json
 import sys
 
 import pytest
+from sqlalchemy import select
 
 from dent.system import training
 from dent.system.config import get_settings
 from dent.system.devices import Device
 from dent.system.exceptions import ExternalServiceError
 from dent.system.models import Dataset
+from tests.system.helpers import make_trained_line
 
 GIB = 1024**3
 
@@ -219,3 +222,23 @@ async def test_discard_orphan_models_removes_only_folders_of_deleted_datasets(db
     assert not training.model_folder(settings, dataset_id=gone_id, number=1).parent.exists()
     training.remove_dataset_models(settings, dataset_id=alive.id)
     assert not training.model_folder(settings, dataset_id=alive.id, number=1).exists()
+
+
+async def test_next_number_continues_after_the_last_number_and_keeps_the_dataset_time(db_session):
+    # 준비: 판 #1 · #2 기록만 남았지만 마지막으로 매긴 번호는 #3
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, True, False), (2, 0.95, False, False)]
+    )
+    dataset.last_model_number = 3
+    await db_session.commit()
+    updated_at = await db_session.scalar(select(Dataset.updated_at).where(Dataset.id == dataset.id))
+
+    # 실행
+    first = await training.next_number(db_session, dataset_id=dataset.id)
+    second = await training.next_number(db_session, dataset_id=dataset.id)
+    await db_session.commit()
+
+    # 확인: 번호는 다시 쓰지 않고, 판 번호는 데이터가 아니라 뜻 분석 이후 바뀜을 재는 시각을 건드리지 않는다
+    assert (first, second) == (4, 5)
+    stamp = await db_session.scalar(select(Dataset.updated_at).where(Dataset.id == dataset.id))
+    assert stamp == updated_at

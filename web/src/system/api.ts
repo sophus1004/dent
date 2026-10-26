@@ -195,14 +195,9 @@ export function useVersion(datasetId: number, number: number): Promise<TrainedLi
   return request('POST', `${BASE}/models/trained/${datasetId}/${number}/use`)
 }
 
-/** 판의 모델 파일만 지운다(기록 · 점수는 남음). 학습 중이거나 쓰는 판이면 409. */
+/** 판의 모델 파일만 지운다(기록 · 점수 · 계보는 남음, 판 기록을 지우는 API는 없다). 학습 중이거나 쓰는 판이면 409. */
 export function deleteVersionFiles(datasetId: number, number: number): Promise<ModelRemovedRead> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}/files`)
-}
-
-/** 판 기록까지 지운다(점수 · 예측도). 학습 중이거나 쓰는 판이면 409. */
-export function deleteVersion(datasetId: number, number: number): Promise<ModelRemovedRead> {
-  return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}`)
 }
 
 /** 받아 둔 내장 모델 파일을 지운다. 이번 실행에 올렸거나 학습이 쓰는 중이면 409. */
