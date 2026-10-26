@@ -1,10 +1,10 @@
-"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기(판 기록은 지우지 않음), 규칙 위반(404 · 409 · 422)."""
+"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기 · 계보(판 기록은 끝 판만), 규칙 위반(404 · 409 · 422)."""
 
 from fastapi import status
 
 from dent.system import training
 from dent.system.config import get_settings
-from tests.system.helpers import FILE_BYTES, make_trained_line
+from tests.system.helpers import FILE_BYTES, link_parent, make_trained_line
 
 API = "/api/v1/models"
 
@@ -143,21 +143,74 @@ async def test_delete_version_files_returns_409_when_the_version_is_used(client,
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
-async def test_trained_versions_cannot_be_deleted_only_their_files(client, db_session):
+async def test_get_lineage_returns_roots_and_versions_with_parents(client, db_session):
+    # 준비: 고객 #2(쓰는 판)에서 이어 학습한 상담 #1
+    customer = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+    consult = await make_trained_line(db_session, "상담 문의", [(1, 0.93, True, True)])
+    await link_parent(db_session, child=(consult.id, 1), parent=(customer.id, 2))
+
+    # 실행
+    response = await client.get(f"{API}/lineage")
+
+    # 확인
+    assert response.status_code == status.HTTP_200_OK
+    body = response.json()
+    assert body["roots"] == [{"name": "BAAI/bge-m3", "source": "builtin"}]
+    by_name = {(v["dataset_name"], v["number"]): v for v in body["versions"]}
+    parent = by_name[("고객 문의", 2)]
+    assert by_name[("상담 문의", 1)]["parent_id"] == parent["id"]
+    assert (parent["is_used"], parent["is_best"], parent["parent_id"]) == (True, True, None)
+    assert body["busy_dataset_ids"] == []
+    for dataset in (customer, consult):
+        training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_removes_an_end_version_from_the_lineage(client, db_session):
     # 준비
     dataset = await make_trained_line(
         db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
     )
 
-    # 실행: 판 기록을 지우는 길은 없다(파일을 지워도 판은 계보에 남는다)
-    record = await client.delete(f"{API}/trained/{dataset.id}/1")
-    files = await client.delete(f"{API}/trained/{dataset.id}/1/files")
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/1")
 
     # 확인
-    assert record.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_405_METHOD_NOT_ALLOWED)
-    assert files.status_code == status.HTTP_200_OK
-    line = (await client.get(f"{API}/trained/{dataset.id}")).json()
-    assert [(v["number"], v["has_files"]) for v in line["versions"]] == [(2, True), (1, False)]
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {"freed_bytes": FILE_BYTES}
+    versions = (await client.get(f"{API}/lineage")).json()["versions"]
+    assert [v["number"] for v in versions] == [2]
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_returns_409_when_a_child_continues_from_it(client, db_session):
+    # 준비: #1에서 이어 학습한 #2
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+    await link_parent(db_session, child=(dataset.id, 2), parent=(dataset.id, 1))
+
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/1")
+
+    # 확인
+    assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json() == {
+        "detail": "이어 학습한 자식 판이 있는 판은 지울 수 없습니다. 자식 판을 먼저 지우세요."
+    }
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_delete_version_returns_409_when_the_version_is_used(client, db_session):
+    # 준비
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
+
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/1")
+
+    # 확인
+    assert response.status_code == status.HTTP_409_CONFLICT
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 

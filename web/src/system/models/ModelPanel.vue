@@ -1,9 +1,10 @@
 <!--
   모델 화면의 곁 패널: 고른 줄 하나의 자세한 것.
-    학습한 모델   머리(이름 · 계보 한 줄 '베이스 → 이 모델') · 판 버튼(#1 · #2 … 쓰는 판에 표, 넘치면 옆으로) ·
-                  고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 베이스 · 결정) · 파일(체크포인트 · 크기 · 지움) ·
+    학습한 모델   머리(이름 · 모듈 · 판 n) · 판 버튼(#1 · #2 … 쓰는 판에 표, 넘치면 옆으로) ·
+                  고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 결정) · '계보' 칸(LineageBox: 고른 판의 길 · [계보 보기]) ·
+                  파일(체크포인트 · 크기 · 지움) ·
                   [이 판에서 이어 학습] [쓰는 모델로] [내려받기] [데이터셋] · 지우기 [파일]
-    내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행 · 지우기 [파일](storage에 받아 둔 것만)
+    내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행 · '계보' 칸(학습한 판 수) · 지우기 [파일](storage에 받아 둔 것만)
     토크나이저    이름 · 폴더 · 크기 · 받은 때 · 지우기
   판 줄은 GET /api/v1/models/trained/{데이터셋}에서 읽는다. 처음 고른 판은 쓰는 판, 없으면 가장 새 판.
   지우기는 확인 창(ModelDeleteDialog)을 거친다. 가장 좋은 판은 한 번 더 묻는다. 판은 파일만 지우고 기록 · 점수 · 계보는 남긴다
@@ -17,7 +18,6 @@ import {
   FileBox,
   FileX,
   GitBranchPlus,
-  GitFork,
   GraduationCap,
   LoaderCircle,
   Lock,
@@ -29,14 +29,15 @@ import {
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { deleteBuiltin, deleteTokenizer, deleteVersionFiles, getTrainedLine, useVersion } from '@/system/api'
+import { deleteBuiltin, deleteTokenizer, deleteVersionFiles, getLineage, getTrainedLine, useVersion } from '@/system/api'
 import { dateTimeText, fileSize, fmt, relativeTime } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import { useModules } from '@/system/module'
+import LineageBox from '@/system/models/LineageBox.vue'
 import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { builtinState, keptText, scoreText, secondsText, settingsText } from '@/system/models/words'
 import { pushToast } from '@/system/toasts'
-import type { ModelEntryRead, TrainedLineRead, TrainedVersionRead } from '@/system/types'
+import type { LineageRead, ModelEntryRead, TrainedLineRead, TrainedVersionRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
 
@@ -57,6 +58,7 @@ type DeleteKind = 'files' | 'builtin' | 'tokenizer'
 const modules = useModules()
 
 const line = ref<TrainedLineRead | null>(null)
+const lineage = ref<LineageRead | null>(null)
 const error = ref<string | null>(null)
 const picked = ref<number | null>(null)
 const using = ref(false)
@@ -141,9 +143,12 @@ async function load(keep: number | null = null): Promise<void> {
     picked.value = null
   }
   error.value = null
-  if (props.entry.source !== 'trained' || props.entry.dataset_id === null) return
+  if (props.entry.source === 'tokenizer') return
   controller = new AbortController()
   try {
+    // 계보 칸은 모든 판의 계보로 고른 판의 길을 찾는다(판 줄과 함께 읽는다)
+    lineage.value = await getLineage(controller.signal)
+    if (props.entry.source !== 'trained' || props.entry.dataset_id === null) return
     show(await getTrainedLine(props.entry.dataset_id, controller.signal), keep)
   } catch (failure) {
     if (!isAbortError(failure)) error.value = errorMessage(failure)
@@ -212,9 +217,7 @@ async function remove(): Promise<void> {
       </span>
       <div class="grid min-w-0 flex-1 gap-0.5">
         <b class="truncate text-body font-semibold" :class="{ 'font-mono text-ui': entry.source !== 'trained' }">{{ entry.name }}</b>
-        <span v-if="entry.source === 'trained'" class="flex flex-wrap items-center gap-x-1.5 text-meta text-muted-foreground" data-lineage>
-          <GitFork class="size-3" />{{ version?.base_model ?? '—' }} → <b class="text-foreground">이 모델</b> · {{ moduleName }}
-        </span>
+        <span v-if="entry.source === 'trained'" class="text-meta text-muted-foreground">{{ moduleName }} · 판 {{ fmt(entry.versions) }}</span>
         <span v-else class="text-meta text-muted-foreground">{{ entry.source === 'builtin' ? '내장 모델' : '토크나이저' }}</span>
       </div>
       <Button variant="quiet" size="icon-sm" aria-label="닫기" @click="emit('close')"><X /></Button>
@@ -259,15 +262,15 @@ async function remove(): Promise<void> {
             <dd class="m-0"><b class="font-semibold">문장 {{ fmt(version.train_count) }}</b></dd>
             <dt class="text-muted-foreground">설정</dt>
             <dd class="m-0 font-semibold">{{ settingsText(version.settings) }}</dd>
-            <dt class="text-muted-foreground">베이스</dt>
-            <dd class="m-0"><b class="font-semibold">{{ version.base_model }}</b><span class="text-muted-foreground"> · 처음부터</span></dd>
             <template v-if="keptText(version)">
               <dt class="text-muted-foreground">결정</dt>
               <dd class="m-0 font-semibold" :class="version.kept === false ? 'text-warning-ink' : ''">{{ keptText(version) }}</dd>
             </template>
           </dl>
 
-          <div v-if="version" class="mx-4 flex items-center gap-2.5 rounded-[10px] border px-3 py-2 text-ui" data-version-files>
+          <LineageBox v-if="version && lineage" :lineage="lineage" :dataset-id="entry.dataset_id" :number="version.number" />
+
+          <div v-if="version" class="mx-4 mt-3 flex items-center gap-2.5 rounded-[10px] border px-3 py-2 text-ui" data-version-files>
             <FileBox v-if="version.has_files" class="size-4 shrink-0 text-muted-foreground" />
             <FileX v-else class="size-4 shrink-0 text-subtle-foreground" />
             <span class="grid min-w-0 flex-1">
@@ -336,7 +339,8 @@ async function remove(): Promise<void> {
           <dd class="m-0 text-muted-foreground">uv run dent · 실행할 때 고름</dd>
         </template>
       </dl>
-      <section v-if="entry.source === 'builtin' && entry.state !== 'missing'" class="mx-4 border-t pt-3" data-builtin-delete>
+      <LineageBox v-if="entry.source === 'builtin' && lineage" :lineage="lineage" :repo="entry.repo" />
+      <section v-if="entry.source === 'builtin' && entry.state !== 'missing'" class="mx-4 mt-3 border-t pt-3" data-builtin-delete>
         <div class="mb-1.5 text-meta font-semibold text-muted-foreground">지우기</div>
         <div v-if="builtinLock" class="flex items-center gap-1.5 text-meta text-muted-foreground" data-delete-lock>
           <Lock class="size-3.5 shrink-0" />{{ builtinLock }}

@@ -399,3 +399,13 @@ async def make_trained_line(
         )
     await db_session.commit()
     return dataset
+
+
+async def link_parent(
+    db_session: AsyncSession, *, child: tuple[int, int], parent: tuple[int, int]
+) -> None:
+    """판 (데이터셋, 번호)를 다른 판에서 이어 학습한 것으로 잇는다(계보)."""
+    child_model = await training.get_model(db_session, dataset_id=child[0], number=child[1])
+    parent_model = await training.get_model(db_session, dataset_id=parent[0], number=parent[1])
+    child_model.parent_id = parent_model.id
+    await db_session.commit()

@@ -1,6 +1,7 @@
 """모델 목록 테스트: 학습한 모델 줄(쓰는 판 · 가장 좋은 판 · 크기), 내장 모델 상태, 정리 계획(지우지 않는 것 · 남은 폴더 ·
 받다 멈춘 파일), 정리(파일만 지우고 기록은 남김 · 그사이 바뀐 것은 건너뜀),
-하나씩 바꾸기 · 지우기(쓰는 모델로 · 판 파일(기록은 남음) · 받아 둔 내장 모델 · 토크나이저 · 막는 까닭)."""
+하나씩 바꾸기 · 지우기(쓰는 모델로 · 판 파일(기록은 남음) · 받아 둔 내장 모델 · 토크나이저 · 막는 까닭),
+계보(출발 모델 · 부모 · 가장 좋은 판 · 학습 중인 데이터셋 · 끝 판만 기록 지우기)."""
 
 import json
 import os
@@ -19,7 +20,7 @@ from dent.system.models import (
     TrainedModel,
     TrainingStatus,
 )
-from tests.system.helpers import FILE_BYTES, make_trained_line
+from tests.system.helpers import FILE_BYTES, link_parent, make_trained_line
 
 
 async def test_list_catalog_shows_one_row_per_dataset_with_used_and_best_versions(db_session):
@@ -362,3 +363,74 @@ def test_delete_tokenizer_raises_not_found_outside_the_tokenizer_folder(name):
     # 실행 · 확인
     with pytest.raises(NotFoundError):
         model_catalog.delete_tokenizer(settings, name=name)
+
+
+async def test_read_lineage_marks_best_versions_parents_and_busy_datasets(db_session):
+    # 준비: 고객 #1 · #2(가장 좋음), 상담 #1은 고객 #2에서 이어 학습 · 상담은 학습 중
+    settings = get_settings()
+    customer = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, True, True), (2, 0.95, False, False)]
+    )
+    consult = await make_trained_line(db_session, "상담 문의", [(1, 0.93, True, True)])
+    await link_parent(db_session, child=(consult.id, 1), parent=(customer.id, 2))
+    db_session.add(
+        HelperRun(
+            module="classification",
+            dataset_id=consult.id,
+            status=HelperRunStatus.RUNNING,
+            kind=HelperRunKind.TRAINING,
+        )
+    )
+    await db_session.commit()
+
+    # 실행
+    lineage = await model_catalog.read_lineage(db_session, settings=settings)
+
+    # 확인
+    assert [(root.name, root.source) for root in lineage.roots] == [("BAAI/bge-m3", "builtin")]
+    by_key = {(v.dataset_name, v.model.number): v for v in lineage.versions}
+    assert by_key[("고객 문의", 2)].is_best
+    assert by_key[("고객 문의", 2)].size_bytes == 0
+    assert by_key[("상담 문의", 1)].model.parent_id == by_key[("고객 문의", 2)].model.id
+    assert lineage.busy_dataset_ids == [consult.id]
+    for dataset in (customer, consult):
+        training.remove_dataset_models(settings, dataset_id=dataset.id)
+
+
+async def test_delete_version_raises_conflict_when_a_child_continues_from_it(db_session):
+    # 준비: #1에서 이어 학습한 #2
+    settings = get_settings()
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+    await link_parent(db_session, child=(dataset.id, 2), parent=(dataset.id, 1))
+
+    # 실행 · 확인
+    with pytest.raises(ConflictError):
+        await model_catalog.delete_version(
+            db_session, settings=settings, dataset_id=dataset.id, number=1
+        )
+    assert training.model_folder(settings, dataset_id=dataset.id, number=1).exists()
+    training.remove_dataset_models(settings, dataset_id=dataset.id)
+
+
+async def test_delete_version_removes_an_end_version_and_its_files(db_session):
+    # 준비
+    settings = get_settings()
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+
+    # 실행
+    freed = await model_catalog.delete_version(
+        db_session, settings=settings, dataset_id=dataset.id, number=1
+    )
+
+    # 확인
+    assert freed == FILE_BYTES
+    assert not training.model_folder(settings, dataset_id=dataset.id, number=1).exists()
+    numbers = [
+        model.number for model in await training.list_models(db_session, dataset_id=dataset.id)
+    ]
+    assert numbers == [2]
+    training.remove_dataset_models(settings, dataset_id=dataset.id)

@@ -568,3 +568,25 @@ export interface CleanupResultRead {
 export interface ModelRemovedRead {
   freed_bytes: number
 }
+
+/** 계보의 판 하나: 판 자세히에 판 번호 · 부모(이어 학습한 판) · 데이터셋을 더한 것. */
+export interface LineageVersionRead extends TrainedVersionRead {
+  id: number
+  parent_id: number | null
+  dataset_id: number
+  dataset_name: string
+  module: string
+}
+
+/** 출발 모델(나무) 하나: 판들의 바탕 모델. */
+export interface LineageRootRead {
+  name: string
+  source: 'builtin' | 'other'
+}
+
+/** 모든 판의 계보. */
+export interface LineageRead {
+  roots: LineageRootRead[]
+  versions: LineageVersionRead[]
+  busy_dataset_ids: number[]
+}

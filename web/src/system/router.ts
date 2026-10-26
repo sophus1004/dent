@@ -5,6 +5,7 @@ import { createRouter, createWebHashHistory, type Router, type RouteRecordRaw } 
 import type { DentModule } from '@/system/module'
 import HomePage from '@/system/pages/HomePage.vue'
 import JobsPage from '@/system/pages/JobsPage.vue'
+import LineagePage from '@/system/pages/LineagePage.vue'
 import ModelCleanupPage from '@/system/pages/ModelCleanupPage.vue'
 import ModelsPage from '@/system/pages/ModelsPage.vue'
 import NotFoundPage from '@/system/pages/NotFoundPage.vue'
@@ -17,6 +18,7 @@ export function createAppRouter(modules: DentModule[]): Router {
     { path: '/status', name: 'status', component: StatusPage },
     { path: '/models', name: 'models', component: ModelsPage },
     { path: '/models/cleanup', name: 'models-cleanup', component: ModelCleanupPage },
+    { path: '/models/lineage', name: 'models-lineage', component: LineagePage },
     { path: '/jobs', name: 'jobs', component: JobsPage },
     ...modules.flatMap((module) => module.routes),
     // 위에서 못 찾은 주소는 모두 여기로 온다. 반드시 맨 뒤에 둔다.

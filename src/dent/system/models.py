@@ -737,8 +737,14 @@ class TrainedModel(Base):
         String(STATUS_MAX_LENGTH), server_default=TrainingStatus.QUEUED.value
     )
 
-    # 바탕 모델 이름 (예: BAAI/bge-m3)
+    # 바탕 모델 이름 (예: BAAI/bge-m3). 계보에서 출발 모델(나무)이 된다.
     base_model: Mapped[str] = mapped_column(Text)
+
+    # 가중치를 이어받은 판(이어 학습). 처음부터 학습했으면 None. 부모 판 기록이 지워지면 비운다.
+    # 계보 화면은 이 칸으로 판을 잇는다(부모는 하나뿐이라 갈라지기만 한다).
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("system_trained_models.id", ondelete="SET NULL"), index=True
+    )
 
     # 학습한 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
     device: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
