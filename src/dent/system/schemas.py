@@ -776,6 +776,16 @@ class BoardValueRead(BaseModel):
     value: float
 
 
+class LossCurveRead(BaseModel):
+    """에폭마다 손실(첫 폴드): 학습 · 검증. 검증 손실이 가장 낮은 에폭에서 멈춘다."""
+
+    train: list[float]
+    valid: list[float]
+
+    # 검증 손실이 가장 낮았던 에폭(1부터). 모르면 None
+    best_epoch: int | None
+
+
 class TrainedVersionRead(BaseModel):
     """학습한 모델의 판 하나."""
 
@@ -804,6 +814,9 @@ class TrainedVersionRead(BaseModel):
 
     # 리더보드 지표(모듈이 정한 차례). 다 학습하지 못했으면 빈 목록
     board: list[BoardValueRead]
+
+    # 에폭마다 손실(리더보드의 그림). 모듈이 적지 않았으면 None
+    curve: LossCurveRead | None
 
     # 학습 · 평가 데이터 지문. 같으면 같은 데이터로 학습한 판이다. 모르면 None
     data_key: str | None

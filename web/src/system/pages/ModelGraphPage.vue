@@ -3,7 +3,8 @@
   깃에서 저장소를 고르듯 나무를 하나 골라 본다(모든 나무를 한꺼번에 보지 않는다). 곁 패널의 [그래프 보기]로 들어온다.
   머리의 [베이스 모델 | 데이터셋]으로 기준을 바꾼다. 데이터셋 기준(?view=data&dataset=…&data=…)은 같은 데이터로 학습한 판들의
   리더보드(BoardTable)다: 판정 · 모델로 묶지 않고 지표 순서대로 한 줄씩, 줄을 누르면 같은 자세히(GraphDetail).
-  위에 결론(BoardSummary: 1위 · 권함), [견주기]로 두 판을 골라 오른쪽에 견주기(ComparePanel, ?compare=<앞 판>,<뒤 판>).
+  위에 결론(BoardSummary: 1위 · 권함), [그림]을 켜면 그림 한 장(BoardChart: 점수 × 시간 · 에폭마다),
+  [견주기]로 두 판을 골라 오른쪽에 견주기(ComparePanel, ?compare=<앞 판>,<뒤 판>).
   견주기 · 권함은 판의 모듈이 준다(DentModule.versions). 없는 모듈은 리더보드만.
     틀      열려 있는 동안 사이드바는 아이콘 줄로 접힌다(넓게 쓰는 화면, layout/rail.ts의 useWideScreen)
     위      [← 모델] 그래프 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
@@ -14,7 +15,7 @@
   GET /api/v1/models/graph. 판 기록 지우기는 이 화면의 자세히에만 있다.
 -->
 <script setup lang="ts">
-import { ArrowLeft, Box, Check, ChevronDown, Crosshair, FoldVertical, GitCompareArrows, GitFork, Search } from '@lucide/vue'
+import { ArrowLeft, Box, ChartScatter, Check, ChevronDown, Crosshair, FoldVertical, GitCompareArrows, GitFork, Search } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -24,7 +25,8 @@ import { fmt } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import { useWideScreen } from '@/system/layout/rail'
-import { type BoardSort, boardColumns, dataGroups, datasetChoices, defaultSort } from '@/system/models/board'
+import { type BoardSort, boardColumns, dataGroups, datasetChoices, defaultSort, topOf } from '@/system/models/board'
+import BoardChart from '@/system/models/BoardChart.vue'
 import BoardSummary from '@/system/models/BoardSummary.vue'
 import BoardTable from '@/system/models/BoardTable.vue'
 import ComparePanel from '@/system/models/ComparePanel.vue'
@@ -40,6 +42,7 @@ import {
 } from '@/system/models/graph'
 import GraphDetail from '@/system/models/GraphDetail.vue'
 import GraphTable from '@/system/models/GraphTable.vue'
+import { useAgreement } from '@/system/models/useAgreement'
 import { useModules } from '@/system/module'
 import type { GraphRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
@@ -204,6 +207,9 @@ const tools = computed(() => {
   const module = group.value?.versions[0]?.module
   return modules.find((item) => item.id === module)?.versions ?? null
 })
+const boardTop = computed(() => (group.value ? topOf(group.value, byId.value) : null))
+const { verdicts, error: agreementError } = useAgreement(group, boardTop, tools)
+const showChart = ref(false)
 const comparing = ref(false)
 const chosen = ref<number[]>([])
 // 견주는 두 판: ?compare=<앞 판 번호>,<뒤 판 번호> (이 데이터 묶음의 다 학습한 판만)
@@ -339,6 +345,16 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             </DropdownMenuContent>
           </DropdownMenu>
           <span v-if="boardChoice" class="text-ui text-muted-foreground">{{ boardText(boardChoice) }}</span>
+          <Button
+            variant="outline"
+            class="ml-auto"
+            :class="{ 'border-primary bg-accent text-accent-foreground hover:bg-accent': showChart }"
+            :aria-pressed="showChart"
+            data-action="board-chart"
+            @click="showChart = !showChart"
+          >
+            <ChartScatter />그림
+          </Button>
         </template>
         <DropdownMenu v-else-if="tree">
           <DropdownMenuTrigger as-child>
@@ -406,11 +422,20 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       </div>
       <template v-else-if="view === 'data'">
         <BoardSummary
-          v-if="group && boardDatasetId !== null"
+          v-if="group"
           :group="group"
           :by-id="byId"
-          :dataset-id="boardDatasetId"
-          :tools="tools"
+          :can-compare="tools !== null"
+          :verdicts="verdicts"
+          :error="agreementError"
+          @pick="pickOnBoard"
+        />
+        <BoardChart
+          v-if="group && showChart"
+          :group="group"
+          :by-id="byId"
+          :verdicts="verdicts"
+          :picked="comparePair ? null : boardPicked?.version?.id ?? null"
           @pick="pickOnBoard"
         />
         <BoardTable

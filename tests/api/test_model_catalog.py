@@ -168,12 +168,20 @@ async def test_get_graph_returns_roots_and_versions_with_parents(client, db_sess
         training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
-async def test_get_graph_returns_board_memory_and_data_key_of_each_version(client, db_session):
+async def test_get_graph_returns_board_memory_curve_and_data_key_of_each_version(
+    client, db_session
+):
     # 준비: 분류 학습이 적은 지표 · 최대 메모리 · 데이터 지문
     dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.95, True, False)])
     model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
     board = [{"name": "Accuracy", "value": 0.96}, {"name": "F1", "value": 0.95}, {"name": "깨짐"}]
-    model.metrics = {"board": board, "peak_bytes": 8_200_000_000, "seconds": 372.0}
+    model.metrics = {
+        "board": board,
+        "peak_bytes": 8_200_000_000,
+        "seconds": 372.0,
+        "curve": {"train": [1.9, 0.8], "valid": [1.4, 0.36]},
+        "best_epochs": [2, 3, 2],
+    }
     model.data_key = "7c1e0a9b3d2f4e5a"
     await db_session.commit()
 
@@ -186,6 +194,7 @@ async def test_get_graph_returns_board_memory_and_data_key_of_each_version(clien
     assert version["board"] == [{"name": "Accuracy", "value": 0.96}, {"name": "F1", "value": 0.95}]
     assert (version["peak_bytes"], version["seconds"]) == (8_200_000_000, 372.0)
     assert version["data_key"] == "7c1e0a9b3d2f4e5a"
+    assert version["curve"] == {"train": [1.9, 0.8], "valid": [1.4, 0.36], "best_epoch": 2}
 
 
 async def test_delete_version_removes_an_end_version_from_the_graph(client, db_session):

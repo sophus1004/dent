@@ -23,6 +23,7 @@ from dent.system.schemas import (
     GraphRead,
     GraphRootRead,
     GraphVersionRead,
+    LossCurveRead,
     ModelCatalogRead,
     ModelEntryRead,
     ModelRemovedRead,
@@ -210,6 +211,7 @@ def _version_read(version: catalog_service.TrainedVersion) -> TrainedVersionRead
         seconds=float(seconds) if isinstance(seconds, (int, float)) else None,
         peak_bytes=int(peak_bytes) if isinstance(peak_bytes, (int, float)) else None,
         board=_board_read(metrics.get("board")),
+        curve=_curve_read(metrics.get("curve"), metrics.get("best_epochs")),
         data_key=model.data_key,
         size_bytes=version.size_bytes,
         has_files=model.folder is not None,
@@ -230,3 +232,25 @@ def _board_read(board: Any) -> list[BoardValueRead]:
         and isinstance(item.get("name"), str)
         and isinstance(item.get("value"), (int, float))
     ]
+
+
+def _curve_read(curve: Any, best_epochs: Any) -> LossCurveRead | None:
+    """metrics.curve(첫 폴드의 에폭마다 학습 · 검증 손실)와 그 폴드가 멈춘 에폭. 모양이 다르면 None."""
+    if not isinstance(curve, dict):
+        return None
+
+    def losses(key: str) -> list[float]:
+        values = curve.get(key)
+        if not isinstance(values, list):
+            return []
+        return [float(value) for value in values if isinstance(value, (int, float))]
+
+    valid = losses("valid")
+    if not valid:
+        return None
+    first = best_epochs[0] if isinstance(best_epochs, list) and best_epochs else None
+    return LossCurveRead(
+        train=losses("train"),
+        valid=valid,
+        best_epoch=int(first) if isinstance(first, (int, float)) else None,
+    )

@@ -507,6 +507,13 @@ export interface BoardValueRead {
   value: number
 }
 
+// 에폭마다 손실(첫 폴드): 학습 · 검증, 검증 손실이 가장 낮았던 에폭
+export interface LossCurveRead {
+  train: number[]
+  valid: number[]
+  best_epoch: number | null
+}
+
 export interface TrainedVersionRead {
   number: number
   status: string
@@ -527,6 +534,8 @@ export interface TrainedVersionRead {
   peak_bytes: number | null
   // 리더보드 지표(모듈이 정한 차례). 다 학습하지 못했으면 빈 목록
   board: BoardValueRead[]
+  // 에폭마다 손실(리더보드의 그림). 모듈이 적지 않았으면 null
+  curve: LossCurveRead | null
   // 학습 · 평가 데이터 지문. 같으면 같은 데이터로 학습한 판
   data_key: string | null
   size_bytes: number

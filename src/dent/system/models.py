@@ -756,7 +756,8 @@ class TrainedModel(Base):
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
     # 잰 것 (모듈이 정한다). 예: 분류는 F1 · 정확도 · 라벨별 · 헷갈린 쌍 · 손실 곡선 · 틀린 것 수.
-    # 모델 화면이 읽는 칸: board(리더보드 지표 [{name, value}], 보일 차례) · seconds(걸린 초) · peak_bytes(최대 메모리)
+    # 모델 화면이 읽는 칸: board(리더보드 지표 [{name, value}], 보일 차례) · seconds(걸린 초) · peak_bytes(최대 메모리) ·
+    # curve(첫 폴드의 에폭마다 손실 {train, valid}) · best_epochs(폴드마다 멈춘 에폭)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
     # 학습에 쓴 줄 수 · 잠근 평가셋 줄 수

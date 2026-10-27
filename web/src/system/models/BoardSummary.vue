@@ -2,37 +2,35 @@
   리더보드 위 결론: 1위 · 권함.
     1위   주 지표(분류는 F1)가 가장 큰 판(같으면 빠른 판)
     권함  1위와 우연과 가를 수 없는 판(1위 포함) 가운데 다시 만드는 시간이 가장 짧은 판(이어 학습은 부모 판까지 더한 시간).
-          가를 수 있는지는 모듈이 평가셋 항목마다 견줘 정한다(DentModule.versions.agreement). 견주기가 없는 모듈은 1위만.
+          가를 수 있는지는 모듈이 평가셋 항목마다 견줘 정한다(useAgreement). 견주기가 없는 모듈은 1위만.
 -->
 <script setup lang="ts">
 import { BadgeCheck, Trophy } from '@lucide/vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed } from 'vue'
 
 import { fmt } from '@/system/format'
-import { errorMessage, isAbortError } from '@/system/http'
 import { boardColumns, type DataGroup, defaultSort, recommendOf, shortBase, topOf, totalSeconds, valueOf } from '@/system/models/board'
 import { scoreText, secondsText } from '@/system/models/words'
-import type { ModuleVersionTools } from '@/system/module'
 import type { GraphVersionRead } from '@/system/types'
 
 const props = defineProps<{
   group: DataGroup
   byId: Map<number, GraphVersionRead>
-  datasetId: number
-  tools: ModuleVersionTools | null
+  // 견주기가 있는 모듈인지 · 판마다 1위와 비슷한지(useAgreement) · 견주지 못한 까닭
+  canCompare: boolean
+  verdicts: Map<number, boolean> | null
+  error: string | null
 }>()
 
 const emit = defineEmits<{
   pick: [id: number]
 }>()
 
-// 1위와 견줘 우연과 가를 수 없는 판 번호. 아직 모르면 null
-const sameNumbers = ref<Set<number> | null>(null)
-const error = ref<string | null>(null)
-let controller: AbortController | null = null
-
 const column = computed(() => defaultSort(boardColumns(props.group.versions)).column)
 const top = computed(() => topOf(props.group, props.byId))
+const sameNumbers = computed(() =>
+  props.verdicts ? new Set([...props.verdicts].filter(([, same]) => same).map(([number]) => number)) : null,
+)
 const recommended = computed(() => (top.value && sameNumbers.value ? recommendOf(top.value, sameNumbers.value, props.group, props.byId) : null))
 const used = computed(() => props.group.versions.find((version) => version.is_used) ?? null)
 
@@ -43,29 +41,10 @@ function nameOf(version: GraphVersionRead): string {
 function valueText(version: GraphVersionRead): string {
   return `${column.value} ${scoreText(valueOf(version, column.value))}`
 }
-
-async function load(): Promise<void> {
-  controller?.abort()
-  sameNumbers.value = null
-  error.value = null
-  const base = top.value
-  if (!props.tools || !base) return
-  controller = new AbortController()
-  const others = props.group.versions.filter((version) => version.status === 'done' && version.id !== base.id).map((version) => version.number)
-  try {
-    const rows = others.length ? await props.tools.agreement(props.datasetId, base.number, others, controller.signal) : []
-    sameNumbers.value = new Set(rows.filter((row) => row.same).map((row) => row.number))
-  } catch (failure) {
-    if (!isAbortError(failure)) error.value = errorMessage(failure)
-  }
-}
-
-watch(() => [props.group.key, props.group.versions.length, top.value?.id], load, { immediate: true })
-onBeforeUnmount(() => controller?.abort())
 </script>
 
 <template>
-  <section v-if="top" class="card grid overflow-hidden" :class="tools ? 'grid-cols-2' : 'grid-cols-1'" data-board-summary>
+  <section v-if="top" class="card grid overflow-hidden" :class="canCompare ? 'grid-cols-2' : 'grid-cols-1'" data-board-summary>
     <button type="button" class="grid content-start gap-0.5 px-4 py-3 text-left hover:bg-muted/50" data-summary="top" @click="emit('pick', top.id)">
       <span class="flex items-center gap-1.5 text-meta text-muted-foreground"><Trophy class="size-3.5" />1위</span>
       <b class="text-body font-semibold tabular-nums">{{ nameOf(top) }} · {{ valueText(top) }}</b>
@@ -74,7 +53,7 @@ onBeforeUnmount(() => controller?.abort())
       </span>
     </button>
     <button
-      v-if="tools"
+      v-if="canCompare"
       type="button"
       class="grid content-start gap-0.5 border-l px-4 py-3 text-left hover:bg-muted/50 disabled:hover:bg-transparent"
       :disabled="!recommended"
