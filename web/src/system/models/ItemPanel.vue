@@ -1,7 +1,7 @@
 <!--
   문장(항목)으로 보기의 오른쪽 패널: 항목 하나를 판마다 어떻게 골랐는지.
     위      항목 글 · 정답(학습 때 · 지금) · 판 N이 고른 답 · 칸
-    조치    [<가장 많이 고른 다른 답>로 바꾸기](라벨 의심이면 주 버튼) · [데이터에서 열기]
+    조치    [<판들이 모두 고른 다른 답>으로 바꾸기](라벨 의심일 때만: 갈림 · 애매는 판끼리 의견이 달라 권할 답이 없다) · [데이터에서 열기]
     아래    판마다(리더보드 차례): #판 · 베이스 모델 · 고른 답 · 확률
   정답을 바꾸면 데이터가 바뀌므로 다음에 학습한 판부터 새 데이터 묶음이 된다(지금 판들의 예측은 그대로).
 -->
@@ -45,8 +45,9 @@ const tally = computed(() => {
   for (const pick of props.item.picks) if (pick) counts.set(pick, (counts.get(pick) ?? 0) + 1)
   return [...counts].sort((a, b) => b[1] - a[1])
 })
-// 바꿀 답: 판들이 가장 많이 고른, 지금 정답이 아닌 답
-const suggestion = computed(() => tally.value.find(([name]) => name !== current.value)?.[0] ?? null)
+// 바꿀 답: 라벨 의심(모든 판이 같은 다른 답)일 때 그 답. 갈림 · 애매는 판끼리 달라 권하지 않는다
+// (점수가 높은 판이 맞혔는데 낮은 판들의 답을 권하게 된다).
+const suggestion = computed(() => (props.item.kind === 'suspect' ? (tally.value.find(([name]) => name !== current.value)?.[0] ?? null) : null))
 const suggestionId = computed(() => props.labels.find((label) => label.name === suggestion.value)?.id ?? null)
 const tallyText = computed(() => {
   const [first] = tally.value
@@ -114,7 +115,7 @@ async function relabel(): Promise<void> {
       <div class="grid gap-1.5 px-4 pb-3">
         <Button
           v-if="suggestion"
-          :variant="item.kind === 'suspect' ? 'default' : 'outline'"
+          variant="default"
           size="sm"
           :disabled="saving || suggestionId === null"
           data-action="item-relabel"
