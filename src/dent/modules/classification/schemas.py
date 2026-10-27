@@ -1378,6 +1378,57 @@ class ModelAgreementRead(BaseModel):
     same: bool
 
 
+# 문장으로 보기의 거르기: 틀린 판 있음 · 라벨 의심 · 애매 · 갈림 · 흔들림 · 모두 맞음
+ModelItemFilter = Literal["wrong", "suspect", "mixed", "split", "shaky", "all_right"]
+
+
+class ModelItemRead(BaseModel):
+    """문장 하나와 판마다 고른 라벨(문장으로 보기)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    record_id: int
+    text: str
+
+    # 학습할 때의 라벨 · 지금 라벨
+    label: str | None
+    current_label: str | None
+
+    # 칸(all_right · split · suspect · mixed) · 같은 설정의 판끼리 맞힘이 갈렸는지
+    kind: str
+    shaky: bool
+
+    # 판마다(요청한 차례) 고른 라벨 · 그 확률
+    picks: list[str | None]
+    probs: list[float]
+
+
+class LabelOptionRead(BaseModel):
+    """라벨 하나(번호 · 이름)."""
+
+    id: int
+    name: str
+
+
+class ModelItemsRead(BaseModel):
+    """판 N개의 문장들(문장으로 보기)."""
+
+    # 판 번호들(칸 차례) · 평가셋인지
+    numbers: list[int]
+    eval: bool
+
+    # 모든 판이 예측한 문장 수 · 칸마다 수(all_right · split · suspect · mixed · shaky)
+    total: int
+    counts: dict[str, int]
+
+    # 거른 문장 수와 한 쪽
+    filtered_total: int
+    items: list[ModelItemRead]
+
+    # 데이터셋의 라벨(라벨을 바꿀 때 번호를 찾는다)
+    labels: list[LabelOptionRead]
+
+
 class TrainedModelDetailRead(TrainedModelRead):
     """판 하나 자세히: 칸마다 확신이 큰 보기 몇 개를 더한다."""
 

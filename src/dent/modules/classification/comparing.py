@@ -1,5 +1,8 @@
 """학습한 판 견주기(모델 화면의 리더보드): 같은 데이터로 학습한 판들이 평가셋 문장마다 어떻게 갈렸는지.
 
+문장으로 보기(items)는 판 N개가 문장마다 맞혔는지(k/N)를 보인다: 모든 판이 같은 다른 라벨을 고른 문장은 라벨 의심,
+모두 틀렸는데 제각각이면 애매, 같은 설정의 판끼리 맞힘이 갈리면 흔들림(설정이 아니라 학습의 우연).
+
 평가셋 문장마다 두 판이 맞혔는지로 네 칸(둘 다 맞음 · 앞 판만 맞힘 · 뒤 판만 맞힘 · 둘 다 틀림)을 세고, 엇갈린 문장으로
 한쪽 부호 검정을 한다(학습 도우미가 판을 유지 · 되돌릴 때 쓰는 검정 · 문턱과 같다). 점수가 조금 달라도 엇갈린 문장이
 몇 개뿐이면 우연과 가를 수 없다. 맞혔는지는 학습할 때의 라벨로 잰다(판마다 남긴 예측).
@@ -240,3 +243,170 @@ async def _texts(db: AsyncSession, *, record_ids: list[int]) -> dict[int, str]:
 async def _label_names(db: AsyncSession, *, dataset_id: int) -> dict[int | None, str]:
     rows = await db.execute(select(Label.id, Label.name).where(Label.dataset_id == dataset_id))
     return {label_id: name for label_id, name in rows}
+
+
+# ---------- 문장으로 보기: 판 N개가 문장마다 맞혔는지(k/N) ----------
+
+# 문장의 칸: 모든 판이 맞힘 · 판마다 갈림 · 모두 같은 다른 라벨(라벨 의심) · 모두 틀렸는데 제각각(애매)
+KIND_ALL_RIGHT = "all_right"
+KIND_SPLIT = "split"
+KIND_SUSPECT = "suspect"
+KIND_MIXED = "mixed"
+
+# 거르기: 위 칸 + 틀린 판 있음(wrong) · 흔들림(shaky: 같은 설정의 판끼리 맞힘이 갈림)
+FILTER_WRONG = "wrong"
+FILTER_SHAKY = "shaky"
+
+# 한 쪽에 보일 문장 수 상한
+MAX_ITEM_PAGE = 200
+
+# 같은 설정인지 볼 학습 설정 칸(베이스 모델 · 부모 판과 함께)
+SAME_SETTING_KEYS = ("lr", "epochs", "batch", "max_len", "folds")
+
+
+@dataclass
+class VersionItem:
+    """문장 하나와 판마다 고른 라벨."""
+
+    record_id: int
+    text: str
+    # 학습할 때의 라벨 · 지금 라벨(그 뒤 고쳤으면 다르다)
+    label: str | None
+    current_label: str | None
+    # 칸(KIND_*) · 같은 설정의 판끼리 맞힘이 갈렸는지
+    kind: str
+    shaky: bool
+    # 판마다(요청한 차례) 고른 라벨 · 그 확률
+    picks: list[str | None]
+    probs: list[float]
+
+
+@dataclass
+class VersionItems:
+    """판 N개의 문장들(평가셋 또는 학습 쪽)."""
+
+    numbers: list[int]
+    in_eval: bool
+    # 모든 판이 예측한 문장 수와 칸마다 수(흔들림 포함)
+    total: int
+    counts: dict[str, int]
+    # 거른 문장 수와 한 쪽
+    filtered_total: int
+    items: list[VersionItem]
+    # 데이터셋의 라벨(번호, 이름): 화면이 라벨을 바꿀 때 번호를 찾는다
+    labels: list[tuple[int, str]]
+
+
+def _setting_key(model: TrainedModel) -> tuple:
+    settings = model.settings or {}
+    return (model.base_model, model.parent_id, *(settings.get(key) for key in SAME_SETTING_KEYS))
+
+
+def _matches(kind: str, shaky: bool, wanted: str) -> bool:
+    if wanted == FILTER_WRONG:
+        return kind != KIND_ALL_RIGHT
+    if wanted == FILTER_SHAKY:
+        return shaky
+    return kind == wanted
+
+
+async def items(
+    db: AsyncSession,
+    *,
+    dataset_id: int,
+    numbers: list[int],
+    in_eval: bool,
+    kind: str,
+    limit: int,
+    offset: int,
+) -> VersionItems:
+    """판들이 문장마다 고른 라벨(판 차례는 numbers 그대로). 판이 없으면 NotFoundError, 다 학습하지 않았거나 데이터가 다르면 InvalidInputError.
+
+    맞혔는지는 학습할 때의 라벨로 잰다. 틀린 판이 많은 문장부터(같으면 문장 번호 순).
+    """
+    models = [await _done_model(db, dataset_id=dataset_id, number=number) for number in numbers]
+    for model in models[1:]:
+        _check_same_data(models[0], model)
+    rows = await db.execute(
+        select(
+            ModelPrediction.model_id,
+            ModelPrediction.record_id,
+            ModelPrediction.label_id,
+            ModelPrediction.predicted_label_id,
+            ModelPrediction.predicted_prob,
+        ).where(
+            ModelPrediction.model_id.in_([model.id for model in models]),
+            ModelPrediction.in_eval == in_eval,
+        )
+    )
+    by_record: dict[int, dict[int, tuple[int | None, int | None, float]]] = {}
+    for model_id, record_id, label_id, predicted_label_id, prob in rows:
+        by_record.setdefault(record_id, {})[model_id] = (label_id, predicted_label_id, float(prob))
+    # 같은 설정의 판들(흔들림: 이들끼리 맞힘이 갈리면 설정이 아니라 학습의 우연이다)
+    same_setting: dict[tuple, list[int]] = {}
+    for position, model in enumerate(models):
+        same_setting.setdefault(_setting_key(model), []).append(position)
+    twins = [positions for positions in same_setting.values() if len(positions) > 1]
+
+    judged: list[tuple[int, int, str, bool]] = []
+    counts = {
+        key: 0 for key in (KIND_ALL_RIGHT, KIND_SPLIT, KIND_SUSPECT, KIND_MIXED, FILTER_SHAKY)
+    }
+    for record_id, answers in by_record.items():
+        if len(answers) < len(models):
+            continue
+        label = answers[models[0].id][0]
+        picks = [answers[model.id][1] for model in models]
+        right = [pick == label for pick in picks]
+        if all(right):
+            item_kind = KIND_ALL_RIGHT
+        elif not any(right):
+            item_kind = KIND_SUSPECT if len(set(picks)) == 1 else KIND_MIXED
+        else:
+            item_kind = KIND_SPLIT
+        shaky = any(len({right[position] for position in positions}) > 1 for positions in twins)
+        counts[item_kind] += 1
+        counts[FILTER_SHAKY] += shaky
+        judged.append((record_id, sum(right), item_kind, shaky))
+
+    chosen = sorted(
+        (item for item in judged if _matches(item[2], item[3], kind)),
+        key=lambda item: (item[1], item[0]),
+    )
+    page = chosen[offset : offset + limit]
+    page_ids = [record_id for record_id, *_ in page]
+    records = {}
+    if page_ids:
+        found = await db.execute(
+            select(Record.id, Record.text, Record.label_id).where(Record.id.in_(page_ids))
+        )
+        records = {record_id: (text, label_id) for record_id, text, label_id in found}
+    names = await _label_names(db, dataset_id=dataset_id)
+    result = []
+    for record_id, _right, item_kind, shaky in page:
+        answers = by_record[record_id]
+        text, current = records.get(record_id, ("", None))
+        result.append(
+            VersionItem(
+                record_id=record_id,
+                text=text,
+                label=names.get(answers[models[0].id][0]),
+                current_label=names.get(current),
+                kind=item_kind,
+                shaky=shaky,
+                picks=[names.get(answers[model.id][1]) for model in models],
+                probs=[round(answers[model.id][2], 4) for model in models],
+            )
+        )
+    return VersionItems(
+        numbers=numbers,
+        in_eval=in_eval,
+        total=len(judged),
+        counts=counts,
+        filtered_total=len(chosen),
+        items=result,
+        labels=sorted(
+            ((label_id, name) for label_id, name in names.items() if label_id is not None),
+            key=lambda item: item[1],
+        ),
+    )

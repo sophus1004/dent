@@ -5,6 +5,7 @@
   리더보드(BoardTable)다: 판정 · 모델로 묶지 않고 지표 순서대로 한 줄씩, 줄을 누르면 같은 자세히(GraphDetail).
   위에 결론(BoardSummary: 1위 · 권함), [그림]을 켜면 그림 한 장(BoardChart: 점수 × 시간 · 에폭마다),
   [견주기]로 두 판을 골라 오른쪽에 견주기(ComparePanel, ?compare=<앞 판>,<뒤 판>).
+  [판 | 문장]의 문장(?by=items)은 판 N개가 문장마다 맞혔는지(ItemBoard: k/N · 라벨 의심 · 흔들림)와 오른쪽 문장 패널(ItemPanel: 정답 바꾸기).
   견주기 · 권함은 판의 모듈이 준다(DentModule.versions). 없는 모듈은 리더보드만.
     틀      열려 있는 동안 사이드바는 아이콘 줄로 접힌다(넓게 쓰는 화면, layout/rail.ts의 useWideScreen)
     위      [← 모델] 그래프 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
@@ -25,7 +26,7 @@ import { fmt } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import { useWideScreen } from '@/system/layout/rail'
-import { type BoardSort, boardColumns, dataGroups, datasetChoices, defaultSort, topOf } from '@/system/models/board'
+import { type BoardSort, boardColumns, dataGroups, datasetChoices, defaultSort, topOf, valueOf } from '@/system/models/board'
 import BoardChart from '@/system/models/BoardChart.vue'
 import BoardSummary from '@/system/models/BoardSummary.vue'
 import BoardTable from '@/system/models/BoardTable.vue'
@@ -42,9 +43,11 @@ import {
 } from '@/system/models/graph'
 import GraphDetail from '@/system/models/GraphDetail.vue'
 import GraphTable from '@/system/models/GraphTable.vue'
+import ItemBoard from '@/system/models/ItemBoard.vue'
+import ItemPanel from '@/system/models/ItemPanel.vue'
 import { useAgreement } from '@/system/models/useAgreement'
 import { useModules } from '@/system/module'
-import type { GraphRead } from '@/system/types'
+import type { GraphRead, VersionItemRead, VersionItemsRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/system/ui/dropdown-menu'
 import { Input } from '@/system/ui/input'
@@ -210,6 +213,46 @@ const tools = computed(() => {
 const boardTop = computed(() => (group.value ? topOf(group.value, byId.value) : null))
 const { verdicts, error: agreementError } = useAgreement(group, boardTop, tools)
 const showChart = ref(false)
+
+// [판 | 문장]: 판(리더보드) · 문장(판 N개가 항목마다 맞혔는지, 견주기가 있는 모듈만)
+const BY_OPTIONS = computed(() => [
+  { value: 'versions', label: '판' },
+  { value: 'items', label: tools.value?.itemName ?? '항목' },
+])
+const by = computed({
+  get: () => (route.query.by === 'items' && tools.value ? 'items' : 'versions'),
+  set: (value: string) => {
+    pickedItem.value = null
+    void router.replace({ query: { ...route.query, by: value === 'items' ? 'items' : undefined, pick: undefined, compare: undefined } })
+  },
+})
+const itemKind = ref('wrong')
+const itemSet = ref('eval')
+const itemReload = ref(0)
+const pickedItem = ref<{ item: VersionItemRead; labels: VersionItemsRead['labels'] } | null>(null)
+// 칸이 될 판들: 이 데이터의 다 학습한 판, 리더보드 순위 차례(주 지표 큰 것부터)
+const rankedVersions = computed(() => {
+  const versions = group.value?.versions ?? []
+  const column = defaultSort(boardColumns(versions)).column
+  return versions
+    .filter((version) => version.status === 'done' && valueOf(version, column) !== null)
+    .sort((a, b) => (valueOf(b, column) as number) - (valueOf(a, column) as number) || a.number - b.number)
+})
+watch(
+  () => [boardDatasetId.value, group.value?.key, itemSet.value],
+  () => {
+    pickedItem.value = null
+  },
+)
+
+function pickItem(item: VersionItemRead, labels: VersionItemsRead['labels']): void {
+  pickedItem.value = pickedItem.value?.item.record_id === item.record_id ? null : { item, labels }
+}
+
+function relabeled(label: string): void {
+  if (pickedItem.value) pickedItem.value = { ...pickedItem.value, item: { ...pickedItem.value.item, current_label: label } }
+  itemReload.value += 1
+}
 const comparing = ref(false)
 const chosen = ref<number[]>([])
 // 견주는 두 판: ?compare=<앞 판 번호>,<뒤 판 번호> (이 데이터 묶음의 다 학습한 판만)
@@ -345,9 +388,11 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             </DropdownMenuContent>
           </DropdownMenu>
           <span v-if="boardChoice" class="text-ui text-muted-foreground">{{ boardText(boardChoice) }}</span>
+          <span class="ml-auto" />
+          <Segmented v-if="tools" v-model="by" :options="BY_OPTIONS" label="판 · 문장" data-action="board-by" />
           <Button
+            v-if="by === 'versions'"
             variant="outline"
-            class="ml-auto"
             :class="{ 'border-primary bg-accent text-accent-foreground hover:bg-accent': showChart }"
             :aria-pressed="showChart"
             data-action="board-chart"
@@ -420,6 +465,18 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       <div v-else-if="data.versions.length === 0" class="card flex items-center gap-2.5 px-[18px] py-5 text-ui" data-graph-empty>
         <GitFork class="size-5 text-muted-foreground" /><b class="font-semibold">학습한 판 없음</b>
       </div>
+      <template v-else-if="view === 'data' && by === 'items' && tools && boardDatasetId !== null">
+        <ItemBoard
+          v-model:kind="itemKind"
+          v-model:set="itemSet"
+          :tools="tools"
+          :dataset-id="boardDatasetId"
+          :versions="rankedVersions"
+          :picked="pickedItem?.item.record_id ?? null"
+          :reload-key="itemReload"
+          @pick="pickItem"
+        />
+      </template>
       <template v-else-if="view === 'data'">
         <BoardSummary
           v-if="group"
@@ -483,8 +540,20 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       </template>
     </div>
 
+    <ItemPanel
+      v-if="view === 'data' && by === 'items' && pickedItem && tools && boardDatasetId !== null"
+      :key="`item-${pickedItem.item.record_id}`"
+      :item="pickedItem.item"
+      :labels="pickedItem.labels"
+      :versions="rankedVersions"
+      :tools="tools"
+      :dataset-id="boardDatasetId"
+      :is-eval="itemSet === 'eval'"
+      @close="pickedItem = null"
+      @changed="relabeled"
+    />
     <ComparePanel
-      v-if="view === 'data' && comparePair && tools && data"
+      v-else-if="view === 'data' && by === 'versions' && comparePair && tools && data"
       :key="`compare-${comparePair.a.id}-${comparePair.b.id}`"
       :a="comparePair.a"
       :b="comparePair.b"
@@ -495,7 +564,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       @changed="load"
     />
     <GraphDetail
-      v-else-if="view === 'data' && boardPicked && data"
+      v-else-if="view === 'data' && by === 'versions' && boardPicked && data"
       :key="`board-${boardPicked.key}`"
       :row="boardPicked"
       :rows="allRows"

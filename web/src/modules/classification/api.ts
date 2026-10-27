@@ -11,6 +11,7 @@ import type {
   ImportRead,
   VersionAgreementRead,
   VersionCompareRead,
+  VersionItemsRead,
 } from '@/system/types'
 
 import type {
@@ -332,6 +333,16 @@ export function trainedModelAgreement(
   signal?: AbortSignal,
 ): Promise<VersionAgreementRead[]> {
   return request('GET', `${BASE}/datasets/${datasetId}/training/agreement`, { query: { against, numbers }, signal })
+}
+
+/** 판들이 문장마다 고른 라벨(k/N · 라벨 의심 · 흔들림) */
+export function trainedModelItems(
+  datasetId: number,
+  numbers: number[],
+  query: { eval: boolean; kind: string; limit: number; offset: number },
+  signal?: AbortSignal,
+): Promise<VersionItemsRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/items`, { query: { numbers, ...query }, signal })
 }
 
 /** 판을 쓰는 모델로 둔다 */

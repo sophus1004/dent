@@ -585,6 +585,33 @@ export interface VersionAgreementRead {
   same: boolean
 }
 
+// 문장으로 보기(판 N개가 항목마다 맞혔는지): 항목 하나와 판마다 고른 답
+export interface VersionItemRead {
+  record_id: number
+  text: string
+  // 학습할 때의 정답 · 지금 정답(그 뒤 고쳤으면 다름)
+  label: string | null
+  current_label: string | null
+  // 칸: all_right · split · suspect(모두 같은 다른 답) · mixed(모두 틀렸는데 제각각) · 같은 설정의 판끼리 갈렸는지
+  kind: string
+  shaky: boolean
+  // 판마다(요청한 차례) 고른 답 · 확률
+  picks: (string | null)[]
+  probs: number[]
+}
+
+export interface VersionItemsRead {
+  numbers: number[]
+  eval: boolean
+  // 모든 판이 예측한 항목 수 · 칸마다 수(all_right · split · suspect · mixed · shaky)
+  total: number
+  counts: Record<string, number>
+  filtered_total: number
+  items: VersionItemRead[]
+  // 고를 수 있는 답(번호 · 이름)
+  labels: { id: number; name: string }[]
+}
+
 // GET /api/v1/models/trained/{dataset_id}
 export interface TrainedLineRead {
   dataset_id: number

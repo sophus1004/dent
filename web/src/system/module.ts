@@ -4,7 +4,7 @@ import type { LucideIcon } from '@lucide/vue'
 import { inject, type App, type Component, type InjectionKey } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
 
-import type { JobRead, VersionAgreementRead, VersionCompareRead } from '@/system/types'
+import type { JobRead, VersionAgreementRead, VersionCompareRead, VersionItemsRead } from '@/system/types'
 
 // 모듈의 바로가기 하나. ⌘K 팔레트와 홈 상단 바에 보인다. 주소 이동만 한다.
 export interface ModuleCommand {
@@ -55,6 +55,16 @@ export interface ModuleVersionTools {
   compare: (datasetId: number, a: number, b: number, signal?: AbortSignal) => Promise<VersionCompareRead>
   // 판들을 기준 판과 견준다(우연과 가를 수 없는 판 가운데 가장 빠른 판을 권함으로)
   agreement: (datasetId: number, against: number, numbers: number[], signal?: AbortSignal) => Promise<VersionAgreementRead[]>
+  // 문장으로 보기: 항목 이름(예: '문장') · 판 N개가 항목마다 고른 답 · 정답 바꾸기 · 항목을 데이터에서 여는 주소
+  itemName: string
+  items: (
+    datasetId: number,
+    numbers: number[],
+    query: { eval: boolean; kind: string; limit: number; offset: number },
+    signal?: AbortSignal,
+  ) => Promise<VersionItemsRead>
+  relabel: (recordId: number, labelId: number) => Promise<void>
+  itemPath: (datasetId: number, recordId: number) => string
 }
 
 const MODULES_KEY: InjectionKey<DentModule[]> = Symbol('dent-modules')

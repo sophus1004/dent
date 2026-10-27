@@ -37,6 +37,7 @@ from dent.modules.classification.schemas import (
     ImportCreate,
     JevCheckRead,
     LabelCreate,
+    LabelOptionRead,
     LabelRead,
     LabelUpdate,
     MapChecksRead,
@@ -49,6 +50,9 @@ from dent.modules.classification.schemas import (
     ModelAgreementRead,
     ModelBucketName,
     ModelCompareRead,
+    ModelItemFilter,
+    ModelItemRead,
+    ModelItemsRead,
     ModelRowPageRead,
     ModelRowRead,
     NearDuplicateCountsRead,
@@ -732,6 +736,38 @@ async def trained_model_agreement(
         db, dataset_id=dataset_id, against=against, numbers=numbers
     )
     return [ModelAgreementRead.model_validate(result) for result in results]
+
+
+@router.get("/datasets/{dataset_id}/training/items")
+async def trained_model_items(
+    dataset_id: int,
+    db: Db,
+    numbers: Annotated[list[int], Query(max_length=comparing_service.MAX_AGREEMENT_VERSIONS)],
+    in_eval: Annotated[bool, Query(alias="eval")] = True,
+    kind: ModelItemFilter = "wrong",
+    limit: Annotated[int, Query(ge=1, le=comparing_service.MAX_ITEM_PAGE)] = DEFAULT_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ModelItemsRead:
+    """판들이 문장마다 고른 라벨(k/N · 라벨 의심 · 흔들림). 판이 없으면 404, 다 학습하지 않았거나 데이터가 다르면 422."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    result = await comparing_service.items(
+        db,
+        dataset_id=dataset_id,
+        numbers=numbers,
+        in_eval=in_eval,
+        kind=kind,
+        limit=limit,
+        offset=offset,
+    )
+    return ModelItemsRead(
+        numbers=result.numbers,
+        eval=result.in_eval,
+        total=result.total,
+        counts=result.counts,
+        filtered_total=result.filtered_total,
+        items=[ModelItemRead.model_validate(item) for item in result.items],
+        labels=[LabelOptionRead(id=label_id, name=name) for label_id, name in result.labels],
+    )
 
 
 @router.post("/datasets/{dataset_id}/training/models/{number}/use")

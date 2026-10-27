@@ -1,5 +1,5 @@
 """판 견주기 API 테스트: 두 판의 평가셋 네 칸 · 부호 검정 · 칸마다 문장, 기준 판과 견주기(리더보드의 권함),
-규칙 위반(같은 판 · 다 학습하지 않음 · 데이터가 다름 422, 없는 판 404)."""
+문장으로 보기(k/N · 라벨 의심 · 애매 · 흔들림 · 거르기 · 쪽), 규칙 위반(같은 판 · 다 학습하지 않음 · 데이터가 다름 422, 없는 판 404)."""
 
 from fastapi import status
 
@@ -28,6 +28,7 @@ async def _model(
     *,
     data_key: str = "same-data",
     state: TrainingStatus = TrainingStatus.DONE,
+    settings: dict | None = None,
 ) -> TrainedModel:
     """판 하나와 평가셋 문장마다 예측을 넣는다."""
     model = TrainedModel(
@@ -39,6 +40,7 @@ async def _model(
         device="cpu",
         score=0.9,
         data_key=data_key,
+        settings=settings or {"lr": 2e-5, "epochs": 10, "batch": 32},
     )
     db_session.add(model)
     await db_session.flush()
@@ -187,3 +189,74 @@ async def test_agreement_returns_404_when_the_base_version_is_missing(
 
     # 확인
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_items_sort_sentences_by_how_many_versions_missed_them(
+    client, db_session, make_dataset
+):
+    # 준비: 같은 설정으로 두 번 학습한 판 #1 · #2(갈린 문장은 흔들림), 다른 설정의 #3(모두 맞힘)
+    made = await _made(make_dataset)
+    await _model(db_session, made, 1, FIRST)
+    await _model(db_session, made, 2, SECOND)
+    await _model(
+        db_session, made, 3, ["역사"] * 10, settings={"lr": 5e-5, "epochs": 10, "batch": 32}
+    )
+    made.records[8].label_id = made.labels["지리"].id
+    await db_session.commit()
+
+    # 실행: 틀린 판이 있는 문장(기본 거르기), 앞 3개
+    response = await client.get(
+        f"{API}/datasets/{made.dataset.id}/training/items",
+        params={"numbers": [1, 2], "limit": 3},
+    )
+
+    # 확인: 칸마다 수, 모두 틀린 문장부터. 문장 8은 그 뒤 라벨을 지리로 고쳐 지금 라벨이 다르다
+    assert response.status_code == status.HTTP_200_OK
+    body = response.json()
+    assert (body["total"], body["filtered_total"], body["eval"]) == (10, 6, True)
+    assert body["counts"] == {"all_right": 4, "split": 4, "suspect": 1, "mixed": 1, "shaky": 4}
+    first = body["items"][0]
+    assert (first["text"], first["kind"], first["picks"]) == (
+        "평가 문장 8",
+        "suspect",
+        ["지리", "지리"],
+    )
+    assert (first["label"], first["current_label"]) == ("역사", "지리")
+    assert [item["kind"] for item in body["items"]] == ["suspect", "mixed", "split"]
+    assert body["items"][2]["shaky"] is True
+    assert [label["name"] for label in body["labels"]] == ["과학", "역사", "지리"]
+
+
+async def test_items_filter_by_kind_and_mark_shaky_only_within_the_same_settings(
+    client, db_session, make_dataset
+):
+    # 준비: 설정이 다른 두 판(갈려도 흔들림이 아니다)
+    made = await _made(make_dataset)
+    await _model(db_session, made, 1, FIRST)
+    await _model(db_session, made, 2, SECOND, settings={"lr": 3e-5, "epochs": 10, "batch": 16})
+    url = f"{API}/datasets/{made.dataset.id}/training/items"
+
+    # 실행
+    suspect = await client.get(url, params={"numbers": [1, 2], "kind": "suspect"})
+    shaky = await client.get(url, params={"numbers": [1, 2], "kind": "shaky"})
+
+    # 확인
+    assert [item["text"] for item in suspect.json()["items"]] == ["평가 문장 8"]
+    assert shaky.json()["filtered_total"] == 0
+
+
+async def test_items_return_422_when_the_versions_were_trained_on_other_data(
+    client, db_session, make_dataset
+):
+    # 준비
+    made = await _made(make_dataset)
+    await _model(db_session, made, 1, FIRST)
+    await _model(db_session, made, 2, SECOND, data_key="other-data")
+
+    # 실행
+    response = await client.get(
+        f"{API}/datasets/{made.dataset.id}/training/items", params={"numbers": [1, 2]}
+    )
+
+    # 확인
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
