@@ -1,9 +1,12 @@
 // 시스템 API를 부르는 함수: 올린 파일, 허깅페이스 미리 보기, 데이터셋 목록, 가져오기 기록, 작업, 작업 실행기, 내보낸 파일,
-// 외부 모델 연결, 모델 목록.
+// 외부 모델 연결, 모델 목록, 학습 베이스 모델.
 // 주소 하나에 함수 하나이고, 이름은 백엔드 라우터 함수와 같다. 모두 /api/v1 아래에 있다.
 // 실패하면 http.ts의 ApiError(한국어 문장)를 던진다. 모듈만의 API는 각 모듈의 api.ts에 있다.
 import { request, upload, type UploadOptions } from '@/system/http'
 import type {
+  BaseDownloadRead,
+  BaseModelRead,
+  RepoPlanRead,
   CleanupPlanRead,
   CleanupResultRead,
   ConnectionCheckRead,
@@ -84,6 +87,21 @@ export function getImport(importId: number, signal?: AbortSignal): Promise<Impor
 }
 
 /** 작업 하나를 읽는다. 없으면 ApiError(404). */
+/** 학습 베이스 모델들(내장 bge-m3가 먼저) */
+export function listBaseModels(signal?: AbortSignal): Promise<BaseModelRead[]> {
+  return request('GET', `${BASE}/base-models`, { signal })
+}
+
+/** 받기 전에 허깅페이스 저장소를 살핀다(판 · 모양 · 받을 파일) */
+export function inspectBaseModel(name: string, signal?: AbortSignal): Promise<RepoPlanRead> {
+  return request('POST', `${BASE}/base-models/inspect`, { body: { name }, signal })
+}
+
+/** 베이스 모델 받기 작업을 넣는다 */
+export function downloadBaseModel(name: string): Promise<BaseDownloadRead> {
+  return request('POST', `${BASE}/base-models`, { body: { name } })
+}
+
 export function getJob(jobId: number, signal?: AbortSignal): Promise<JobRead> {
   return request('GET', `${BASE}/jobs/${jobId}`, { signal })
 }

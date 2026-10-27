@@ -16,8 +16,13 @@ from dent.modules.classification.models import (
     ExcludeReason,
     MapStatus,
 )
-from dent.system.models import DATASET_NAME_MAX_LENGTH
-from dent.system.schemas import DESCRIPTION_MAX_LENGTH, HelperRunRead, SourceCreate
+from dent.system.models import DATASET_NAME_MAX_LENGTH, MODEL_NAME_MAX_LENGTH
+from dent.system.schemas import (
+    DESCRIPTION_MAX_LENGTH,
+    BaseModelRead,
+    HelperRunRead,
+    SourceCreate,
+)
 from dent.system.training import (
     BATCH_RANGE,
     EPOCHS_RANGE,
@@ -1100,6 +1105,12 @@ class TrainingSettingsInput(BaseModel):
     folds: int | None = Field(default=None, ge=FOLDS_RANGE[0], le=FOLDS_RANGE[1])
 
 
+class TrainingPlanQuery(TrainingSettingsInput):
+    """다시 잴 계획의 쿼리: 직접 정한 설정 칸과 고른 베이스 모델(없으면 내장 bge-m3)."""
+
+    base: str | None = Field(default=None, min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
+
+
 class TrainingCreate(BaseModel):
     """학습 시작 입력. 사람은 장치 · 방식 · 시간을 고르고, 설정은 학습 도우미에 맡기거나 칸마다 직접 정한다."""
 
@@ -1116,6 +1127,9 @@ class TrainingCreate(BaseModel):
 
     # 직접 정한 설정. 없으면(null) 학습 도우미가 모두 정한다. 자동 개선은 모든 판이 이 설정이다.
     settings: TrainingSettingsInput | None = None
+
+    # 베이스 모델 이름(허깅페이스 저장소). 없으면(null) 내장 bge-m3
+    base: str | None = Field(default=None, min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
 
 
 class DeviceFitRead(BaseModel):
@@ -1155,9 +1169,10 @@ class TrainingSettingsRead(BaseModel):
 class TrainingPlanRead(BaseModel):
     """학습 도우미가 정한 계획 (시작 화면의 '계획')."""
 
-    # 바탕 모델 이름 · 이 PC에 파일이 있는지
+    # 바탕 모델 이름 · 이 PC에 파일이 있는지 · 고를 수 있는 베이스 모델들
     base_model: str
     base_ready: bool
+    bases: list[BaseModelRead]
 
     # 학습에 쓰는 문장 수 · 라벨 수 · 잠근 평가셋 문장 수
     rows: int

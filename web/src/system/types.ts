@@ -501,6 +501,40 @@ export interface ModelCatalogRead {
 }
 
 // 학습한 모델의 판 하나
+// 학습 베이스 모델 하나(내장 bge-m3 · 허깅페이스에서 받은 모델). GET /api/v1/base-models
+export interface BaseModelRead {
+  name: string
+  // builtin · hub
+  source: string
+  // 이 PC에 파일이 있는지 · 받은 판(커밋)
+  ready: boolean
+  revision: string
+  weight_bytes: number
+  model_type: string
+  layers: number
+  hidden: number
+  // 받는 가장 긴 입력(토큰)
+  max_tokens: number
+}
+
+// 받기 전에 본 저장소. POST /api/v1/base-models/inspect
+export interface RepoPlanRead {
+  name: string
+  revision: string
+  model_type: string
+  layers: number
+  hidden: number
+  max_tokens: number
+  files: { path: string; size: number }[]
+  total_bytes: number
+}
+
+// 넣은 받기 작업. POST /api/v1/base-models
+export interface BaseDownloadRead {
+  name: string
+  job_id: number
+}
+
 // 리더보드 지표 하나(모듈이 정한 이름 · 값)
 export interface BoardValueRead {
   name: string

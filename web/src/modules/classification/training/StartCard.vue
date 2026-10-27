@@ -1,7 +1,8 @@
 <!--
   학습 준비 카드 (학습 모드 · 진행 탭의 처음 · [새 학습]): 사람은 방식 · 장치 · 시간을 고르고, 설정은 학습 도우미에 맡기거나 직접 정한다.
     방식  한 번 학습 · 자동 개선(학습 → 틀린 것 나누기 → 데이터 탓 고치기를 시간 안에서 되풀이)
-    베이스 모델  지금은 바탕 모델에서 처음부터 하나뿐(이어 학습 · 다른 모델 고르기는 아직) · [모델 화면]
+    베이스 모델  내장 bge-m3 · 받은 모델 가운데 고름(층 · 최대 길이 · 크기) · [다른 모델 받기](허깅페이스 인코더 모델, BaseDownloadDialog) ·
+                 이어 학습은 아직 · [모델 화면]. 바꾸면 GET …/training/plan?base=로 다시 재 층 · 최대 길이 · 메모리 · 시간을 바꾼다.
     장치  이 PC의 장치마다 맞음(들어감 · 빠듯 · 안 들어감 · 느림) · 필요 / 여유 메모리 · 모델마다 어림. 학습 도우미가 권한 장치를 먼저 고른다.
           장치 표가 34rem보다 좁으면(도우미 창을 옆에 둘 때) 필요 / 여유 칸을 뺀다.
     시간  상한(10 · 30 · 60분 · 나아지지 않을 때까지). 나아지지 않으면 일찍 끝난다.
@@ -17,13 +18,15 @@
   [자동 개선 시작] → POST /classification/datasets/{id}/training. 시작할 수 없으면 까닭(blocked)을 보이고 버튼을 막는다.
 -->
 <script setup lang="ts">
-import { Box, GitBranchPlus, GraduationCap, LoaderCircle, OctagonAlert, Package, Play } from '@lucide/vue'
+import { Box, Download, GitBranchPlus, GraduationCap, LoaderCircle, OctagonAlert, Play } from '@lucide/vue'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { fmt } from '@/system/format'
+import { fileSize, fmt } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
+import BaseDownloadDialog from '@/system/models/BaseDownloadDialog.vue'
+import { NativeSelect } from '@/system/ui/native-select'
 import { Button } from '@/system/ui/button'
 import { Input } from '@/system/ui/input'
 import { Segmented, type SegmentedOption } from '@/system/ui/segmented'
@@ -84,6 +87,10 @@ const REPLAN_WAIT_MS = 300
 // 자연수를 적는 칸 (나머지는 몇 가지 가운데 고른다)
 const NUMBER_KEYS: TrainingSettingKey[] = ['epochs', 'batch']
 
+// 고른 베이스 모델(처음엔 받은 계획의 것, 보통 내장 bge-m3) · 받기 창
+const base = ref<string>(props.plan.base_model)
+const downloadOpen = ref(false)
+
 const mode = ref<TrainingMode>('auto')
 const minutes = ref<TrainingMinutes>(30)
 const device = ref<string>('')
@@ -105,7 +112,10 @@ const drafts = ref<Partial<Record<TrainingSettingKey, string>>>(
   Object.fromEntries(NUMBER_KEYS.map((key) => [key, String(props.plan.auto[key])])),
 )
 
-const shownPlan = computed(() => (way.value === 'manual' && replanned.value) || props.plan)
+// 다시 재야 하는지: 받은 계획과 다른 베이스 모델이거나 직접 정한 칸이 있을 때
+const needsReplan = computed(() => base.value !== props.plan.base_model || (way.value === 'manual' && changedCount.value > 0))
+const shownPlan = computed(() => (needsReplan.value && replanned.value) || props.plan)
+const chosenBase = computed(() => shownPlan.value.bases.find((item) => item.name === base.value) ?? null)
 // 범위 밖이거나 자연수가 아닌 칸
 const invalidKeys = computed(() =>
   way.value === 'manual' ? NUMBER_KEYS.filter((key) => parseNatural(key, drafts.value[key] ?? '') === null) : [],
@@ -145,21 +155,28 @@ function optionsOf(key: TrainingSettingKey): SegmentedOption<number>[] {
 
 const replan = useDebounceFn(async (): Promise<void> => {
   controller?.abort()
-  if (way.value !== 'manual' || changedCount.value === 0) {
+  if (!needsReplan.value) {
     replanned.value = null
     return
   }
   const current = new AbortController()
   controller = current
+  const isOtherBase = base.value !== props.plan.base_model
   try {
-    replanned.value = await getTrainingPlan(props.datasetId, changed.value, current.signal)
+    replanned.value = await getTrainingPlan(props.datasetId, changed.value, current.signal, isOtherBase ? base.value : null)
     replanError.value = null
   } catch (failure) {
     if (!isAbortError(failure)) replanError.value = errorMessage(failure)
   }
 }, REPLAN_WAIT_MS)
 
-watch([way, manual], () => void replan(), { deep: true })
+watch([way, manual, base], () => void replan(), { deep: true })
+
+// 받은 모델을 바로 고른다(다시 잰 계획에 새 모델이 들어 있다)
+function onDownloaded(name: string): void {
+  base.value = name
+  void replan()
+}
 // 학습 도우미의 값이 바뀌면(장치를 바꿈 · 데이터가 바뀌어 다시 읽음) 아직 직접 바꾸지 않은 칸은 따라간다.
 watch(autoValues, (auto, before) => {
   for (const { key } of SETTING_FIELDS) {
@@ -191,7 +208,7 @@ const chosen = computed(() => shownPlan.value.devices.find((row) => row.key === 
 const canStart = computed(
   () =>
     !props.busy &&
-    !props.plan.blocked &&
+    !shownPlan.value.blocked &&
     !replanError.value &&
     invalidKeys.value.length === 0 &&
     chosen.value !== null &&
@@ -221,6 +238,7 @@ function start(): void {
     mode: mode.value,
     minutes: mode.value === 'once' ? 0 : minutes.value,
     settings: changedCount.value ? changed.value : null,
+    base: base.value,
   })
 }
 </script>
@@ -244,15 +262,23 @@ function start(): void {
 
     <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3" data-training-base>
       <span class="pt-1 text-ui font-semibold text-muted-foreground">베이스 모델</span>
-      <span class="flex flex-wrap items-center gap-2">
-        <span class="inline-flex h-8 items-center gap-2 rounded-md border border-border-strong bg-card px-2.5 text-ui shadow-(--shadow-xs)">
-          <Package class="size-3.5 text-muted-foreground" /><b class="font-mono text-[12.5px] font-semibold">{{ plan.base_model }}</b>
-          <span class="text-meta text-muted-foreground">처음부터</span>
+      <span class="grid gap-1.5">
+        <span class="flex flex-wrap items-center gap-2">
+          <NativeSelect v-model="base" class="w-64 font-mono text-[12.5px]" aria-label="베이스 모델" data-training-base-select>
+            <option v-for="item in shownPlan.bases" :key="item.name" :value="item.name" :disabled="!item.ready">
+              {{ item.name }}{{ item.source === 'builtin' ? ' · 내장' : '' }}{{ item.ready ? '' : ' · 파일 없음' }}
+            </option>
+          </NativeSelect>
+          <Button variant="outline" size="sm" data-action="training-base-download" @click="downloadOpen = true"><Download />다른 모델 받기</Button>
+          <!-- 기능 미구현: 사용자와 함께 구현 -->
+          <Button variant="quiet" size="sm" data-todo="training-continue"><GitBranchPlus />이어 학습</Button>
+          <RouterLink to="/models" class="inline-flex items-center gap-1 text-meta font-semibold text-accent-foreground hover:underline"><Box class="size-3" />모델 화면</RouterLink>
         </span>
-        <!-- 기능 미구현: 사용자와 함께 구현 -->
-        <Button variant="quiet" size="sm" data-todo="training-base-pick"><GitBranchPlus />이어 학습 · 다른 모델</Button>
-        <RouterLink to="/models" class="inline-flex items-center gap-1 text-meta font-semibold text-accent-foreground hover:underline"><Box class="size-3" />모델 화면</RouterLink>
+        <span v-if="chosenBase" class="text-meta tabular-nums text-muted-foreground">
+          처음부터 · {{ chosenBase.model_type }} · {{ fmt(chosenBase.layers) }}층 · 최대 {{ fmt(chosenBase.max_tokens) }}토큰 · {{ fileSize(chosenBase.weight_bytes) }}
+        </span>
       </span>
+      <BaseDownloadDialog v-model:open="downloadOpen" @done="onDownloaded" />
     </div>
 
     <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3">
@@ -356,7 +382,7 @@ function start(): void {
     <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3">
       <span class="pt-1 text-ui font-semibold text-muted-foreground">계획</span>
       <ol class="m-0 grid list-none gap-1 rounded-[10px] border bg-[color-mix(in_oklab,var(--muted)_45%,var(--card))] px-3 py-2.5 text-ui" data-training-plan>
-        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">1</span><span><b class="font-semibold">{{ plan.base_model }}</b> 전체 층 + 분류 머리 · 문장 {{ fmt(plan.rows) }} · 라벨 {{ plan.labels }}</span></li>
+        <li class="flex gap-2"><span class="text-meta font-semibold text-muted-foreground">1</span><span><b class="font-semibold">{{ shownPlan.base_model }}</b> 전체 층 + 분류 머리 · 문장 {{ fmt(plan.rows) }} · 라벨 {{ plan.labels }}</span></li>
         <li class="flex gap-2" data-plan-lr>
           <span class="text-meta font-semibold text-muted-foreground">·</span>
           <span v-if="isSearching">
@@ -393,8 +419,8 @@ function start(): void {
       </ol>
     </div>
 
-    <div v-if="plan.blocked" class="flex items-center gap-2 border-b px-[18px] py-2.5 text-ui" data-training-blocked>
-      <OctagonAlert class="size-4 text-danger" /><span class="text-danger-ink">{{ plan.blocked }}</span>
+    <div v-if="shownPlan.blocked" class="flex items-center gap-2 border-b px-[18px] py-2.5 text-ui" data-training-blocked>
+      <OctagonAlert class="size-4 text-danger" /><span class="text-danger-ink">{{ shownPlan.blocked }}</span>
     </div>
 
     <div class="flex flex-wrap items-center gap-2 px-[18px] py-3">

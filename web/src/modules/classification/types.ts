@@ -1,7 +1,7 @@
 // 분류 모듈 API의 입출력 모양. 백엔드(src/dent/modules/classification/schemas.py)와 이름·모양이 같다.
 // JSON 이름은 snake_case 그대로 쓴다. 시각은 ISO 문자열이다.
 // 올린 파일·허깅페이스 미리 보기·데이터셋 목록·가져오기 기록의 모양은 system/types.ts에 있다.
-import type { HelperRunRead, SourceCreate } from '@/system/types'
+import type { BaseModelRead, HelperRunRead, SourceCreate } from '@/system/types'
 
 // ---------- 공통 값 ----------
 
@@ -695,6 +695,8 @@ export interface TrainingCreate {
   mode: TrainingMode
   minutes: TrainingMinutes
   settings?: Partial<TrainingSettings> | null
+  // 베이스 모델 이름. 없으면 내장 bge-m3
+  base?: string | null
 }
 
 // 장치 하나와 맞음
@@ -715,6 +717,8 @@ export interface DeviceFitRead {
 export interface TrainingPlanRead {
   base_model: string
   base_ready: boolean
+  // 고를 수 있는 베이스 모델들(내장 + 받은 모델)
+  bases: BaseModelRead[]
   rows: number
   labels: number
   eval_rows: number

@@ -768,6 +768,61 @@ class ModelCatalogRead(BaseModel):
     cleanable_bytes: int
 
 
+class BaseModelRead(BaseModel):
+    """학습 베이스 모델 하나(내장 bge-m3 · 허깅페이스에서 받은 모델)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # 이름(허깅페이스 저장소) · 출처(builtin · hub) · 이 PC에 파일이 있는지 · 받은 판(커밋)
+    name: str
+    source: str
+    ready: bool
+    revision: str
+
+    # 가중치 파일 크기(바이트) · 모델 종류 · 층 수 · 숨은 크기 · 받는 가장 긴 입력(토큰)
+    weight_bytes: int
+    model_type: str
+    layers: int
+    hidden: int
+    max_tokens: int
+
+
+class BaseModelCreate(BaseModel):
+    """베이스 모델 받기 · 살피기 입력: 허깅페이스 저장소 이름."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 저장소 이름(소유자/이름)
+    name: str = Field(min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
+
+
+class RepoFileRead(BaseModel):
+    """받을 파일 하나."""
+
+    path: str
+    size: int
+
+
+class RepoPlanRead(BaseModel):
+    """받기 전에 본 저장소: 판 · 모양 · 받을 파일과 크기."""
+
+    name: str
+    revision: str
+    model_type: str
+    layers: int
+    hidden: int
+    max_tokens: int
+    files: list[RepoFileRead]
+    total_bytes: int
+
+
+class BaseDownloadRead(BaseModel):
+    """넣은 받기 작업."""
+
+    name: str
+    job_id: int
+
+
 class BoardValueRead(BaseModel):
     """리더보드 지표 하나(모듈이 정한 이름 · 값)."""
 

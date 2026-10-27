@@ -35,7 +35,16 @@ from dent.modules.generation import service as generation_service
 from dent.modules.retrieval import examples as retrieval_examples
 from dent.modules.retrieval import jobs as retrieval_jobs
 from dent.modules.retrieval import service as retrieval_service
-from dent.system import connections, embedded_models, embedding, examples, exports, jobs, training
+from dent.system import (
+    base_models,
+    connections,
+    embedded_models,
+    embedding,
+    examples,
+    exports,
+    jobs,
+    training,
+)
 from dent.system.checks import check_database, check_storage
 from dent.system.config import get_settings
 from dent.system.connections import ConnectionCheck
@@ -70,6 +79,8 @@ JobHandler = Callable[[Job], Awaitable[None]]
 # (모듈, 작업 종류)별 처리 함수. 모듈을 더하면 그 모듈의 jobs.HANDLERS를 여기에 한 줄씩 더한다
 # (모듈을 붙이는 세 곳 가운데 하나).
 HANDLERS: dict[tuple[str, str], JobHandler] = {
+    # 시스템: 학습 베이스 모델 받기(데이터셋 없음)
+    (jobs.SYSTEM_MODULE, base_models.DOWNLOAD_JOB_KIND): base_models.run_download_job,
     **classification_jobs.HANDLERS,  # 분류: 가져오기 · 의미 지도 · 도우미
     **retrieval_jobs.HANDLERS,  # 검색: 가져오기 · 뜻 분석 · 도우미 · 질의 만들기 · 오답 찾기 · 내보내기
     **generation_jobs.HANDLERS,  # 생성: 가져오기 · 뜻 분석 · 도우미 · 내보내기

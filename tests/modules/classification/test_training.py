@@ -10,6 +10,7 @@
 
 import asyncio
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,9 +25,9 @@ from sqlalchemy import select
 from dent.modules.classification import training
 from dent.modules.classification.jobs import run_training_job
 from dent.modules.classification.models import ModelPrediction, Record
+from dent.system import base_models, jobs
 from dent.system import connections as connections_service
 from dent.system import helper as helper_service
-from dent.system import jobs
 from dent.system import training as system_training
 from dent.system.checks import ALEMBIC_INI
 from dent.system.config import get_settings
@@ -398,6 +399,69 @@ async def test_migration_fills_the_board_and_data_key_of_versions_trained_before
     ]
 
 
+def _hub_base(folder: Path, *, max_tokens: int = 16, layers: int = 2) -> None:
+    """받은 베이스 모델처럼 폴더를 꾸민다: dent.json + vocab.txt(낱말 하나가 토큰 하나)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    words = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", *(f"w{index}" for index in range(40))]
+    (folder / "vocab.txt").write_text("\n".join(words), encoding="utf-8")
+    manifest = {
+        "name": "owner/tiny-bert",
+        "revision": "a" * 40,
+        "weight_bytes": 1_000_000,
+        "model_type": "bert",
+        "layers": layers,
+        "hidden": 64,
+        "max_tokens": max_tokens,
+    }
+    (folder / "dent.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+async def test_a_downloaded_base_model_sets_layers_length_limit_and_reaches_the_trainer(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 층 2 · 받는 가장 긴 입력 16토큰인 받은 모델
+    folder = base_models.base_folder(get_settings(), "owner/tiny-bert")
+    _hub_base(folder)
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+
+    try:
+        # 실행
+        plan = await client.get(
+            f"{API}/datasets/{made.dataset.id}/training/plan", params={"base": "owner/tiny-bert"}
+        )
+        run_id = await _start(client, made.dataset.id, mode="once", base="owner/tiny-bert")
+        await _run(db_session, run_id)
+
+        # 확인: 층 · 최대 길이는 그 모델의 것, 판의 베이스 모델 · 학습 프로세스의 폴더도 그 모델
+        body = plan.json()
+        assert body["base_model"] == "owner/tiny-bert"
+        assert [item["name"] for item in body["bases"]] == ["BAAI/bge-m3", "owner/tiny-bert"]
+        assert (body["settings"]["unfreeze"], body["settings"]["max_len"]) == (2, 16)
+        assert body["tokens_by"] == "tokenizer"
+        [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+        assert model.base_model == "owner/tiny-bert"
+        work = system_training.model_folder(get_settings(), dataset_id=made.dataset.id, number=1)
+        spec = json.loads((work / system_training.SPEC_FILE_NAME).read_text())
+        assert spec["base"] == str(folder)
+    finally:
+        shutil.rmtree(folder.parent, ignore_errors=True)
+
+
+async def test_training_plan_returns_404_for_an_unknown_base_model(client, make_dataset):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+
+    # 실행
+    response = await client.get(
+        f"{API}/datasets/{made.dataset.id}/training/plan", params={"base": "owner/missing"}
+    )
+
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json() == {"detail": base_models.NOT_FOUND_MESSAGE}
+
+
 async def test_manual_settings_reach_the_trainer_and_the_model_record(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
@@ -533,7 +597,13 @@ def test_device_plan_trains_all_layers_and_marks_a_small_gpu_as_not_fitting():
     ]
 
     # 실행
-    rows, device_auto = training.device_plan(devices, pool_rows=1_000, longest_tokens=60, manual={})
+    rows, device_auto = training.device_plan(
+        devices,
+        pool_rows=1_000,
+        longest_tokens=60,
+        manual={},
+        base=base_models.get_base_model(get_settings(), None),
+    )
 
     # 확인: 어느 장치든 전체 층이고, 전체가 안 들어가는 작은 GPU는 '안 들어감', 큰 GPU를 권한다
     by_key = {row.key: row for row in rows}
@@ -655,7 +725,9 @@ def test_max_len_comes_from_the_longest_sentence_in_tokens(monkeypatch, tmp_path
     ]
 
     # 실행
-    longest, measured_by = training.longest_tokens(rows)
+    longest, measured_by = training.longest_tokens(
+        rows, base_models.get_base_model(get_settings(), None)
+    )
 
     # 확인: 20토큰 → 조금 크게 8의 배수(24)
     assert (longest, measured_by) == (20, "tokenizer")

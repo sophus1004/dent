@@ -6,6 +6,7 @@
 from fastapi import APIRouter
 
 from dent.api import (
+    base_models,
     connections,
     datasets,
     exports,
@@ -25,7 +26,7 @@ from dent.modules.retrieval import router as retrieval
 api_router = APIRouter(prefix="/api/v1")
 
 # 시스템: 올린 파일, 허깅페이스 미리 보기, 데이터셋 목록, 가져오기 기록, 작업 진행률, 작업 실행기,
-# 외부 모델 연결, 도우미, 내보낸 파일, 모델 목록
+# 외부 모델 연결, 도우미, 내보낸 파일, 모델 목록, 학습 베이스 모델
 api_router.include_router(uploads.router)
 api_router.include_router(huggingface.router)
 api_router.include_router(datasets.router)
@@ -36,6 +37,7 @@ api_router.include_router(connections.router)
 api_router.include_router(helper.router)
 api_router.include_router(exports.router)
 api_router.include_router(model_catalog.router)
+api_router.include_router(base_models.router)
 
 # 모듈: 분류 (/api/v1/classification) · 검색 (/api/v1/retrieval) · 생성 (/api/v1/generation) · 평가 (/api/v1/evaluation)
 api_router.include_router(classification.router)

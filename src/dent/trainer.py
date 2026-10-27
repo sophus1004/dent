@@ -135,6 +135,11 @@ def train(spec: dict[str, Any], *, out_dir: Path) -> dict[str, Any]:
                 parameter.requires_grad = True
         for parameter in model.classifier.parameters():
             parameter.requires_grad = True
+        # BERT 계열은 풀러(첫 토큰 → 분류기 앞 층)를 거쳐 분류하므로 풀러도 학습한다(XLM-R 분류 모델에는 없다).
+        pooler = getattr(model.base_model, "pooler", None)
+        if pooler is not None:
+            for parameter in pooler.parameters():
+                parameter.requires_grad = True
         return model.to(device)
 
     def batches(rows: list[int], *, shuffle: bool) -> list[list[int]]:

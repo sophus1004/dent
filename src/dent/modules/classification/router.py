@@ -80,18 +80,20 @@ from dent.modules.classification.schemas import (
     TrainedModelDetailRead,
     TrainedModelRead,
     TrainingCreate,
+    TrainingPlanQuery,
     TrainingPlanRead,
     TrainingProgressRead,
-    TrainingSettingsInput,
     TrainingSettingsRead,
     TrainingStateRead,
 )
+from dent.system import base_models
 from dent.system import helper as helper_service
 from dent.system import training as system_training
 from dent.system.config import get_settings
 from dent.system.db import get_db
 from dent.system.models import TrainedModel
 from dent.system.schemas import (
+    BaseModelRead,
     ExampleRead,
     ExportRead,
     HelperFixCreate,
@@ -659,11 +661,15 @@ async def get_training(dataset_id: int, db: Db) -> TrainingStateRead:
 
 @router.get("/datasets/{dataset_id}/training/plan")
 async def get_training_plan(
-    dataset_id: int, db: Db, settings: Annotated[TrainingSettingsInput, Query()]
+    dataset_id: int, db: Db, query: Annotated[TrainingPlanQuery, Query()]
 ) -> TrainingPlanRead:
-    """직접 정한 설정으로 다시 잰 계획(장치마다 메모리 · 시간 어림). 없으면 404, 범위를 넘으면 422."""
+    """직접 정한 설정 · 고른 베이스 모델로 다시 잰 계획(장치마다 메모리 · 시간 어림). 데이터셋 · 베이스 모델이 없으면 404,
+    범위를 넘으면 422."""
     plan = await training_service.training_plan(
-        db, dataset_id=dataset_id, manual=settings.model_dump(exclude_none=True)
+        db,
+        dataset_id=dataset_id,
+        manual=query.model_dump(exclude_none=True, exclude={"base"}),
+        base=query.base,
     )
     return _plan_read(plan)
 
@@ -679,6 +685,7 @@ async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> Helpe
         mode=data.mode,
         minutes=data.minutes,
         manual=data.settings.model_dump(exclude_none=True) if data.settings else None,
+        base=data.base,
     )
     return HelperRunRead.model_validate(run)
 
@@ -810,6 +817,7 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
     return TrainingPlanRead(
         base_model=plan.base_model,
         base_ready=plan.base_ready,
+        bases=[_base_read(model) for model in plan.bases],
         rows=plan.rows,
         labels=plan.labels,
         eval_rows=plan.eval_rows,
@@ -827,6 +835,20 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         ranges={key: list(values) for key, values in training_service.SETTING_RANGES.items()},
         devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
         blocked=plan.blocked,
+    )
+
+
+def _base_read(model: base_models.BaseModel) -> BaseModelRead:
+    return BaseModelRead(
+        name=model.name,
+        source=model.source,
+        ready=model.ready,
+        revision=model.revision,
+        weight_bytes=model.weight_bytes,
+        model_type=model.model_type,
+        layers=model.layers,
+        hidden=model.hidden,
+        max_tokens=model.max_tokens,
     )
 
 

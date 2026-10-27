@@ -50,7 +50,7 @@ from dent.modules.classification.models import (
     ModelPrediction,
     Record,
 )
-from dent.system import connections, embedding, jev, jobs, splits, tokenizers
+from dent.system import base_models, connections, embedding, jev, jobs, splits, tokenizers
 from dent.system import devices as devices_service
 from dent.system import helper as helper_service
 from dent.system import training as training_service
@@ -142,7 +142,7 @@ BATCH_BY_KIND = {"cuda": 32, "mps": 32, "cpu": 16}
 # 배치는 그 안에서 가장 긴 줄에 맞춰 채우므로 짧은 문장이 많아도 걸음마다의 길이는 늘지 않는다.
 MAX_LEN_MARGIN = 2
 MAX_LEN_MULTIPLE = 8
-# 바탕 모델(bge-m3)이 받는 가장 긴 입력(위치 임베딩 8194 − 시작 · 끝)
+# 바탕 모델(bge-m3)이 받는 가장 긴 입력(위치 임베딩 8194 − 시작 · 끝). 다른 베이스 모델은 그 모델의 한도(base_models)
 MODEL_MAX_TOKENS = 8192
 # 토크나이저 파일이 없을 때(바탕 모델이 없으면 어차피 학습을 막는다) 글자 수로 어림하는 몫
 CHARS_PER_TOKEN_FALLBACK = 1.0
@@ -186,6 +186,8 @@ SETTING_RANGES: dict[str, tuple[float, float]] = {
 SECONDS_PER_ROW_EPOCH = {"cuda": 0.0035, "mps": 0.01, "cpu": 0.11}
 ESTIMATE_BASE_LEN = 32
 ESTIMATE_BASE_LAYERS = 4
+# 위 값을 잰 모델의 숨은 크기. 다른 베이스 모델은 층의 계산이 숨은 크기의 제곱에 비례한다고 보고 늘리거나 줄인다
+ESTIMATE_BASE_HIDDEN = 1024
 # 어림에 쓰는 에폭: 최대 에폭의 이 몫. 학습률이 최대 에폭 끝에서 0이 되게 줄어 검증 손실이 끝까지 나아지는 일이 많아
 # 조기 종료가 늦다(잰 폴드들이 고른 에폭 10 · 10 · 10 · 8 · 7, 최대 10). · 불러오기 · Jev 몫(초)
 ESTIMATE_EPOCH_SHARE = 0.9
@@ -275,6 +277,8 @@ class TrainingPlan:
 
     base_model: str
     base_ready: bool
+    # 고를 수 있는 베이스 모델들(내장 + 받은 모델)
+    bases: list[base_models.BaseModel]
     rows: int
     labels: int
     eval_rows: int
@@ -324,70 +328,79 @@ def folds_for(pool_rows: int) -> int:
     return FOLDS_LARGE if pool_rows > LARGE_POOL_ROWS else FOLDS_SMALL
 
 
-def max_len_for(longest_tokens: int) -> int:
-    """가장 긴 문장의 토큰 수(특수 토큰 포함)보다 조금 큰 8의 배수 (바탕 모델의 한도 안)."""
+def max_len_for(longest_tokens: int, limit: int = MODEL_MAX_TOKENS) -> int:
+    """가장 긴 문장의 토큰 수(특수 토큰 포함)보다 조금 큰 8의 배수 (베이스 모델이 받는 한도 안)."""
     rounded = math.ceil((longest_tokens + MAX_LEN_MARGIN) / MAX_LEN_MULTIPLE) * MAX_LEN_MULTIPLE
-    return min(MODEL_MAX_TOKENS, rounded)
+    return min(limit, rounded)
 
 
 # 데이터셋 글 모음마다 가장 긴 토큰 수 (계획을 자주 읽어도 다시 세지 않게, 최근 것 몇 개만)
-_LONGEST_CACHE: dict[tuple[int, int], int] = {}
+_LONGEST_CACHE: dict[tuple[str, int, int], int] = {}
 LONGEST_CACHE_SIZE = 16
 
 
-def longest_tokens(rows: list[TrainingRow]) -> tuple[int, str]:
+def longest_tokens(rows: list[TrainingRow], base: base_models.BaseModel) -> tuple[int, str]:
     """학습에 쓰는 문장 가운데 가장 긴 토큰 수와 잰 방법(tokenizer · chars).
 
-    바탕 모델의 tokenizer.json으로 센다. 파일이 없으면 글자 수로 어림한다(그때는 학습을 막는다).
+    베이스 모델의 토크나이저(tokenizer.json, 없으면 vocab.txt)로 센다. 없으면 글자 수로 어림한다
+    (베이스 모델 파일이 없으면 그때는 학습을 막는다).
     """
     if not rows:
         return 0, "tokenizer"
-    folder = training_service.base_model_folder(get_settings())
-    tokenizer_file = folder / tokenizers.TOKENIZER_FILE if folder else None
-    if tokenizer_file is None or not tokenizer_file.is_file():
-        longest = max(len(row.text) for row in rows)
-        return math.ceil(longest * CHARS_PER_TOKEN_FALLBACK) + MAX_LEN_MARGIN, "chars"
     texts = list(dict.fromkeys(row.text for row in rows))
-    key = (len(texts), hash(tuple(texts)))
+    key = (str(base.folder), len(texts), hash(tuple(texts)))
     if key not in _LONGEST_CACHE:
+        counts = tokenizers.count_folder_texts(base.folder, texts) if base.folder else None
+        if counts is None:
+            longest = max(len(row.text) for row in rows)
+            return math.ceil(longest * CHARS_PER_TOKEN_FALLBACK) + MAX_LEN_MARGIN, "chars"
         if len(_LONGEST_CACHE) >= LONGEST_CACHE_SIZE:
             _LONGEST_CACHE.pop(next(iter(_LONGEST_CACHE)))
-        _LONGEST_CACHE[key] = max(tokenizers.count_texts(tokenizer_file, texts))
+        _LONGEST_CACHE[key] = max(counts)
     return _LONGEST_CACHE[key], "tokenizer"
 
 
-def estimate_seconds(pool_rows: int, *, settings: TrainingSettings) -> dict[str, int]:
-    """장치 종류마다 모델 하나 학습의 어림(초): (폴드마다 (folds-1)/folds 줄 + 마지막 학습) × 에폭 × 길이 비 × 층 비."""
+def estimate_seconds(
+    pool_rows: int, *, settings: TrainingSettings, base: base_models.BaseModel
+) -> dict[str, int]:
+    """장치 종류마다 모델 하나 학습의 어림(초): (폴드마다 (folds-1)/folds 줄 + 마지막 학습) × 에폭 × 길이 비 × 층 비 × 폭 비."""
     epochs = settings.epochs * ESTIMATE_EPOCH_SHARE
     row_epochs = pool_rows * epochs * ((settings.folds - 1) + 1)
     length_ratio = settings.max_len / ESTIMATE_BASE_LEN
-    layers = training_service.BASE_MODEL_LAYERS
-    depth_ratio = (layers + 2 * settings.unfreeze) / (layers + 2 * ESTIMATE_BASE_LAYERS)
+    depth_ratio = (base.layers + 2 * settings.unfreeze) / (
+        training_service.BASE_MODEL_LAYERS + 2 * ESTIMATE_BASE_LAYERS
+    )
+    width_ratio = (base.hidden / ESTIMATE_BASE_HIDDEN) ** 2
     return {
-        kind: round(row_epochs * per_row * length_ratio * depth_ratio + ESTIMATE_OVERHEAD_S)
+        kind: round(
+            row_epochs * per_row * length_ratio * depth_ratio * width_ratio + ESTIMATE_OVERHEAD_S
+        )
         for kind, per_row in SECONDS_PER_ROW_EPOCH.items()
     }
 
 
-def need_bytes(settings: TrainingSettings) -> int:
-    """학습에 필요한 장치 메모리 어림(바이트)."""
+def need_bytes(settings: TrainingSettings, base: base_models.BaseModel) -> int:
+    """학습에 필요한 장치 메모리 어림(바이트). 층의 변수는 숨은 크기의 제곱, 활성값은 숨은 크기에 비례해 늘리거나 줄인다."""
+    width = base.hidden / ESTIMATE_BASE_HIDDEN
     per_layer = (
-        LAYER_PARAMETERS * OPTIMIZER_BYTES_PER_PARAMETER
-        + ACTIVATION_BYTES_PER_TOKEN * settings.batch * settings.max_len
+        LAYER_PARAMETERS * width**2 * OPTIMIZER_BYTES_PER_PARAMETER
+        + ACTIVATION_BYTES_PER_TOKEN * width * settings.batch * settings.max_len
     )
-    base = training_service.base_model_bytes() * MEMORY_BASE_SHARE
-    return round(base + per_layer * settings.unfreeze)
+    return round(base.weight_bytes * MEMORY_BASE_SHARE + per_layer * settings.unfreeze)
 
 
-def auto_settings(*, pool_rows: int, longest_tokens: int, device: str | None) -> TrainingSettings:
-    """학습 도우미가 정하는 설정: 데이터 크기(폴드) · 가장 긴 문장의 토큰(최대 길이) · 장치(배치)로 정한다. 층은 늘 전체."""
+def auto_settings(
+    *, pool_rows: int, longest_tokens: int, device: str | None, base: base_models.BaseModel
+) -> TrainingSettings:
+    """학습 도우미가 정하는 설정: 데이터 크기(폴드) · 가장 긴 문장의 토큰(최대 길이, 베이스 모델의 한도 안) ·
+    장치(배치)로 정한다. 층은 늘 베이스 모델의 전체."""
     kind = (device or "cuda").split(":", 1)[0]
     return TrainingSettings(
-        unfreeze=training_service.BASE_MODEL_LAYERS,
+        unfreeze=base.layers,
         lr=LEARNING_RATE,
         epochs=MAX_EPOCHS,
         batch=BATCH_BY_KIND.get(kind, BATCH_BY_KIND["cpu"]),
-        max_len=max_len_for(longest_tokens),
+        max_len=max_len_for(longest_tokens, base.max_tokens),
         folds=folds_for(pool_rows),
     )
 
@@ -421,6 +434,7 @@ def device_plan(
     pool_rows: int,
     longest_tokens: int,
     manual: dict[str, Any],
+    base: base_models.BaseModel,
 ) -> tuple[list[training_service.DeviceFit], dict[str, TrainingSettings]]:
     """장치마다 맞음 · 어림과 학습 도우미의 설정(배치가 장치 종류에 따라 다르다).
 
@@ -429,15 +443,17 @@ def device_plan(
     rows: list[training_service.DeviceFit] = []
     device_auto: dict[str, TrainingSettings] = {}
     for device in devices:
-        auto = auto_settings(pool_rows=pool_rows, longest_tokens=longest_tokens, device=device.key)
+        auto = auto_settings(
+            pool_rows=pool_rows, longest_tokens=longest_tokens, device=device.key, base=base
+        )
         device_auto[device.key] = auto
         chosen = apply_manual(auto, manual)
         kind = device.key.split(":", 1)[0]
-        seconds = estimate_seconds(pool_rows, settings=chosen)
+        seconds = estimate_seconds(pool_rows, settings=chosen, base=base)
         rows.append(
             training_service.device_fit(
                 device,
-                need_bytes=need_bytes(chosen),
+                need_bytes=need_bytes(chosen, base),
                 seconds=seconds.get(kind, seconds["cpu"]),
             )
         )
@@ -450,24 +466,31 @@ async def training_plan(
     dataset_id: int,
     manual: dict[str, Any] | None = None,
     device: str | None = None,
+    base: str | None = None,
 ) -> TrainingPlan:
-    """학습 도우미의 계획. 데이터셋이 없으면 NotFoundError.
+    """학습 도우미의 계획. 데이터셋이나 베이스 모델이 없으면 NotFoundError.
 
-    manual은 사람이 직접 정한 칸(없으면 모두 자동), device는 고른 장치(없으면 권한 장치의 설정을 보인다).
+    manual은 사람이 직접 정한 칸(없으면 모두 자동), device는 고른 장치(없으면 권한 장치의 설정을 보인다),
+    base는 베이스 모델 이름(없으면 내장 bge-m3).
     """
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     settings = get_settings()
+    base_model = base_models.get_base_model(settings, base)
     rows = await training_rows(db, dataset_id=dataset_id, folds=FOLDS_SMALL)
     pool = sum(1 for row in rows if row.split >= 0)
-    longest, measured_by = longest_tokens(rows)
+    longest, measured_by = longest_tokens(rows, base_model)
     labels = len({row.label_id for row in rows})
-    base_ready = training_service.base_model_folder(settings) is not None
+    base_ready = base_model.ready
     fits, device_auto = device_plan(
-        devices_service.list_devices(), pool_rows=pool, longest_tokens=longest, manual=manual or {}
+        devices_service.list_devices(),
+        pool_rows=pool,
+        longest_tokens=longest,
+        manual=manual or {},
+        base=base_model,
     )
     recommended = next((row.key for row in fits if row.recommended), None)
     auto = device_auto.get(device or recommended or "") or auto_settings(
-        pool_rows=pool, longest_tokens=longest, device=device
+        pool_rows=pool, longest_tokens=longest, device=device, base=base_model
     )
     missing = training_service.missing_packages()
     blocked = None
@@ -480,8 +503,9 @@ async def training_plan(
     elif pool == len(rows):
         blocked = NO_EVAL_MESSAGE
     return TrainingPlan(
-        base_model=training_service.BASE_MODEL_NAME,
+        base_model=base_model.name,
         base_ready=base_ready,
+        bases=base_models.list_base_models(settings),
         rows=len(rows),
         labels=labels,
         eval_rows=len(rows) - pool,
@@ -519,14 +543,16 @@ async def start_training(
     mode: str,
     minutes: int,
     manual: dict[str, Any] | None = None,
+    base: str | None = None,
 ) -> HelperRun:
-    """학습을 시작한다(한 번 학습 · 자동 개선). manual은 사람이 직접 정한 설정 칸(없으면 모두 자동).
+    """학습을 시작한다(한 번 학습 · 자동 개선). manual은 사람이 직접 정한 설정 칸(없으면 모두 자동),
+    base는 베이스 모델 이름(없으면 내장 bge-m3, 모르는 이름이면 NotFoundError).
 
     데이터셋이 없으면 NotFoundError, 바탕 모델 · 문장이 모자라거나 장치가 없거나 들어가지 않거나
     자동 개선인데 Jev가 없으면 InvalidInputError, 도우미(데이터 · 학습)가 도는 중이면 ConflictError.
     """
     manual = {key: value for key, value in (manual or {}).items() if value is not None}
-    plan = await training_plan(db, dataset_id=dataset_id, manual=manual, device=device)
+    plan = await training_plan(db, dataset_id=dataset_id, manual=manual, device=device, base=base)
     if plan.blocked is not None:
         raise InvalidInputError(plan.blocked)
     fit = next((row for row in plan.devices if row.key == device), None)
@@ -539,7 +565,7 @@ async def start_training(
     run = helper_service.new_run(
         module=classification_service.MODULE_NAME,
         dataset_id=dataset_id,
-        model=training_service.BASE_MODEL_NAME,
+        model=plan.base_model,
         steps=[{"key": PLAN_KEY, "no": 0, "title": "계획", "status": "todo"}],
         kind=HelperRunKind.TRAINING,
     )
@@ -558,6 +584,7 @@ async def start_training(
             # 시작할 때 정한 설정(그 장치에서 학습 도우미의 값 + 직접 정한 칸). 모든 판이 이 설정이다.
             "settings": asdict(plan.settings),
             "manual": plan.manual,
+            "base": plan.base_model,
         },
         dataset_id=dataset_id,
     )
@@ -763,6 +790,7 @@ class TrainingLoop:
         minutes: int,
         chosen: TrainingSettings,
         manual_keys: list[str],
+        base: str,
         jev_connection: Any,
         jev_transport: httpx.AsyncBaseTransport | None,
         command: list[str] | None,
@@ -772,6 +800,8 @@ class TrainingLoop:
         # (바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
         self.chosen = chosen
         self.manual_keys = manual_keys
+        # 베이스 모델 이름(판의 base_model, 학습 프로세스가 가중치를 가져오는 폴더)
+        self.base = base
         # 설정 찾기의 결과(판의 settings.search) · 계획의 판 하나 어림(초, 설정 찾기를 할 시간이 있는지 본다)
         self.search: dict[str, Any] | None = None
         # 메모리 확인의 결과(판의 settings.memory): 배치 · 최대 길이 · 잰 최대 메모리 · 배치를 줄인 횟수
@@ -940,7 +970,7 @@ class TrainingLoop:
         self, rows: list[TrainingRow], label_ids: list[int], settings: dict[str, Any]
     ) -> dict:
         """학습 프로세스에 넘길 설정 파일 내용."""
-        base = training_service.base_model_folder(self.settings)
+        base = base_models.get_base_model(self.settings, self.base).folder
         if base is None:
             raise ExternalServiceError(BASE_MISSING_MESSAGE)
         index_of = {label_id: index for index, label_id in enumerate(label_ids)}
@@ -1190,7 +1220,7 @@ class TrainingLoop:
             number=number,
             run_id=self.run_id,
             status=TrainingStatus.RUNNING.value,
-            base_model=training_service.BASE_MODEL_NAME,
+            base_model=self.base,
             device=self.device,
             settings=settings,
             train_count=pool_count,
@@ -1728,10 +1758,12 @@ async def run_training(
     minutes: int,
     settings: dict[str, Any],
     manual_keys: list[str] | None = None,
+    base: str | None = None,
     jev_transport: httpx.AsyncBaseTransport | None = None,
     command: list[str] | None = None,
 ) -> None:
-    """학습 도우미 실행 한 번을 끝까지 돈다. settings는 시작할 때 정한 설정(모든 판이 같다).
+    """학습 도우미 실행 한 번을 끝까지 돈다. settings는 시작할 때 정한 설정(모든 판이 같다),
+    base는 베이스 모델 이름(없으면 내장 bge-m3: 베이스 모델을 고르기 전에 넣은 작업).
 
     멈춤 · 끝내기 · 실패는 실행 상태와 알림으로 남긴다.
     """
@@ -1750,6 +1782,7 @@ async def run_training(
             **{item.name: settings[item.name] for item in fields(TrainingSettings)}
         ),
         manual_keys=list(manual_keys or []),
+        base=base or training_service.BASE_MODEL_NAME,
         jev_connection=jev_connection,
         jev_transport=jev_transport,
         command=command,

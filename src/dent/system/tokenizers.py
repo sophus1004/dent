@@ -7,6 +7,7 @@ storage/models/tokenizers/<소유자--이름>/에 받는다(.part에 받고 다 
 (모델마다 템플릿이 달라 정확히 같지는 않다).
 """
 
+import json
 import re
 import uuid
 from functools import lru_cache
@@ -15,6 +16,7 @@ from typing import Any
 
 import httpx
 from tokenizers import Tokenizer
+from tokenizers.implementations import BertWordPieceTokenizer
 
 from dent.system import huggingface
 from dent.system.config import Settings
@@ -23,6 +25,10 @@ from dent.system.exceptions import InvalidInputError, NotFoundError
 # storage/models 안의 토크나이저 폴더 이름과 받는 파일
 TOKENIZERS_DIR_NAME = "tokenizers"
 TOKENIZER_FILE = "tokenizer.json"
+
+# tokenizer.json이 없는 BERT 모델의 낱말 목록(WordPiece)과 그 설정(소문자로 바꾸는지)
+VOCAB_FILE = "vocab.txt"
+TOKENIZER_CONFIG_FILE = "tokenizer_config.json"
 
 # 허깅페이스 모델 주소의 파일 주소 (저장소 · 파일)
 RESOLVE_URL = "https://huggingface.co/{repo}/resolve/main/{file}"
@@ -105,6 +111,30 @@ def count_conversations(path: Path, conversations: list[list[dict[str, Any]]]) -
     ):
         counts[owner] += len(encoded.ids)
     return counts
+
+
+@lru_cache(maxsize=4)
+def load_folder(folder: Path) -> Any | None:
+    """모델 폴더의 토크나이저: tokenizer.json, 없으면 vocab.txt(BERT WordPiece). 둘 다 없으면 None.
+
+    vocab.txt는 tokenizer_config.json의 do_lower_case를 따른다(없으면 BERT 기본값인 소문자로).
+    """
+    if (folder / TOKENIZER_FILE).is_file():
+        return load(folder / TOKENIZER_FILE)
+    vocab = folder / VOCAB_FILE
+    if not vocab.is_file():
+        return None
+    config_path = folder / TOKENIZER_CONFIG_FILE
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+    return BertWordPieceTokenizer(str(vocab), lowercase=bool(config.get("do_lower_case", True)))
+
+
+def count_folder_texts(folder: Path, texts: list[str]) -> list[int] | None:
+    """모델 폴더의 토크나이저로 센 글마다 토큰 수(특수 토큰 포함). 토크나이저가 없으면 None."""
+    tokenizer = load_folder(folder)
+    if tokenizer is None:
+        return None
+    return [len(encoded.ids) for encoded in tokenizer.encode_batch(texts, add_special_tokens=True)]
 
 
 def count_texts(path: Path, texts: list[str]) -> list[int]:

@@ -4,9 +4,13 @@ import { fmt } from '@/system/format'
 import type { DentModule, ModuleJobKind } from '@/system/module'
 import type { JobEvent, JobRead, JobStatus } from '@/system/types'
 
-// 시스템 층이 넣는 작업의 모듈 이름과 종류 (백엔드 jobs.py의 SYSTEM_MODULE · CLEANUP_KIND)
+// 시스템 층이 넣는 작업의 모듈 이름과 종류 (백엔드 jobs.py의 SYSTEM_MODULE · CLEANUP_KIND · base_models.DOWNLOAD_JOB_KIND)
 const SYSTEM_MODULE = 'system'
-const SYSTEM_JOB_KINDS: Record<string, ModuleJobKind> = { cleanup: { name: '정리' } }
+const SYSTEM_JOB_KINDS: Record<string, ModuleJobKind> = {
+  cleanup: { name: '정리' },
+  // 학습 베이스 모델 받기(허깅페이스 → storage/models/base)
+  base_download: { name: '베이스 모델 받기', phases: { downloading: '받기' } },
+}
 
 // 상태 이름
 export const JOB_STATUS_NAMES: Record<JobStatus, string> = {

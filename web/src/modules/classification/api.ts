@@ -292,8 +292,9 @@ export function getTrainingPlan(
   datasetId: number,
   settings: Partial<TrainingSettings>,
   signal?: AbortSignal,
+  base?: string | null,
 ): Promise<TrainingPlanRead> {
-  return request('GET', `${BASE}/datasets/${datasetId}/training/plan`, { query: settings, signal })
+  return request('GET', `${BASE}/datasets/${datasetId}/training/plan`, { query: { ...settings, base }, signal })
 }
 
 /** 학습 시작(한 번 학습 · 자동 개선, 설정은 자동 또는 직접). 조건이 맞지 않으면 422, 도우미가 도는 중이면 409 */
