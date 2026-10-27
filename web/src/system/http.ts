@@ -5,7 +5,7 @@
 export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
 
 // 주소 뒤에 붙일 값. null·undefined·빈 문자열은 붙이지 않는다.
-export type QueryValue = string | number | boolean | null | undefined
+export type QueryValue = string | number | boolean | null | undefined | (string | number)[]
 
 export interface RequestOptions {
   // 주소 뒤 ?a=1&b=2 로 붙일 값
@@ -125,6 +125,11 @@ function buildUrl(path: string, query?: Record<string, QueryValue>): string {
   if (!query) return path
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query)) {
+    // 목록은 같은 이름을 되풀이한다(?numbers=2&numbers=5, FastAPI의 list 쿼리)
+    if (Array.isArray(value)) {
+      for (const item of value) params.append(key, String(item))
+      continue
+    }
     const isEmpty = value === null || value === undefined || value === ''
     if (!isEmpty) params.set(key, String(value))
   }

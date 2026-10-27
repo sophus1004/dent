@@ -3,6 +3,8 @@
   깃에서 저장소를 고르듯 나무를 하나 골라 본다(모든 나무를 한꺼번에 보지 않는다). 곁 패널의 [그래프 보기]로 들어온다.
   머리의 [베이스 모델 | 데이터셋]으로 기준을 바꾼다. 데이터셋 기준(?view=data&dataset=…&data=…)은 같은 데이터로 학습한 판들의
   리더보드(BoardTable)다: 판정 · 모델로 묶지 않고 지표 순서대로 한 줄씩, 줄을 누르면 같은 자세히(GraphDetail).
+  위에 결론(BoardSummary: 1위 · 권함), [견주기]로 두 판을 골라 오른쪽에 견주기(ComparePanel, ?compare=<앞 판>,<뒤 판>).
+  견주기 · 권함은 판의 모듈이 준다(DentModule.versions). 없는 모듈은 리더보드만.
     틀      열려 있는 동안 사이드바는 아이콘 줄로 접힌다(넓게 쓰는 화면, layout/rail.ts의 useWideScreen)
     위      [← 모델] 그래프 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
     거르기  데이터셋 · 찾기 · [초점](고른 판의 조상 · 자손만) · [접기](처음부터 학습한 끝 판을 데이터셋마다 한 줄로) · [견주기]
@@ -23,7 +25,9 @@ import { errorMessage, isAbortError } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import { useWideScreen } from '@/system/layout/rail'
 import { type BoardSort, boardColumns, dataGroups, datasetChoices, defaultSort } from '@/system/models/board'
+import BoardSummary from '@/system/models/BoardSummary.vue'
 import BoardTable from '@/system/models/BoardTable.vue'
+import ComparePanel from '@/system/models/ComparePanel.vue'
 import {
   ancestorsOf,
   assignLanes,
@@ -36,6 +40,7 @@ import {
 } from '@/system/models/graph'
 import GraphDetail from '@/system/models/GraphDetail.vue'
 import GraphTable from '@/system/models/GraphTable.vue'
+import { useModules } from '@/system/module'
 import type { GraphRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/system/ui/dropdown-menu'
@@ -193,6 +198,67 @@ const boardPicked = computed(() => {
   return row?.version && row.version.dataset_id === boardDatasetId.value ? row : null
 })
 
+// 견주기 · 권함: 이 데이터셋 판의 모듈이 준다
+const modules = useModules()
+const tools = computed(() => {
+  const module = group.value?.versions[0]?.module
+  return modules.find((item) => item.id === module)?.versions ?? null
+})
+const comparing = ref(false)
+const chosen = ref<number[]>([])
+// 견주는 두 판: ?compare=<앞 판 번호>,<뒤 판 번호> (이 데이터 묶음의 다 학습한 판만)
+const comparePair = computed(() => {
+  const asked = typeof route.query.compare === 'string' ? route.query.compare.split(',').map(Number) : []
+  const find = (number: number | undefined) => group.value?.versions.find((version) => version.number === number && version.status === 'done')
+  const [first, second] = [find(asked[0]), find(asked[1])]
+  return first && second && first.id !== second.id ? { a: first, b: second } : null
+})
+// 자세히의 [#n와 견주기]: 같은 데이터의 쓰는 판과
+const usedInGroup = computed(() => group.value?.versions.find((version) => version.is_used && version.status === 'done') ?? null)
+const compareWith = computed(() => {
+  const version = boardPicked.value?.version
+  const used = usedInGroup.value
+  const canCompare = tools.value !== null && version?.status === 'done' && used !== null && used.id !== version.id
+  return canCompare ? used : null
+})
+
+watch(
+  () => [boardDatasetId.value, group.value?.key],
+  () => {
+    comparing.value = false
+    chosen.value = []
+  },
+)
+
+function setComparing(on: boolean): void {
+  comparing.value = on
+  chosen.value = []
+}
+
+// 둘까지 고른다. 셋째를 고르면 가장 먼저 고른 판이 빠진다.
+function choose(id: number): void {
+  if (chosen.value.includes(id)) chosen.value = chosen.value.filter((item) => item !== id)
+  else chosen.value = [...chosen.value, id].slice(-2)
+}
+
+// 앞 판은 쓰는 판 · 점수가 높은 판(네 칸의 '앞 판만 맞힘'이 그 판 기준)
+function openCompare(first: number, second: number): void {
+  const versions = [first, second].map((id) => byId.value.get(id)).filter((item) => item !== undefined)
+  versions.sort((x, y) => Number(y.is_used) - Number(x.is_used) || (y.score ?? 0) - (x.score ?? 0) || x.number - y.number)
+  if (versions.length !== 2) return
+  void router.replace({ query: { ...route.query, compare: versions.map((version) => version.number).join(','), pick: undefined } })
+  setComparing(false)
+}
+
+function runCompare(): void {
+  const [first, second] = chosen.value
+  if (first !== undefined && second !== undefined) openCompare(first, second)
+}
+
+function closeCompare(): void {
+  void router.replace({ query: { ...route.query, compare: undefined } })
+}
+
 function boardText(choice: { versions: number }): string {
   const versions = (data.value?.versions ?? []).filter((version) => version.dataset_id === boardDatasetId.value)
   const used = versions.find((version) => version.is_used)
@@ -207,11 +273,16 @@ function boardText(choice: { versions: number }): string {
 }
 
 function chooseDataset(id: number): void {
-  void router.replace({ query: { view: 'data', dataset: String(id), pick: undefined } })
+  void router.replace({ query: { view: 'data', dataset: String(id), pick: undefined, compare: undefined } })
 }
 
 function chooseGroup(key: string): void {
-  void router.replace({ query: { ...route.query, data: key, pick: undefined } })
+  void router.replace({ query: { ...route.query, data: key, pick: undefined, compare: undefined } })
+}
+
+function pickOnBoard(id: number): void {
+  if (route.query.compare) void router.replace({ query: { ...route.query, compare: undefined } }).then(() => onPick(versionKey(id)))
+  else onPick(versionKey(id))
 }
 
 async function load(): Promise<void> {
@@ -334,6 +405,14 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         <GitFork class="size-5 text-muted-foreground" /><b class="font-semibold">학습한 판 없음</b>
       </div>
       <template v-else-if="view === 'data'">
+        <BoardSummary
+          v-if="group && boardDatasetId !== null"
+          :group="group"
+          :by-id="byId"
+          :dataset-id="boardDatasetId"
+          :tools="tools"
+          @pick="pickOnBoard"
+        />
         <BoardTable
           v-if="group"
           v-model:sort="sort"
@@ -343,9 +422,15 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
           :group="group"
           :groups="groups"
           :by-id="byId"
-          :picked="boardPicked?.version?.id ?? null"
-          @pick="(id) => onPick(versionKey(id))"
+          :picked="comparePair ? null : boardPicked?.version?.id ?? null"
+          :can-compare="tools !== null"
+          :comparing="comparing"
+          :chosen="comparePair && !comparing ? [comparePair.a.id, comparePair.b.id] : chosen"
+          @pick="pickOnBoard"
           @group="chooseGroup"
+          @comparing="setComparing"
+          @choose="choose"
+          @compare="runCompare"
         />
       </template>
       <template v-else>
@@ -373,17 +458,30 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       </template>
     </div>
 
+    <ComparePanel
+      v-if="view === 'data' && comparePair && tools && data"
+      :key="`compare-${comparePair.a.id}-${comparePair.b.id}`"
+      :a="comparePair.a"
+      :b="comparePair.b"
+      :by-id="byId"
+      :tools="tools"
+      :busy="data.busy_dataset_ids.includes(comparePair.a.dataset_id)"
+      @close="closeCompare"
+      @changed="load"
+    />
     <GraphDetail
-      v-if="view === 'data' && boardPicked && data"
+      v-else-if="view === 'data' && boardPicked && data"
       :key="`board-${boardPicked.key}`"
       :row="boardPicked"
       :rows="allRows"
       :by-key="allByKey"
       :roots="data.roots"
       :busy="boardPicked.version !== null && data.busy_dataset_ids.includes(boardPicked.version.dataset_id)"
+      :compare-with="compareWith"
       @close="pick(null)"
       @changed="load"
       @pick="pick"
+      @compare="compareWith && boardPicked.version && openCompare(compareWith.id, boardPicked.version.id)"
     />
     <GraphDetail
       v-else-if="view === 'graph' && pickedRow && data && pickedRow.kind !== 'group'"

@@ -4,11 +4,12 @@
                이름: 값(점수 · 지표 · 부모 대비 · 학습 · 메모리 · 한 일 · 데이터(지문) · 설정 · 자식 · 파일) ·
                [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
     베이스 모델  이름 · 출처 · 이 나무의 판 · 이어 학습 · 데이터셋
+  리더보드에서 열면 [#n와 견주기](같은 데이터의 쓰는 판과, compareWith가 있을 때)가 붙는다.
   판 기록 지우기는 이 화면에만 있다(목록 · 곁 패널은 파일만). 잠김: 학습 중 · 쓰는 판 · 이어 학습한 자식 판이 있는 판.
   지우기는 확인 창(ModelDeleteDialog)을 거치고 가장 좋은 판은 한 번 더 묻는다. 바꾸면 changed를 알린다(그래프를 다시 읽음).
 -->
 <script setup lang="ts">
-import { BadgeCheck, ChevronRight, Eraser, FileBox, FileX, GitBranchPlus, GitFork, LoaderCircle, Lock, PanelRightClose, SquareArrowOutUpRight, Trash2 } from '@lucide/vue'
+import { BadgeCheck, ChevronRight, Eraser, FileBox, FileX, GitBranchPlus, GitCompareArrows, GitFork, LoaderCircle, Lock, PanelRightClose, SquareArrowOutUpRight, Trash2 } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
@@ -27,7 +28,7 @@ import {
 import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { scoreText, secondsText, settingsText } from '@/system/models/words'
 import { pushToast } from '@/system/toasts'
-import type { GraphRootRead } from '@/system/types'
+import type { GraphRootRead, GraphVersionRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 
 const props = defineProps<{
@@ -36,12 +37,15 @@ const props = defineProps<{
   byKey: Map<string, GraphRow>
   roots: GraphRootRead[]
   busy: boolean
+  // 견줄 판(리더보드에서 연 때: 같은 데이터의 쓰는 판). 없으면 견주기 버튼이 없다
+  compareWith?: GraphVersionRead | null
 }>()
 
 const emit = defineEmits<{
   close: []
   changed: []
   pick: [key: string]
+  compare: []
 }>()
 
 // 지문은 앞 몇 자만 보인다(깃 커밋처럼)
@@ -224,6 +228,9 @@ async function remove(): Promise<void> {
         </div>
 
         <div class="grid gap-1.5 px-4 py-3">
+          <Button v-if="compareWith" variant="outline" size="sm" data-action="graph-compare" @click="emit('compare')">
+            <GitCompareArrows />#{{ compareWith.number }}와 견주기
+          </Button>
           <!-- 기능 미구현: 사용자와 함께 구현 -->
           <Button size="sm" data-todo="model-continue" :disabled="!version.has_files"><GitBranchPlus />이 판에서 이어 학습</Button>
           <div class="grid grid-cols-2 gap-1.5">

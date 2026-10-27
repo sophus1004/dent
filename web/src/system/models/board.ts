@@ -187,3 +187,43 @@ export function commonSettings(versions: GraphVersionRead[]): string {
 export function shortBase(name: string): string {
   return name.split('/').pop() ?? name
 }
+
+/** 다시 만들 때 드는 시간(초): 이어 학습이면 부모 판까지 더한다. 하나라도 모르면 null. */
+export function totalSeconds(version: GraphVersionRead, byId: Map<number, GraphVersionRead>): number | null {
+  let sum = 0
+  let current: GraphVersionRead | undefined = version
+  const seen = new Set<number>()
+  while (current) {
+    if (current.seconds === null) return null
+    sum += current.seconds
+    seen.add(current.id)
+    current = current.parent_id !== null && !seen.has(current.parent_id) ? byId.get(current.parent_id) : undefined
+  }
+  return sum
+}
+
+function fasterFirst(a: GraphVersionRead, b: GraphVersionRead, byId: Map<number, GraphVersionRead>): number {
+  const left = totalSeconds(a, byId) ?? Number.POSITIVE_INFINITY
+  const right = totalSeconds(b, byId) ?? Number.POSITIVE_INFINITY
+  return left - right || a.number - b.number
+}
+
+/** 1위: 주 지표(기본 정렬 열)가 가장 큰 다 학습한 판. 같으면 빠른 판. */
+export function topOf(group: DataGroup, byId: Map<number, GraphVersionRead>): GraphVersionRead | null {
+  const column = defaultSort(boardColumns(group.versions)).column
+  const done = group.versions.filter((version) => version.status === 'done' && valueOf(version, column) !== null)
+  return (
+    [...done].sort((a, b) => (valueOf(b, column) as number) - (valueOf(a, column) as number) || fasterFirst(a, b, byId))[0] ?? null
+  )
+}
+
+/** 권함: 1위와 우연과 가를 수 없는 판(1위 포함) 가운데 다시 만드는 시간이 가장 짧은 판. */
+export function recommendOf(
+  top: GraphVersionRead,
+  sameNumbers: Set<number>,
+  group: DataGroup,
+  byId: Map<number, GraphVersionRead>,
+): GraphVersionRead {
+  const candidates = group.versions.filter((version) => version.id === top.id || sameNumbers.has(version.number))
+  return [...candidates].sort((a, b) => fasterFirst(a, b, byId))[0] ?? top
+}

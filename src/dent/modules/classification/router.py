@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dent.modules.classification import comparing as comparing_service
 from dent.modules.classification import examples as examples_service
 from dent.modules.classification import exporting as exporting_service
 from dent.modules.classification import helper as helper_agent
@@ -45,7 +46,9 @@ from dent.modules.classification.schemas import (
     MapPointsRead,
     MapRead,
     MapStateRead,
+    ModelAgreementRead,
     ModelBucketName,
+    ModelCompareRead,
     ModelRowPageRead,
     ModelRowRead,
     NearDuplicateCountsRead,
@@ -706,6 +709,29 @@ async def get_trained_model(dataset_id: int, number: int, db: Db) -> TrainedMode
             bucket: [ModelRowRead(**vars(row)) for row in rows] for bucket, rows in samples.items()
         },
     )
+
+
+@router.get("/datasets/{dataset_id}/training/compare")
+async def compare_trained_models(dataset_id: int, a: int, b: int, db: Db) -> ModelCompareRead:
+    """두 판 견주기(평가셋 네 칸 · 엇갈린 문장 · 부호 검정). 판이 없으면 404, 같은 판 · 다 학습하지 않음 · 데이터가 다르면 422."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    comparison = await comparing_service.compare(db, dataset_id=dataset_id, a=a, b=b)
+    return ModelCompareRead.model_validate(comparison)
+
+
+@router.get("/datasets/{dataset_id}/training/agreement")
+async def trained_model_agreement(
+    dataset_id: int,
+    against: int,
+    db: Db,
+    numbers: Annotated[list[int], Query(max_length=comparing_service.MAX_AGREEMENT_VERSIONS)],
+) -> list[ModelAgreementRead]:
+    """판들을 기준 판과 견준다(리더보드의 권함). 기준 판이 없으면 404, 다 학습하지 않았으면 422."""
+    await classification_service.get_dataset(db, dataset_id=dataset_id)
+    results = await comparing_service.agreement(
+        db, dataset_id=dataset_id, against=against, numbers=numbers
+    )
+    return [ModelAgreementRead.model_validate(result) for result in results]
 
 
 @router.post("/datasets/{dataset_id}/training/models/{number}/use")

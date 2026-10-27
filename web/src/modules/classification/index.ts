@@ -4,7 +4,7 @@ import { Plus } from '@lucide/vue'
 import type { DentModule } from '@/system/module'
 
 import { notifyAnalysisFinished } from '@/modules/classification/analysisEvents'
-import { startMap } from '@/modules/classification/api'
+import { compareTrainedModels, startMap, trainedModelAgreement } from '@/modules/classification/api'
 import { loadDatasets } from '@/modules/classification/datasets'
 import HomeSection from '@/modules/classification/HomeSection.vue'
 import { PHASE_NAMES } from '@/modules/classification/map/useSemanticMap'
@@ -47,6 +47,8 @@ const classification: DentModule = {
   },
   // 모델 화면의 [데이터셋]은 학습 모드의 모델 탭으로 간다.
   modelsPath: (datasetId) => `/classification/${datasetId}/training/models`,
+  // 모델 화면의 리더보드: 두 판 견주기 · 1위와 견줘 권함
+  versions: { compare: compareTrainedModels, agreement: trainedModelAgreement },
 }
 
 export default classification

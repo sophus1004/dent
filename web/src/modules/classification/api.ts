@@ -3,7 +3,15 @@
 // 파일 올리기·허깅페이스 미리 보기·데이터셋 이름 고치기·가져오기 기록·작업은 system/api.ts에 있다.
 import { request } from '@/system/http'
 import type { FixAdds } from '@/system/helper/useHelper'
-import type { ExampleRead, ExportRead, HelperLeftRead, HelperRunRead, ImportRead } from '@/system/types'
+import type {
+  ExampleRead,
+  ExportRead,
+  HelperLeftRead,
+  HelperRunRead,
+  ImportRead,
+  VersionAgreementRead,
+  VersionCompareRead,
+} from '@/system/types'
 
 import type {
   BulkUpdate,
@@ -309,6 +317,21 @@ export function getTrainedModel(
   signal?: AbortSignal,
 ): Promise<TrainedModelDetailRead> {
   return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}`, { signal })
+}
+
+/** 두 판 견주기(평가셋 네 칸 · 엇갈린 문장 · 부호 검정) */
+export function compareTrainedModels(datasetId: number, a: number, b: number, signal?: AbortSignal): Promise<VersionCompareRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/compare`, { query: { a, b }, signal })
+}
+
+/** 판들을 기준 판과 견준다(리더보드의 권함) */
+export function trainedModelAgreement(
+  datasetId: number,
+  against: number,
+  numbers: number[],
+  signal?: AbortSignal,
+): Promise<VersionAgreementRead[]> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/agreement`, { query: { against, numbers }, signal })
 }
 
 /** 판을 쓰는 모델로 둔다 */

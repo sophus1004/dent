@@ -536,6 +536,46 @@ export interface TrainedVersionRead {
   finished_at: string | null
 }
 
+// 판 견주기(모델 화면의 리더보드). 학습이 있는 모듈이 DentModule.versions로 준다.
+// 두 판이 갈렸거나 함께 틀린 평가셋 항목 하나
+export interface CompareItemRead {
+  record_id: number
+  text: string
+  // 학습할 때의 정답 · 앞 판이 고른 답 · 뒤 판이 고른 답
+  label: string | null
+  a_label: string | null
+  b_label: string | null
+}
+
+// 두 판 견주기: 평가셋 네 칸 · 엇갈린 항목의 부호 검정 · 칸마다 항목
+export interface VersionCompareRead {
+  a: number
+  b: number
+  eval_count: number
+  both_right: number
+  a_only: number
+  b_only: number
+  both_wrong: number
+  // 둘 다 틀렸는데 같은 다른 답을 고른 수
+  same_wrong: number
+  // 한쪽 부호 검정 p · 우연과 가를 수 없는지(모듈의 문턱)
+  p: number
+  same: boolean
+  // 칸(a_only · b_only · both_wrong)마다 항목
+  items: Record<string, CompareItemRead[]>
+}
+
+// 기준 판(1위)과 견준 판 하나
+export interface VersionAgreementRead {
+  number: number
+  // 이 판만 맞힘 · 기준 판만 맞힘 · 둘 다 틀림
+  won: number
+  lost: number
+  both_wrong: number
+  p: number
+  same: boolean
+}
+
 // GET /api/v1/models/trained/{dataset_id}
 export interface TrainedLineRead {
   dataset_id: number

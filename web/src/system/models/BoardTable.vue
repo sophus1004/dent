@@ -5,6 +5,7 @@
             지표(모듈이 정한 이름, 머리를 눌러 정렬) · Time · Memory([열]에서 켬, 기본은 곁 패널에서만 봄)
     아래    다른 데이터로 학습한 판 묶음(누르면 그 데이터의 순위표)
   판정이나 베이스 모델로 묶지 않는다. 다 학습하지 못한 판(실패 · 멈춤 · 학습 중)은 순위 없이 맨 아래. 줄을 누르면 pick.
+  [견주기]를 누르면 고르기 칸이 나오고 줄을 누르면 고른다(다 학습한 판 둘까지). 둘을 고르고 [견주기]를 다시 누르면 compare.
 -->
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, Check, ChevronRight, ChevronsUpDown, Database, GitCompareArrows, Settings2 } from '@lucide/vue'
@@ -36,6 +37,10 @@ const props = defineProps<{
   // 모든 판(부모 판을 찾는다, 다른 데이터셋의 판일 수도 있다)
   byId: Map<number, GraphVersionRead>
   picked: number | null
+  // 견주기를 할 수 있는지(모듈이 견주기를 줄 때) · 고르는 중인지 · 고른 판들
+  canCompare: boolean
+  comparing: boolean
+  chosen: number[]
 }>()
 
 const sort = defineModel<BoardSort>('sort', { required: true })
@@ -48,7 +53,14 @@ const base = defineModel<string | null>('base', { required: true })
 const emit = defineEmits<{
   pick: [id: number]
   group: [key: string]
+  // 견주기: 고르기 시작 · 그만, 줄 고르기, 고른 둘 견주기
+  comparing: [on: boolean]
+  choose: [id: number]
+  compare: []
 }>()
+
+// 한 번에 견주는 판 수
+const COMPARE_COUNT = 2
 
 // [열]에서 켜는 열: 열쇠 · 머리 이름
 const EXTRA_COLUMNS = [
@@ -76,7 +88,13 @@ const hasContinued = computed(() => {
 })
 const shownExtras = computed(() => EXTRA_COLUMNS.filter((column) => extras.value.includes(column.key)))
 const gridColumns = computed(() =>
-  ['32px', 'minmax(0,1fr)', ...columns.value.map(() => VALUE_WIDTH), ...shownExtras.value.map(() => VALUE_WIDTH)].join(' '),
+  [
+    ...(props.comparing ? ['18px'] : []),
+    '32px',
+    'minmax(0,1fr)',
+    ...columns.value.map(() => VALUE_WIDTH),
+    ...shownExtras.value.map(() => VALUE_WIDTH),
+  ].join(' '),
 )
 const latest = computed(() => props.group.versions[props.group.versions.length - 1] ?? null)
 const common = computed(() => commonSettings(props.group.versions))
@@ -91,6 +109,14 @@ const foldValue = computed({
 
 function groupTitle(group: DataGroup): string {
   return group.key === props.groups[0]?.key ? '데이터 · 최근' : `데이터 · ${dateTimeText(new Date(group.first).toISOString())}`
+}
+
+function onRow(version: GraphVersionRead): void {
+  if (!props.comparing) {
+    emit('pick', version.id)
+    return
+  }
+  if (version.status === 'done') emit('choose', version.id)
 }
 
 function toggleSort(column: string): void {
@@ -164,8 +190,12 @@ function foldedText(folded: GraphVersionRead[]): string {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <!-- 기능 미구현: 사용자와 함께 구현 -->
-        <Button variant="outline" size="sm" data-todo="board-compare"><GitCompareArrows />견주기</Button>
+        <template v-if="canCompare && comparing">
+          <span class="text-ui font-semibold text-accent-foreground tabular-nums">고른 판 {{ chosen.length }} / {{ COMPARE_COUNT }}</span>
+          <Button variant="quiet" size="sm" data-action="board-compare-cancel" @click="emit('comparing', false)">취소</Button>
+          <Button size="sm" :disabled="chosen.length !== COMPARE_COUNT" data-action="board-compare-run" @click="emit('compare')"><GitCompareArrows />견주기</Button>
+        </template>
+        <Button v-else-if="canCompare" variant="outline" size="sm" data-action="board-compare" @click="emit('comparing', true)"><GitCompareArrows />견주기</Button>
       </span>
     </div>
 
@@ -173,6 +203,7 @@ function foldedText(folded: GraphVersionRead[]): string {
       class="grid items-center gap-x-3 border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] text-meta font-semibold text-muted-foreground"
       :style="{ gridTemplateColumns: gridColumns, height: '30px' }"
     >
+      <span v-if="comparing" />
       <span class="text-right">#</span><span>Model</span>
       <button
         v-for="column in columns"
@@ -197,11 +228,25 @@ function foldedText(folded: GraphVersionRead[]): string {
       :key="row.version.id"
       type="button"
       class="grid w-full items-center gap-x-3 border-b px-[18px] text-left text-ui transition-colors hover:bg-muted/50"
-      :class="row.version.id === picked ? 'bg-accent/70 shadow-[inset_3px_0_0_var(--primary)]' : ''"
+      :class="
+        chosen.includes(row.version.id)
+          ? 'bg-accent/45'
+          : row.version.id === picked && !comparing ? 'bg-accent/70 shadow-[inset_3px_0_0_var(--primary)]' : ''
+      "
       :style="{ gridTemplateColumns: gridColumns, minHeight: '48px' }"
       :data-board-row="row.version.number"
-      @click="emit('pick', row.version.id)"
+      @click="onRow(row.version)"
     >
+      <span v-if="comparing" class="flex items-center">
+        <span
+          class="grid size-[15px] place-items-center rounded-[4px]"
+          :class="
+            chosen.includes(row.version.id)
+              ? 'bg-primary text-primary-foreground'
+              : row.version.status === 'done' ? 'border border-border-strong bg-card' : 'border border-border bg-muted'
+          "
+        ><Check v-if="chosen.includes(row.version.id)" class="size-3" :stroke-width="3" /></span>
+      </span>
       <span class="text-right tabular-nums text-muted-foreground">{{ row.rank ?? '—' }}</span>
       <span class="grid min-w-0 gap-0.5 py-1.5">
         <span class="flex min-w-0 items-center gap-1.5">

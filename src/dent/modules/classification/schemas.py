@@ -1320,6 +1320,64 @@ class ModelRowPageRead(BaseModel):
     offset: int
 
 
+class CompareItemRead(BaseModel):
+    """두 판이 갈렸거나 함께 틀린 평가셋 문장 하나."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    record_id: int
+    text: str
+
+    # 학습할 때의 라벨 · 앞 판이 고른 라벨 · 뒤 판이 고른 라벨
+    label: str | None
+    a_label: str | None
+    b_label: str | None
+
+
+class ModelCompareRead(BaseModel):
+    """두 판 견주기(모델 화면): 평가셋 네 칸 · 엇갈린 문장의 부호 검정 · 칸마다 문장."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # 앞 판 · 뒤 판 번호
+    a: int
+    b: int
+
+    # 두 판이 함께 예측한 평가셋 문장 수와 네 칸(둘 다 맞음 · 앞 판만 · 뒤 판만 · 둘 다 틀림)
+    eval_count: int
+    both_right: int
+    a_only: int
+    b_only: int
+    both_wrong: int
+
+    # 둘 다 틀렸는데 같은 다른 라벨을 고른 문장 수
+    same_wrong: int
+
+    # 한쪽 부호 검정 p · 우연과 가를 수 없는지
+    p: float
+    same: bool
+
+    # 칸(a_only · b_only · both_wrong)마다 문장
+    items: dict[str, list[CompareItemRead]]
+
+
+class ModelAgreementRead(BaseModel):
+    """기준 판(예: 1위)과 견준 판 하나(리더보드의 권함)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    number: int
+
+    # 이 판만 맞힘 · 기준 판만 맞힘 · 둘 다 틀림
+    won: int
+    lost: int
+    both_wrong: int
+
+    # 한쪽 부호 검정 p · 우연과 가를 수 없는지
+    p: float
+    same: bool
+
+
 class TrainedModelDetailRead(TrainedModelRead):
     """판 하나 자세히: 칸마다 확신이 큰 보기 몇 개를 더한다."""
 
