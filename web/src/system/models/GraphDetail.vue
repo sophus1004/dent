@@ -1,6 +1,7 @@
 <!--
   그래프 화면의 오른쪽 자세히: 고른 줄 하나.
-    판         머리(이름 · 쓰는 중 · 가장 좋은) · 길(베이스 모델 → … → 이 판) · 이름: 값(점수 · 부모 대비 · 학습 · 한 일 · 데이터 · 설정 · 자식 · 파일) ·
+    판         머리(이름 · 쓰는 중 · 가장 좋은) · 길(베이스 모델 → … → 이 판) ·
+               이름: 값(점수 · 지표 · 부모 대비 · 학습 · 메모리 · 한 일 · 데이터(지문) · 설정 · 자식 · 파일) ·
                [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
     베이스 모델  이름 · 출처 · 이 나무의 판 · 이어 학습 · 데이터셋
   판 기록 지우기는 이 화면에만 있다(목록 · 곁 패널은 파일만). 잠김: 학습 중 · 쓰는 판 · 이어 학습한 자식 판이 있는 판.
@@ -42,6 +43,9 @@ const emit = defineEmits<{
   changed: []
   pick: [key: string]
 }>()
+
+// 지문은 앞 몇 자만 보인다(깃 커밋처럼)
+const DATA_KEY_SHOWN = 7
 
 // 지우기 단추: 빨강 글자의 테두리 단추
 const DELETE_BUTTON_CLASS = 'text-danger-ink hover:text-danger-ink'
@@ -169,6 +173,10 @@ async function remove(): Promise<void> {
         <dl class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-graph-facts>
           <dt class="text-muted-foreground">점수</dt>
           <dd class="m-0"><b class="font-semibold tabular-nums">{{ scoreText(version.score) }}</b><span class="text-muted-foreground"> · 평가셋 {{ fmt(version.eval_count) }}</span></dd>
+          <template v-if="version.board.length > 1">
+            <dt class="text-muted-foreground">지표</dt>
+            <dd class="m-0 tabular-nums" data-graph-board>{{ version.board.map((item) => `${item.name} ${scoreText(item.value)}`).join(' · ') }}</dd>
+          </template>
           <dt class="text-muted-foreground">부모 대비</dt>
           <dd class="m-0">
             <b v-if="delta !== null" class="font-semibold tabular-nums" :class="delta >= 0 ? 'text-success-ink' : 'text-warning-ink'">{{ deltaText(delta) }}</b>
@@ -179,10 +187,17 @@ async function remove(): Promise<void> {
             <b class="font-semibold">{{ dateTimeText(version.finished_at ?? version.created_at) }}</b>
             <span class="text-muted-foreground"> · {{ [secondsText(version.seconds), version.device].filter(Boolean).join(' · ') }}</span>
           </dd>
+          <template v-if="version.peak_bytes">
+            <dt class="text-muted-foreground">메모리</dt>
+            <dd class="m-0"><b class="font-semibold tabular-nums">{{ fileSize(version.peak_bytes) }}</b><span class="text-muted-foreground"> · 장치 최대</span></dd>
+          </template>
           <dt class="text-muted-foreground">한 일</dt>
           <dd class="m-0">{{ howText(row, byKey) }}</dd>
           <dt class="text-muted-foreground">데이터</dt>
-          <dd class="m-0"><b class="font-semibold">{{ version.dataset_name }}</b><span class="text-muted-foreground"> · 문장 {{ fmt(version.train_count) }}</span></dd>
+          <dd class="m-0">
+            <b class="font-semibold">{{ version.dataset_name }}</b>
+            <span class="text-muted-foreground"> · 문장 {{ fmt(version.train_count) }}{{ version.data_key ? ` · 지문 ${version.data_key.slice(0, DATA_KEY_SHOWN)}` : '' }}</span>
+          </dd>
           <dt class="text-muted-foreground">설정</dt>
           <dd class="m-0 font-semibold">{{ settingsText(version.settings) }}</dd>
           <dt class="text-muted-foreground">자식</dt>

@@ -501,6 +501,12 @@ export interface ModelCatalogRead {
 }
 
 // 학습한 모델의 판 하나
+// 리더보드 지표 하나(모듈이 정한 이름 · 값)
+export interface BoardValueRead {
+  name: string
+  value: number
+}
+
 export interface TrainedVersionRead {
   number: number
   status: string
@@ -517,6 +523,12 @@ export interface TrainedVersionRead {
   // 학습 설정(lr · epochs · batch · max_len · folds …)
   settings: Record<string, unknown>
   seconds: number | null
+  // 장치의 최대 메모리(바이트)
+  peak_bytes: number | null
+  // 리더보드 지표(모듈이 정한 차례). 다 학습하지 못했으면 빈 목록
+  board: BoardValueRead[]
+  // 학습 · 평가 데이터 지문. 같으면 같은 데이터로 학습한 판
+  data_key: string | null
   size_bytes: number
   has_files: boolean
   run_id: number | null

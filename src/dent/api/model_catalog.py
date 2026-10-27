@@ -5,7 +5,7 @@
 그래프: 모든 판과 베이스 모델. 판 기록 지우기는 그래프 화면만 쓴다(끝 판만, 파일을 지워도 판은 그래프에 남는다).
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,7 @@ from dent.system import model_catalog as catalog_service
 from dent.system.config import get_settings
 from dent.system.db import get_db
 from dent.system.schemas import (
+    BoardValueRead,
     CleanupCreate,
     CleanupGroupRead,
     CleanupItemRead,
@@ -191,7 +192,9 @@ def _graph_version_read(version: catalog_service.GraphVersion) -> GraphVersionRe
 
 def _version_read(version: catalog_service.TrainedVersion) -> TrainedVersionRead:
     model = version.model
-    seconds = (model.metrics or {}).get("seconds")
+    metrics = model.metrics or {}
+    seconds = metrics.get("seconds")
+    peak_bytes = metrics.get("peak_bytes")
     return TrainedVersionRead(
         number=model.number,
         status=model.status,
@@ -205,9 +208,25 @@ def _version_read(version: catalog_service.TrainedVersion) -> TrainedVersionRead
         eval_count=model.eval_count,
         settings=model.settings or {},
         seconds=float(seconds) if isinstance(seconds, (int, float)) else None,
+        peak_bytes=int(peak_bytes) if isinstance(peak_bytes, (int, float)) else None,
+        board=_board_read(metrics.get("board")),
+        data_key=model.data_key,
         size_bytes=version.size_bytes,
         has_files=model.folder is not None,
         run_id=model.run_id,
         created_at=model.created_at,
         finished_at=model.finished_at,
     )
+
+
+def _board_read(board: Any) -> list[BoardValueRead]:
+    """metrics.board에서 이름 · 값이 맞는 칸만(모양이 다른 칸은 건너뛴다)."""
+    if not isinstance(board, list):
+        return []
+    return [
+        BoardValueRead(name=item["name"], value=float(item["value"]))
+        for item in board
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and isinstance(item.get("value"), (int, float))
+    ]

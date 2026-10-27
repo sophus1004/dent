@@ -1,0 +1,189 @@
+// 리더보드(그래프 화면의 데이터셋 보기): 같은 데이터(지문)로 학습한 판들을 지표 순서대로 한 줄씩 세운다.
+// 판정이나 베이스 모델로 묶지 않는다. 다 학습하지 못한 판(실패 · 멈춤 · 학습 중)은 순위 없이 맨 아래.
+// 지문이 없는 판(지문을 적기 전에 끝난 판)은 그보다 먼저 만든 가장 가까운 판의 데이터로 둔다.
+import type { GraphRead, GraphVersionRead } from '@/system/types'
+
+export type SortDir = 'desc' | 'asc'
+
+export interface BoardSort {
+  // 정렬할 지표 이름(열 이름)
+  column: string
+  dir: SortDir
+}
+
+export interface DatasetChoice {
+  id: number
+  name: string
+  versions: number
+  // 가장 최근 판의 때(ms)
+  latest: number
+}
+
+export interface DataGroup {
+  // 데이터 지문(모르면 'none')
+  key: string
+  // 판들, 만든 차례대로
+  versions: GraphVersionRead[]
+  // 첫 판 · 마지막 판의 때(ms)
+  first: number
+  last: number
+  // 가장 좋은 점수(모듈의 주 지표)
+  best: number | null
+}
+
+export interface BoardRow {
+  version: GraphVersionRead
+  // 순위(같은 값은 같은 순위). 다 학습하지 못했으면 null
+  rank: number | null
+  // 접어서 이 줄에 넣은 이어 학습 판들
+  folded: GraphVersionRead[]
+}
+
+export interface SettingPart {
+  text: string
+  // 자동과 다른 값(이어 학습이면 부모 판과 다른 값)
+  strong: boolean
+}
+
+// 지문을 모르는 데이터 묶음의 열쇠
+const UNKNOWN_KEY = 'none'
+
+// 모듈이 지표를 적지 않았을 때의 열(판 점수 하나)
+const SCORE_COLUMN = 'Score'
+
+// 둘째 줄에 적는 설정: 열쇠 · 이름
+const SETTING_NAMES: [string, string][] = [
+  ['lr', '학습률'],
+  ['epochs', '에폭'],
+  ['batch', '배치'],
+]
+
+function timeOf(version: GraphVersionRead): number {
+  return Date.parse(version.created_at)
+}
+
+/** 판이 있는 데이터셋들, 가장 최근에 학습한 것부터. */
+export function datasetChoices(data: GraphRead): DatasetChoice[] {
+  const map = new Map<number, DatasetChoice>()
+  for (const version of data.versions) {
+    const item = map.get(version.dataset_id) ?? { id: version.dataset_id, name: version.dataset_name, versions: 0, latest: 0 }
+    item.versions += 1
+    item.latest = Math.max(item.latest, timeOf(version))
+    map.set(version.dataset_id, item)
+  }
+  return [...map.values()].sort((a, b) => b.latest - a.latest || a.name.localeCompare(b.name))
+}
+
+/** 데이터셋 하나의 판을 데이터 지문으로 묶는다. 가장 최근 묶음부터. */
+export function dataGroups(versions: GraphVersionRead[]): DataGroup[] {
+  const ordered = [...versions].sort((a, b) => timeOf(a) - timeOf(b) || a.number - b.number)
+  const groups = new Map<string, GraphVersionRead[]>()
+  let previous: string | null = null
+  for (const version of ordered) {
+    const key: string = version.data_key ?? previous ?? UNKNOWN_KEY
+    groups.set(key, [...(groups.get(key) ?? []), version])
+    previous = key
+  }
+  return [...groups]
+    .map(([key, members]) => {
+      const scores = members.flatMap((member) => (member.score !== null && member.status === 'done' ? [member.score] : []))
+      return {
+        key,
+        versions: members,
+        first: timeOf(members[0] as GraphVersionRead),
+        last: Math.max(...members.map(timeOf)),
+        best: scores.length ? Math.max(...scores) : null,
+      }
+    })
+    .sort((a, b) => b.last - a.last)
+}
+
+/** 열 이름들: 지표가 있는 판에서 처음 나온 차례대로. 지표가 없으면 판 점수 하나. */
+export function boardColumns(versions: GraphVersionRead[]): string[] {
+  const names: string[] = []
+  for (const version of versions) {
+    for (const item of version.board) if (!names.includes(item.name)) names.push(item.name)
+  }
+  return names.length ? names : [SCORE_COLUMN]
+}
+
+/** 판 하나의 지표 값. 없으면 null. */
+export function valueOf(version: GraphVersionRead, column: string): number | null {
+  if (column === SCORE_COLUMN) return version.score
+  return version.board.find((item) => item.name === column)?.value ?? null
+}
+
+/** 기본 정렬: 마지막 열(모듈의 주 지표, 분류는 F1) 큰 것부터. */
+export function defaultSort(columns: string[]): BoardSort {
+  return { column: columns[columns.length - 1] ?? '', dir: 'desc' }
+}
+
+/** 리더보드 줄: 정렬한 지표 순서대로, 순위가 없는 판은 맨 아래(새것부터). fold면 이어 학습 판을 부모 줄에 접는다. */
+export function boardRows(group: DataGroup, sort: BoardSort, fold: boolean): BoardRow[] {
+  const inGroup = new Map(group.versions.map((version) => [version.id, version]))
+  // 접을 때는 같은 데이터 안의 가장 위 조상 줄에 넣는다
+  const topOf = (version: GraphVersionRead): GraphVersionRead => {
+    let current = version
+    const seen = new Set([version.id])
+    while (current.parent_id !== null && inGroup.has(current.parent_id) && !seen.has(current.parent_id)) {
+      seen.add(current.parent_id)
+      current = inGroup.get(current.parent_id) as GraphVersionRead
+    }
+    return current
+  }
+  const folded = new Map<number, GraphVersionRead[]>()
+  const shown = group.versions.filter((version) => {
+    const top = fold ? topOf(version) : version
+    if (top.id === version.id) return true
+    folded.set(top.id, [...(folded.get(top.id) ?? []), version])
+    return false
+  })
+  const sign = sort.dir === 'desc' ? 1 : -1
+  const ranked = shown
+    .filter((version) => version.status === 'done' && valueOf(version, sort.column) !== null)
+    .sort((a, b) => sign * ((valueOf(b, sort.column) as number) - (valueOf(a, sort.column) as number)) || a.number - b.number)
+  const rest = shown.filter((version) => !ranked.includes(version)).sort((a, b) => b.number - a.number)
+  return [
+    ...ranked.map((version) => {
+      const value = valueOf(version, sort.column) as number
+      const better = ranked.filter((other) => sign * ((valueOf(other, sort.column) as number) - value) > 0).length
+      return { version, rank: better + 1, folded: folded.get(version.id) ?? [] }
+    }),
+    ...rest.map((version) => ({ version, rank: null, folded: folded.get(version.id) ?? [] })),
+  ]
+}
+
+function settingValue(key: string, value: unknown): string {
+  if (typeof value !== 'number') return '—'
+  // 학습률은 학습 준비 화면과 같은 지수 모양(2e-5)
+  return key === 'lr' ? value.toExponential(0) : String(value)
+}
+
+/** 둘째 줄의 설정 값들. 진하게: 이어 학습이면 부모 판과 다른 값, 처음부터면 사람이 직접 정한 값(자동과 다름). */
+export function settingParts(version: GraphVersionRead, parent: GraphVersionRead | null): SettingPart[] {
+  const manual = Array.isArray(version.settings.manual) ? (version.settings.manual as unknown[]) : []
+  return SETTING_NAMES.filter(([key]) => key in version.settings).map(([key, name]) => ({
+    text: `${name} ${settingValue(key, version.settings[key])}`,
+    strong: parent ? parent.settings[key] !== version.settings[key] : manual.includes(key),
+  }))
+}
+
+/** 모든 판이 같은 설정 한 줄: '최대 길이 48토큰 · 5폴드' (판마다 다른 칸은 뺀다). */
+export function commonSettings(versions: GraphVersionRead[]): string {
+  const same = (key: string): number | null => {
+    const values = new Set(versions.map((version) => version.settings[key]))
+    const [only] = [...values]
+    return values.size === 1 && typeof only === 'number' ? only : null
+  }
+  const parts: string[] = []
+  const maxLen = same('max_len')
+  if (maxLen !== null) parts.push(`최대 길이 ${maxLen}토큰`)
+  const folds = same('folds')
+  if (folds !== null) parts.push(`K-Fold ${folds}폴드`)
+  return parts.join(' · ')
+}
+
+/** 베이스 모델 짧은 이름: 'BAAI/bge-m3' → 'bge-m3'. */
+export function shortBase(name: string): string {
+  return name.split('/').pop() ?? name
+}

@@ -1195,6 +1195,9 @@ class TrainingLoop:
             settings=settings,
             train_count=pool_count,
             eval_count=len(rows) - pool_count,
+            data_key=training_service.data_key(
+                (row.record_id, row.label_id, row.split < 0) for row in rows
+            ),
             started_at=datetime.now(UTC),
         )
         self.db.add(model)
@@ -1844,11 +1847,30 @@ def _metrics(
     return {
         "accuracy": round(accuracy, 4),
         "macro_f1": round(float(np.mean(f1s)) if f1s else 0.0, 4),
+        "board": board_of(accuracy, per_label),
         "pool_accuracy": round(pool_accuracy, 4),
         "per_label": per_label,
         "confusions": confusions,
         "lack": lack,
     }
+
+
+def board_of(accuracy: float, per_label: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """리더보드 지표(모델 화면이 이 차례로 보인다): Accuracy · 매크로 Precision · Recall · F1.
+
+    매크로 평균은 평가셋에 있는 라벨만 센다(매크로 F1과 같은 기준).
+    """
+    present = [item for item in per_label if item["support"]]
+
+    def mean(key: str) -> float:
+        return round(float(np.mean([item[key] for item in present])) if present else 0.0, 4)
+
+    return [
+        {"name": "Accuracy", "value": round(accuracy, 4)},
+        {"name": "Precision", "value": mean("precision")},
+        {"name": "Recall", "value": mean("recall")},
+        {"name": "F1", "value": mean("f1")},
+    ]
 
 
 def sign_test_p(right: int, wrong: int) -> float:

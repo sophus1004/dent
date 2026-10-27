@@ -1,6 +1,8 @@
 <!--
   모델 그래프 (#/models/graph?tree=…&pick=…): 베이스 모델(나무) 하나에서 가중치를 이어받은 판들을 깃 그래프처럼 넓게 본다.
   깃에서 저장소를 고르듯 나무를 하나 골라 본다(모든 나무를 한꺼번에 보지 않는다). 곁 패널의 [그래프 보기]로 들어온다.
+  머리의 [베이스 모델 | 데이터셋]으로 기준을 바꾼다. 데이터셋 기준(?view=data&dataset=…&data=…)은 같은 데이터로 학습한 판들의
+  리더보드(BoardTable)다: 판정 · 모델로 묶지 않고 지표 순서대로 한 줄씩, 줄을 누르면 같은 자세히(GraphDetail).
     틀      열려 있는 동안 사이드바는 아이콘 줄로 접힌다(넓게 쓰는 화면, layout/rail.ts의 useWideScreen)
     위      [← 모델] 그래프 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
     거르기  데이터셋 · 찾기 · [초점](고른 판의 조상 · 자손만) · [접기](처음부터 학습한 끝 판을 데이터셋마다 한 줄로) · [견주기]
@@ -12,7 +14,7 @@
 <script setup lang="ts">
 import { ArrowLeft, Box, Check, ChevronDown, Crosshair, FoldVertical, GitCompareArrows, GitFork, Search } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { getGraph } from '@/system/api'
@@ -20,6 +22,8 @@ import { fmt } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import { useWideScreen } from '@/system/layout/rail'
+import { type BoardSort, boardColumns, dataGroups, datasetChoices, defaultSort } from '@/system/models/board'
+import BoardTable from '@/system/models/BoardTable.vue'
 import {
   ancestorsOf,
   assignLanes,
@@ -37,6 +41,7 @@ import { Button } from '@/system/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/system/ui/dropdown-menu'
 import { Input } from '@/system/ui/input'
 import { NativeSelect } from '@/system/ui/native-select'
+import { Segmented } from '@/system/ui/segmented'
 import { Skeleton } from '@/system/ui/skeleton'
 
 useWideScreen()
@@ -54,6 +59,18 @@ const expanded = ref<Set<string>>(new Set())
 let controller: AbortController | null = null
 
 const picked = computed(() => (typeof route.query.pick === 'string' ? route.query.pick : null))
+
+// 기준: graph(베이스 모델, 깃 그래프) · data(데이터셋, 리더보드)
+const VIEW_OPTIONS = [
+  { value: 'graph', label: '베이스 모델' },
+  { value: 'data', label: '데이터셋' },
+]
+const view = computed({
+  get: () => (route.query.view === 'data' ? 'data' : 'graph'),
+  set: (value: string) => {
+    void router.replace({ query: { ...route.query, view: value === 'data' ? 'data' : undefined } })
+  },
+})
 
 const rows = computed(() => (data.value ? buildRows(data.value, picked.value, expanded.value, folding.value) : []))
 const byKey = computed(() => rowMap(rows.value))
@@ -131,6 +148,72 @@ function toggleFolding(): void {
   expanded.value = new Set()
 }
 
+// ---------- 데이터셋 기준(리더보드) ----------
+
+// 자세히는 접지 않은 모든 판의 줄에서 찾는다(그래프의 접힌 줄과 상관없이)
+const allRows = computed(() => (data.value ? buildRows(data.value, picked.value, new Set(), false) : []))
+const allByKey = computed(() => rowMap(allRows.value))
+const byId = computed(() => new Map((data.value?.versions ?? []).map((version) => [version.id, version])))
+const choices = computed(() => (data.value ? datasetChoices(data.value) : []))
+// 보는 데이터셋: ?dataset= → 고른 판의 데이터셋 → 가장 최근에 학습한 데이터셋
+const boardDatasetId = computed(() => {
+  const asked = Number(route.query.dataset)
+  if (choices.value.some((choice) => choice.id === asked)) return asked
+  return allByKey.value.get(picked.value ?? '')?.version?.dataset_id ?? choices.value[0]?.id ?? null
+})
+const boardChoice = computed(() => choices.value.find((choice) => choice.id === boardDatasetId.value) ?? null)
+const groups = computed(() => dataGroups((data.value?.versions ?? []).filter((version) => version.dataset_id === boardDatasetId.value)))
+// 보는 데이터 묶음: ?data= → 고른 판의 묶음 → 가장 최근 묶음
+const group = computed(() => {
+  const asked = typeof route.query.data === 'string' ? route.query.data : null
+  const pickedId = allByKey.value.get(picked.value ?? '')?.version?.id
+  return (
+    groups.value.find((item) => item.key === asked) ??
+    groups.value.find((item) => item.versions.some((version) => version.id === pickedId)) ??
+    groups.value[0] ??
+    null
+  )
+})
+const sort = ref<BoardSort>({ column: '', dir: 'desc' })
+const fold = ref(false)
+const extras = ref<string[]>([])
+const base = ref<string | null>(null)
+// 데이터셋 · 데이터를 바꾸면 정렬은 그 데이터의 주 지표로, 베이스 모델 거르기는 비운다
+watch(
+  () => group.value?.key,
+  () => {
+    const columns = group.value ? boardColumns(group.value.versions) : []
+    if (!columns.includes(sort.value.column)) sort.value = defaultSort(columns)
+    base.value = null
+  },
+  { immediate: true },
+)
+const boardPicked = computed(() => {
+  const row = allByKey.value.get(picked.value ?? '')
+  return row?.version && row.version.dataset_id === boardDatasetId.value ? row : null
+})
+
+function boardText(choice: { versions: number }): string {
+  const versions = (data.value?.versions ?? []).filter((version) => version.dataset_id === boardDatasetId.value)
+  const used = versions.find((version) => version.is_used)
+  return [
+    `판 ${fmt(choice.versions)}`,
+    `데이터 ${fmt(groups.value.length)}`,
+    `베이스 모델 ${fmt(new Set(versions.map((version) => version.base_model)).size)}`,
+    used ? `쓰는 판 #${used.number}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+function chooseDataset(id: number): void {
+  void router.replace({ query: { view: 'data', dataset: String(id), pick: undefined } })
+}
+
+function chooseGroup(key: string): void {
+  void router.replace({ query: { ...route.query, data: key, pick: undefined } })
+}
+
 async function load(): Promise<void> {
   controller?.abort()
   controller = new AbortController()
@@ -138,7 +221,7 @@ async function load(): Promise<void> {
     data.value = await getGraph(controller.signal)
     error.value = null
     // 지운 판을 고르고 있었으면 고르기를 푼다
-    if (picked.value && !rows.value.some((row) => row.key === picked.value)) pick(null)
+    if (picked.value && !allRows.value.some((row) => row.key === picked.value)) pick(null)
   } catch (failure) {
     if (!isAbortError(failure)) error.value = errorMessage(failure)
   }
@@ -153,7 +236,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 
 <template>
   <TopBar :crumbs="[{ label: '모델', icon: Box, to: '/models' }, { label: '그래프' }]">
-    <span class="text-meta text-muted-foreground">선 = 가중치를 이어받음 · 합쳐지는 선 없음</span>
+    <span class="text-meta text-muted-foreground">{{ view === 'data' ? '같은 데이터로 학습한 판 · 지표 순' : '선 = 가중치를 이어받음 · 합쳐지는 선 없음' }}</span>
   </TopBar>
 
   <div class="flex flex-1 items-start">
@@ -163,7 +246,30 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
           <RouterLink :to="backLink"><ArrowLeft />모델</RouterLink>
         </Button>
         <b class="text-title font-semibold">그래프</b>
-        <DropdownMenu v-if="tree">
+        <Segmented v-model="view" :options="VIEW_OPTIONS" label="그래프 기준" data-action="graph-view" />
+        <template v-if="view === 'data'">
+          <DropdownMenu v-if="boardChoice">
+            <DropdownMenuTrigger as-child>
+              <Button variant="outline" class="max-w-full" data-action="board-dataset" aria-label="데이터셋 고르기">
+                <span class="text-muted-foreground">데이터셋</span>
+                <b class="truncate font-semibold">{{ boardChoice.name }}</b>
+                <ChevronDown class="text-muted-foreground" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" class="max-h-80 min-w-64 overflow-y-auto">
+              <DropdownMenuLabel>데이터셋</DropdownMenuLabel>
+              <DropdownMenuItem v-for="choice in choices" :key="choice.id" class="h-auto items-start py-1.5" :data-dataset="choice.id" @select="chooseDataset(choice.id)">
+                <Check class="mt-0.5 size-3.5 shrink-0" :class="choice.id === boardDatasetId ? 'text-primary' : 'invisible'" />
+                <span class="grid min-w-0 gap-0.5">
+                  <b class="truncate font-semibold">{{ choice.name }}</b>
+                  <span class="text-meta text-muted-foreground">판 {{ fmt(choice.versions) }}</span>
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <span v-if="boardChoice" class="text-ui text-muted-foreground">{{ boardText(boardChoice) }}</span>
+        </template>
+        <DropdownMenu v-else-if="tree">
           <DropdownMenuTrigger as-child>
             <Button variant="outline" class="max-w-full" data-action="graph-tree" aria-label="베이스 모델 고르기">
               <span class="text-muted-foreground">베이스</span>
@@ -185,10 +291,10 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span v-if="treeInfo" class="text-ui text-muted-foreground">{{ treeText(treeInfo) }} · 쓰는 판 {{ fmt(treeInfo.used) }}</span>
+        <span v-if="treeInfo && view === 'graph'" class="text-ui text-muted-foreground">{{ treeText(treeInfo) }} · 쓰는 판 {{ fmt(treeInfo.used) }}</span>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2" data-graph-filters>
+      <div v-if="view === 'graph'" class="flex flex-wrap items-center gap-2" data-graph-filters>
         <NativeSelect v-model="datasetId" class="w-48" aria-label="데이터셋">
           <option :value="null">데이터셋 전체</option>
           <option v-for="[id, name] in datasets" :key="id" :value="String(id)">{{ name }}</option>
@@ -227,6 +333,21 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       <div v-else-if="data.versions.length === 0" class="card flex items-center gap-2.5 px-[18px] py-5 text-ui" data-graph-empty>
         <GitFork class="size-5 text-muted-foreground" /><b class="font-semibold">학습한 판 없음</b>
       </div>
+      <template v-else-if="view === 'data'">
+        <BoardTable
+          v-if="group"
+          v-model:sort="sort"
+          v-model:fold="fold"
+          v-model:extras="extras"
+          v-model:base="base"
+          :group="group"
+          :groups="groups"
+          :by-id="byId"
+          :picked="boardPicked?.version?.id ?? null"
+          @pick="(id) => onPick(versionKey(id))"
+          @group="chooseGroup"
+        />
+      </template>
       <template v-else>
         <div v-if="shown.length === 0" class="card p-6 text-center text-ui text-muted-foreground">맞는 판 없음</div>
         <GraphTable
@@ -253,7 +374,19 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
     </div>
 
     <GraphDetail
-      v-if="pickedRow && data && pickedRow.kind !== 'group'"
+      v-if="view === 'data' && boardPicked && data"
+      :key="`board-${boardPicked.key}`"
+      :row="boardPicked"
+      :rows="allRows"
+      :by-key="allByKey"
+      :roots="data.roots"
+      :busy="boardPicked.version !== null && data.busy_dataset_ids.includes(boardPicked.version.dataset_id)"
+      @close="pick(null)"
+      @changed="load"
+      @pick="pick"
+    />
+    <GraphDetail
+      v-else-if="view === 'graph' && pickedRow && data && pickedRow.kind !== 'group'"
       :key="pickedRow.key"
       :row="pickedRow"
       :rows="rows"

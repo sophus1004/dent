@@ -1,4 +1,5 @@
-"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기 · 그래프(판 기록은 끝 판만), 규칙 위반(404 · 409 · 422)."""
+"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기 · 그래프(판 기록은 끝 판만 · 리더보드 지표 · 데이터 지문),
+규칙 위반(404 · 409 · 422)."""
 
 from fastapi import status
 
@@ -165,6 +166,26 @@ async def test_get_graph_returns_roots_and_versions_with_parents(client, db_sess
     assert body["busy_dataset_ids"] == []
     for dataset in (customer, consult):
         training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_get_graph_returns_board_memory_and_data_key_of_each_version(client, db_session):
+    # 준비: 분류 학습이 적은 지표 · 최대 메모리 · 데이터 지문
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.95, True, False)])
+    model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
+    board = [{"name": "Accuracy", "value": 0.96}, {"name": "F1", "value": 0.95}, {"name": "깨짐"}]
+    model.metrics = {"board": board, "peak_bytes": 8_200_000_000, "seconds": 372.0}
+    model.data_key = "7c1e0a9b3d2f4e5a"
+    await db_session.commit()
+
+    # 실행
+    response = await client.get(f"{API}/graph")
+
+    # 확인: 모양이 맞지 않는 지표 칸은 건너뛴다
+    assert response.status_code == status.HTTP_200_OK
+    version = response.json()["versions"][0]
+    assert version["board"] == [{"name": "Accuracy", "value": 0.96}, {"name": "F1", "value": 0.95}]
+    assert (version["peak_bytes"], version["seconds"]) == (8_200_000_000, 372.0)
+    assert version["data_key"] == "7c1e0a9b3d2f4e5a"
 
 
 async def test_delete_version_removes_an_end_version_from_the_graph(client, db_session):

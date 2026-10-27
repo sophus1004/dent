@@ -768,6 +768,14 @@ class ModelCatalogRead(BaseModel):
     cleanable_bytes: int
 
 
+class BoardValueRead(BaseModel):
+    """리더보드 지표 하나(모듈이 정한 이름 · 값)."""
+
+    # 지표 이름(열 이름, 예: Accuracy · F1) · 평가셋 값
+    name: str
+    value: float
+
+
 class TrainedVersionRead(BaseModel):
     """학습한 모델의 판 하나."""
 
@@ -789,9 +797,16 @@ class TrainedVersionRead(BaseModel):
     train_count: int
     eval_count: int
 
-    # 학습 설정(학습률 · 에폭 · 배치 · 최대 길이 · 폴드 …)과 걸린 초
+    # 학습 설정(학습률 · 에폭 · 배치 · 최대 길이 · 폴드 …)과 걸린 초 · 장치의 최대 메모리(바이트)
     settings: dict[str, Any]
     seconds: float | None
+    peak_bytes: int | None
+
+    # 리더보드 지표(모듈이 정한 차례). 다 학습하지 못했으면 빈 목록
+    board: list[BoardValueRead]
+
+    # 학습 · 평가 데이터 지문. 같으면 같은 데이터로 학습한 판이다. 모르면 None
+    data_key: str | None
 
     # 파일 크기(바이트). 파일을 지웠으면 0 · 파일이 있는지
     size_bytes: int

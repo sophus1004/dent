@@ -8,6 +8,7 @@
 메모리 확인(probe)은 배치가 DENT_FAKE_PROBE_MAX_BATCH보다 크면 모자람(ok false)을 낸다.
 """
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -15,6 +16,8 @@ from typing import Any
 
 import httpx
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi import status
 from sqlalchemy import select
 
@@ -25,6 +28,7 @@ from dent.system import connections as connections_service
 from dent.system import helper as helper_service
 from dent.system import jobs
 from dent.system import training as system_training
+from dent.system.checks import ALEMBIC_INI
 from dent.system.config import get_settings
 from dent.system.devices import Device
 from dent.system.models import (
@@ -34,6 +38,7 @@ from dent.system.models import (
     HelperRun,
     HelperRunStatus,
     JobStatus,
+    TrainedModel,
     TrainingStatus,
 )
 from tests.modules.classification.helpers import Row
@@ -305,6 +310,92 @@ async def test_once_training_makes_one_model_without_fixing(
     assert models[0].metrics["counts"]["unsure"] > 0
     assert models[0].score is not None
     assert models[0].metrics["per_label"]
+
+
+async def test_training_records_the_board_and_the_data_key_of_its_predictions(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    run_id = await _start(client, made.dataset.id, mode="once")
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 지표는 리더보드 차례로, F1은 판 점수와 같고, 지문은 남긴 예측(학습할 때 라벨 · 분할)으로 다시 세어도 같다
+    model = (await system_training.list_models(db_session, dataset_id=made.dataset.id))[0]
+    board = model.metrics["board"]
+    assert [item["name"] for item in board] == ["Accuracy", "Precision", "Recall", "F1"]
+    assert board[-1]["value"] == model.score
+    predictions = await db_session.execute(
+        select(ModelPrediction.record_id, ModelPrediction.label_id, ModelPrediction.in_eval).where(
+            ModelPrediction.model_id == model.id
+        )
+    )
+    assert model.data_key == system_training.data_key([tuple(row) for row in predictions])
+
+
+async def test_migration_fills_the_board_and_data_key_of_versions_trained_before(
+    db_session, make_dataset
+):
+    # 준비: 지표 · 지문을 적기 전에 학습한 판(라벨별 지표와 문장마다 예측만 있음, 셋째 라벨은 평가셋에 없음)
+    made = await make_dataset("학습", ROWS)
+    records = list(
+        await db_session.scalars(
+            select(Record).where(Record.dataset_id == made.dataset.id).order_by(Record.id)
+        )
+    )
+    per_label = [
+        {"precision": 1.0, "recall": 0.5, "f1": 0.6667, "support": 2},
+        {"precision": 0.5, "recall": 1.0, "f1": 0.6667, "support": 1},
+        {"precision": 0.0, "recall": 0.0, "f1": 0.0, "support": 0},
+    ]
+    model = TrainedModel(
+        dataset_id=made.dataset.id,
+        module="classification",
+        number=1,
+        status=TrainingStatus.DONE,
+        base_model="BAAI/bge-m3",
+        device="cpu",
+        score=0.6667,
+        metrics={"accuracy": 0.75, "macro_f1": 0.6667, "per_label": per_label},
+    )
+    db_session.add(model)
+    await db_session.flush()
+    db_session.add_all(
+        ModelPrediction(
+            model_id=model.id,
+            record_id=record.id,
+            in_eval=index == 0,
+            label_id=record.label_id,
+            predicted_label_id=record.label_id,
+            predicted_prob=0.9,
+            label_prob=0.9,
+        )
+        for index, record in enumerate(records)
+    )
+    await db_session.commit()
+    expected_key = system_training.data_key(
+        (record.id, record.label_id, index == 0) for index, record in enumerate(records)
+    )
+    dataset_id = made.dataset.id
+    config = Config(str(ALEMBIC_INI))
+
+    # 실행: 지문 칸이 없던 판으로 내렸다가 다시 올린다(alembic은 제 이벤트 루프를 돌려 스레드에서 부른다)
+    await asyncio.to_thread(command.downgrade, config, "0030")
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    # 확인: 매크로 평균은 평가셋에 있는 라벨만 센다
+    db_session.expire_all()
+    filled = await system_training.get_model(db_session, dataset_id=dataset_id, number=1)
+    assert filled.data_key == expected_key
+    assert filled.metrics["board"] == [
+        {"name": "Accuracy", "value": 0.75},
+        {"name": "Precision", "value": 0.75},
+        {"name": "Recall", "value": 0.75},
+        {"name": "F1", "value": 0.6667},
+    ]
 
 
 async def test_manual_settings_reach_the_trainer_and_the_model_record(

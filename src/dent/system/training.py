@@ -11,12 +11,13 @@
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import shutil
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,13 @@ from dent.system import devices as devices_service
 from dent.system import embedded_models
 from dent.system.config import Settings
 from dent.system.exceptions import ExternalServiceError, NotFoundError
-from dent.system.models import ConnectionRole, Dataset, TrainedModel, TrainingStatus
+from dent.system.models import (
+    DATA_KEY_LENGTH,
+    ConnectionRole,
+    Dataset,
+    TrainedModel,
+    TrainingStatus,
+)
 
 logger = logging.getLogger("dent.training")
 
@@ -221,6 +228,18 @@ def device_fits(
 def model_folder(settings: Settings, *, dataset_id: int, number: int) -> Path:
     """모델 판의 파일 폴더 (storage/models/trained/<데이터셋>/<번호>)."""
     return settings.embedded_models_path / TRAINED_DIR_NAME / str(dataset_id) / str(number)
+
+
+def data_key(rows: Iterable[tuple[int, int | None, bool]]) -> str:
+    """학습 · 평가 데이터 지문: (항목 번호, 정답 번호, 평가셋인지)를 항목 번호 순으로 이은 sha256의 앞자리.
+
+    항목 · 정답 · 분할이 모두 같아야 같은 지문이다(차례는 상관없다). 정답이 지워졌으면 빈 칸으로 센다.
+    """
+    lines = (
+        f"{item}:{'' if answer is None else answer}:{1 if is_eval else 0}"
+        for item, answer, is_eval in sorted(rows, key=lambda row: row[0])
+    )
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:DATA_KEY_LENGTH]
 
 
 def remove_dataset_models(settings: Settings, *, dataset_id: int) -> None:

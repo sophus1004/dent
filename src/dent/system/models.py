@@ -71,6 +71,9 @@ UPLOAD_ID_LENGTH = 32
 # sha256을 16진수로 쓴 길이
 SHA256_HEX_LENGTH = 64
 
+# 학습 · 평가 데이터 지문의 길이(sha256 16진수 앞자리). 64비트라 한 데이터셋의 판끼리 겹칠 일이 없다.
+DATA_KEY_LENGTH = 16
+
 # 작업 실행기 수의 범위(번호는 1부터 MAX_WORKERS까지). 화면에서 고르는 실행기 수의 범위와 같다.
 MIN_WORKERS = 1
 MAX_WORKERS = 8
@@ -752,12 +755,17 @@ class TrainedModel(Base):
     # 학습 도우미가 정한 설정 (에폭 · 배치 · 학습률 · 최대 길이 · 폴드 수 · 씨앗 …)
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
-    # 잰 것 (모듈이 정한다). 예: 분류는 F1 · 정확도 · 라벨별 · 헷갈린 쌍 · 손실 곡선 · 틀린 것 수
+    # 잰 것 (모듈이 정한다). 예: 분류는 F1 · 정확도 · 라벨별 · 헷갈린 쌍 · 손실 곡선 · 틀린 것 수.
+    # 모델 화면이 읽는 칸: board(리더보드 지표 [{name, value}], 보일 차례) · seconds(걸린 초) · peak_bytes(최대 메모리)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
     # 학습에 쓴 줄 수 · 잠근 평가셋 줄 수
     train_count: Mapped[int] = mapped_column(Integer, server_default="0")
     eval_count: Mapped[int] = mapped_column(Integer, server_default="0")
+
+    # 학습 · 평가 데이터 지문(모듈이 training.data_key로 적는다). 같으면 같은 데이터로 학습한 판이라
+    # 리더보드는 지문이 같은 판끼리만 순위를 매긴다. 지문을 적기 전에 실패한 판이면 None.
+    data_key: Mapped[str | None] = mapped_column(String(DATA_KEY_LENGTH))
 
     # 평가셋 점수 (모듈이 정한 주 지표, 예: 분류는 매크로 F1). 모델끼리 견주는 값이다.
     score: Mapped[float | None] = mapped_column(Float)

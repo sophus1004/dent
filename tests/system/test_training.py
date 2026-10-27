@@ -1,6 +1,6 @@
 """학습의 바탕 테스트: 장치 맞음 · 권함, 학습 프로세스 띄우기
 (진행 넘기기 · 결과 읽기 · 실패 까닭 · 멈추면 프로세스 끝내기), 바탕 모델 폴더 찾기, 지운 데이터셋의 모델 파일 정리,
-판 번호 매기기(마지막 번호 뒤로 · 데이터셋 수정 시각은 그대로).
+판 번호 매기기(마지막 번호 뒤로 · 데이터셋 수정 시각은 그대로), 학습 · 평가 데이터 지문.
 
 학습 프로세스는 PyTorch 없이 도는 가짜 파이썬 글(-c)로 바꿔 잰다.
 """
@@ -242,3 +242,30 @@ async def test_next_number_continues_after_the_last_number_and_keeps_the_dataset
     assert (first, second) == (4, 5)
     stamp = await db_session.scalar(select(Dataset.updated_at).where(Dataset.id == dataset.id))
     assert stamp == updated_at
+
+
+# ---------- 데이터 지문 ----------
+
+
+def test_data_key_is_the_same_for_the_same_rows_in_any_order():
+    # 준비
+    rows = [(3, 7, False), (1, 7, True), (2, 8, False)]
+
+    # 실행
+    key = training.data_key(rows)
+
+    # 확인
+    assert key == training.data_key(list(reversed(rows)))
+    assert len(key) == 16
+
+
+def test_data_key_changes_when_a_label_or_the_split_changes():
+    # 준비
+    rows = [(1, 7, True), (2, 8, False)]
+
+    # 실행
+    relabeled = training.data_key([(1, 7, True), (2, 7, False)])
+    moved = training.data_key([(1, 7, False), (2, 8, False)])
+
+    # 확인
+    assert len({training.data_key(rows), relabeled, moved}) == 3
