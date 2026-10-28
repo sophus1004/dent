@@ -1,10 +1,11 @@
 <!--
   사이드바 한 줄: 아이콘 + 이름 (+ 오른쪽 작은 글자). system과 모듈이 같이 쓴다.
   to가 있으면 그 주소로 가는 줄이고, 지금 그 화면이면 흰 바탕으로 켜진다. to가 없으면 누를 수 없는 줄이다.
+  external이면 그 주소를 새 탭에서 연다(DENT와 따로 된 페이지, 예: 스튜디오). 이름 오른쪽에 ↗.
   사이드바가 아이콘 줄(rail)로 접히면 이름을 숨기고 툴팁으로 보인다.
 -->
 <script setup lang="ts">
-import type { LucideIcon } from '@lucide/vue'
+import { ArrowUpRight, type LucideIcon } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
@@ -22,6 +23,8 @@ const props = defineProps<{
   disabled?: boolean
   // 이름 오른쪽의 빨간 수. 0이면 숨긴다. 예: 확인 안 한 실패 수
   badge?: number
+  // 새 탭에서 여는 따로 된 페이지인지
+  external?: boolean
 }>()
 
 // 줄 모양. 접히면 아이콘만 가운데에 둔다.
@@ -44,7 +47,12 @@ const tooltip = computed(() => {
 <template>
   <Tooltip :disabled="!isRail">
     <TooltipTrigger as-child>
-      <RouterLink v-if="to" :to="to" :class="[ROW_CLASS, LINK_CLASS, 'relative']" :exact-active-class="ACTIVE_CLASS">
+      <a v-if="to && external" :href="`#${to}`" target="_blank" rel="noopener" :class="[ROW_CLASS, LINK_CLASS]" :data-external="to">
+        <component :is="icon" />
+        <span class="min-w-0 flex-1 truncate rail:hidden">{{ label }}</span>
+        <ArrowUpRight class="size-3.5! text-subtle-foreground! rail:hidden" />
+      </a>
+      <RouterLink v-else-if="to" :to="to" :class="[ROW_CLASS, LINK_CLASS, 'relative']" :exact-active-class="ACTIVE_CLASS">
         <component :is="icon" />
         <!-- 접힌 사이드바(rail)에서는 수 대신 아이콘 오른쪽 위에 빨간 점 -->
         <span v-if="badge" class="absolute top-1.5 left-[calc(50%+3px)] hidden size-2 rounded-full bg-danger ring-2 ring-sidebar rail:block" />

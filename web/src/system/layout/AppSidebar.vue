@@ -1,5 +1,5 @@
 <!--
-  왼쪽 사이드바: 로고 · 작업 공간 · 검색 · 홈 · 모델 · 작업 기록(확인 안 한 실패 수) · 모듈 · 아래쪽 상태 줄과 테마 버튼.
+  왼쪽 사이드바: 로고 · 작업 공간 · 검색 · 홈 · 모델 · 작업 기록(확인 안 한 실패 수) · 스튜디오 ↗(새 탭) · 모듈 · 아래쪽 상태 줄과 테마 버튼.
   모듈 칸은 각 모듈이 내놓은 SidebarSection을 그린다. system은 모듈의 속을 모른다.
   창이 73.75rem(기본 글꼴에서 1180px) 이하면 아이콘 줄(rail)로 접힌다(system/layout/rail.ts). 폭은 15.5rem · 접으면 3.75rem이고,
   0.2초 동안 부드럽게 바뀐다(동작 줄이기 설정이면 바로).
@@ -14,6 +14,7 @@ import {
   Plug,
   Search,
   Sun,
+  Workflow,
   type LucideIcon,
 } from '@lucide/vue'
 import { computed } from 'vue'
@@ -110,6 +111,7 @@ const statusTooltip = computed(() => {
       <SidebarItem :icon="House" label="홈" to="/" />
       <SidebarItem :icon="Box" label="모델" to="/models" />
       <SidebarItem :icon="History" label="작업 기록" to="/jobs" :badge="unseenFailures" />
+      <SidebarItem :icon="Workflow" label="스튜디오" to="/studio" external />
 
       <div class="caps px-2.5 pt-5 pb-1.5 rail:hidden">모듈</div>
       <div class="mx-2 my-3 hidden h-px bg-border rail:block" />

@@ -39,7 +39,7 @@ AI는 코드를 빨리 쓰지만, 둘 자리를 정해 주지 않으면 같은 �
 | system | `src/dent/system/` | 모델 종류와 상관없이 모든 모듈이 쓰는 바탕: 설정 · DB · 작업 실행기 · 파일과 허깅페이스 읽기 · 외부 · 내장 모델 연결 · 도우미 엔진 · 내보내기 |
 | modules | `src/dent/modules/<모듈>/` | 그 모델 종류에만 있는 데이터 모양과 규칙: 자기 표 · 칸 맞추기 · 진단 기준 · 고치기 (분류 `classification` · 검색 `retrieval` · 생성 `generation` · 평가 `evaluation`) |
 | api | `src/dent/api/` | 시스템 API, 모든 API를 `/api/v1`로 모으기, 도메인 예외 → HTTP 바꾸기, 화면 파일 내주기 |
-| web | `web/src/system/` · `web/src/modules/<모듈>/` | 화면. 백엔드와 같은 system · modules 구분 |
+| web | `web/src/system/` · `web/src/modules/<모듈>/` · `web/src/studio/` | 화면. 백엔드와 같은 system · modules 구분, 그리고 DENT와 따로 된 스튜디오 페이지(system만 가져다 쓰고, `main.ts`만 스튜디오를 가져다 씀) |
 
 층 밖에는 조립 파일만 둡니다: 모든 표를 모으는 `models.py`, 앱을 만드는 `main.py`, 모든 작업을 모으는 `worker.py`,
 실행 명령(`launcher.py` · `supervisor.py` · `server.py` · `model_server.py`). 조립 파일만 무엇이든 가져다 씁니다.
