@@ -1,17 +1,20 @@
 <!--
-  리더보드 표(그래프 화면의 데이터셋 보기): 같은 데이터로 학습한 판들을 지표 순서대로 한 줄씩 세운다.
+  리더보드 표(데이터셋 화면, 분류는 학습 모드의 모델 탭): 같은 데이터로 학습한 판들을 지표 순서대로 한 줄씩 세운다.
     위      데이터 · 최근(학습 n · 평가 n · 판 n · 모든 판이 같은 설정) · [베이스 모델](둘 이상일 때) · 이어 학습 [모두 | 접기](있을 때) · [열] · [견주기]
     칸      # · Model(베이스 모델 #판 / 둘째 줄에 설정 값: 자동과 다른 값 · 이어 학습이면 부모 판과 다른 값은 진하게) ·
             지표(모듈이 정한 이름, 머리를 눌러 정렬) · Time · Memory([열]에서 켬, 기본은 곁 패널에서만 봄)
+            놓인 칸이 40rem보다 좁으면(오른쪽 패널 · 도우미 창을 함께 열 때) 정렬한 지표 하나만 보인다(Model 칸이 남게).
     아래    다른 데이터로 학습한 판 묶음(누르면 그 데이터의 순위표)
   판정이나 베이스 모델로 묶지 않는다. 다 학습하지 못한 판(실패 · 멈춤 · 학습 중)은 순위 없이 맨 아래. 줄을 누르면 pick.
   [견주기]를 누르면 고르기 칸이 나오고 줄을 누르면 고른다(다 학습한 판 둘까지). 둘을 고르고 [견주기]를 다시 누르면 compare.
 -->
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, Check, ChevronRight, ChevronsUpDown, Database, GitCompareArrows, Settings2 } from '@lucide/vue'
-import { computed } from 'vue'
+import { useElementSize } from '@vueuse/core'
+import { computed, ref } from 'vue'
 
 import { dateTimeText, fileSize, fmt } from '@/system/format'
+import { remPx } from '@/system/layout/rem'
 import {
   boardColumns,
   boardRows,
@@ -76,7 +79,16 @@ const FOLD_OPTIONS = [
   { value: 'fold', label: '접기' },
 ]
 
-const columns = computed(() => boardColumns(props.group.versions))
+// 놓인 칸이 이보다 좁으면(rem) 정렬한 지표 하나만 보인다
+const NARROW_REM = 40
+
+const section = ref<HTMLElement | null>(null)
+const { width } = useElementSize(section)
+const isNarrow = computed(() => width.value > 0 && width.value < NARROW_REM * remPx())
+const allColumns = computed(() => boardColumns(props.group.versions))
+const columns = computed(() =>
+  isNarrow.value ? allColumns.value.filter((column) => column === sort.value.column).slice(0, 1) : allColumns.value,
+)
 const bases = computed(() => [...new Set(props.group.versions.map((version) => version.base_model))].sort())
 const shownGroup = computed<DataGroup>(() =>
   base.value === null ? props.group : { ...props.group, versions: props.group.versions.filter((version) => version.base_model === base.value) },
@@ -86,7 +98,7 @@ const hasContinued = computed(() => {
   const ids = new Set(props.group.versions.map((version) => version.id))
   return props.group.versions.some((version) => version.parent_id !== null && ids.has(version.parent_id))
 })
-const shownExtras = computed(() => EXTRA_COLUMNS.filter((column) => extras.value.includes(column.key)))
+const shownExtras = computed(() => (isNarrow.value ? [] : EXTRA_COLUMNS.filter((column) => extras.value.includes(column.key))))
 const gridColumns = computed(() =>
   [
     ...(props.comparing ? ['18px'] : []),
@@ -162,7 +174,7 @@ function foldedText(folded: GraphVersionRead[]): string {
 </script>
 
 <template>
-  <section class="card overflow-clip" data-board>
+  <section ref="section" class="card overflow-clip" data-board>
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-[18px] py-2.5" data-board-toolbar>
       <span class="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground"><Database class="size-3.5" /></span>
       <span class="grid min-w-0">

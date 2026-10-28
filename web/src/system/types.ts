@@ -579,7 +579,7 @@ export interface TrainedVersionRead {
   finished_at: string | null
 }
 
-// 판 견주기(모델 화면의 리더보드). 학습이 있는 모듈이 DentModule.versions로 준다.
+// 판 견주기(데이터셋 화면의 리더보드). 학습이 있는 모듈이 잰다.
 // 두 판이 갈렸거나 함께 틀린 평가셋 항목 하나
 export interface CompareItemRead {
   record_id: number

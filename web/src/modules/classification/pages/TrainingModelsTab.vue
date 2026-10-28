@@ -1,209 +1,311 @@
 <!--
-  학습 모드 · 모델 탭 (#/classification/<id>/training/models): 판을 골라 자세히 본다.
-    왼쪽   모델 판 목록 (진행 탭과 같다)
-    오른쪽 머리(F1 · 가장 좋은 판과의 차 · 학습 − 평가) → 손실 곡선(첫 폴드, 폴드들이 고른 에폭) · 헷갈린 쌍(라벨 → 예측)
-           → 라벨별(평가셋: 정밀 · 재현 · F1 · 틀림, F1 0.9 아래는 호박) · 설정(학습 도우미가 정한 값, 사람이 직접 정한 칸은 '직접')
+  학습 모드 · 모델 탭 (#/classification/<id>/training/models): 이 데이터셋으로 학습한 판들의 리더보드.
+  같은 데이터(지문)로 학습한 판끼리 지표 순서대로 한 줄씩 세운다(판정 · 베이스 모델로 묶지 않는다).
+    위      데이터 n · 베이스 모델 n · [판 | 문장] · [그림] (판 수는 데이터셋 머리 · 탭 이름 옆에 있다)
+    판      결론(BoardSummary: 1위 · 권함) → 그림(BoardChart: 점수 × 시간 · 에폭마다, [그림]을 켰을 때) → 리더보드 표(BoardTable:
+            # · Model · 지표, 아래에 다른 데이터의 판 묶음)
+    문장    판 N개가 문장마다 맞혔는지(ItemBoard: k/N · 라벨 의심 · 흔들림, ?by=items)
+    오른쪽  (#dataset-side) 고른 판의 자세히(VersionPanel, ?model=<번호>) · 두 판 견주기(ComparePanel, ?compare=<앞 판>,<뒤 판>) ·
+            문장 패널(ItemPanel: 정답 바꾸기 · 데이터에서 열기)
+  보는 데이터 묶음은 ?data=, 없으면 고른 판의 묶음, 그것도 없으면 가장 최근 묶음. Esc는 오른쪽 패널을 닫는다.
+  판은 모델 그래프(GET /api/v1/models/graph)에서, 곡선 · 라벨별 · 설정은 학습 상태(useTraining)에서 읽는다.
 -->
 <script setup lang="ts">
-import { ArrowRight, ChartLine, Repeat2, SlidersHorizontal, Tags } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { ChartScatter } from '@lucide/vue'
+import { useEventListener } from '@vueuse/core'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { errorMessage } from '@/system/http'
+import { fmt } from '@/system/format'
+import { type BoardSort, boardColumns, defaultSort, topOf, valueOf } from '@/system/models/board'
+import BoardChart from '@/system/models/BoardChart.vue'
+import BoardSummary from '@/system/models/BoardSummary.vue'
+import BoardTable from '@/system/models/BoardTable.vue'
+import ComparePanel from '@/system/models/ComparePanel.vue'
+import ItemBoard from '@/system/models/ItemBoard.vue'
+import ItemPanel from '@/system/models/ItemPanel.vue'
+import { useAgreement } from '@/system/models/useAgreement'
+import type { VersionItemRead, VersionItemsRead } from '@/system/types'
+import { Button } from '@/system/ui/button'
+import { Segmented } from '@/system/ui/segmented'
 import { Skeleton } from '@/system/ui/skeleton'
 
-import { setUsedModel } from '@/modules/classification/api'
-import LossCurve from '@/modules/classification/training/LossCurve.vue'
-import ModelHead from '@/modules/classification/training/ModelHead.vue'
-import ModelList from '@/modules/classification/training/ModelList.vue'
+import { useDatasetRefresh } from '@/modules/classification/datasetRefresh'
+import { useBoard } from '@/modules/classification/training/useBoard'
 import { useTraining } from '@/modules/classification/training/useTraining'
-import { settingText } from '@/modules/classification/training/words'
-import type { DatasetRead, TrainingSettingKey } from '@/modules/classification/types'
+import { versionTools } from '@/modules/classification/training/versionTools'
+import VersionPanel from '@/modules/classification/training/VersionPanel.vue'
+import type { DatasetRead } from '@/modules/classification/types'
 
 const props = defineProps<{
   dataset: DatasetRead
 }>()
 
-// 라벨별 F1이 이보다 낮으면 호박(약한 라벨)
-const WEAK_F1 = 0.9
+const BY_OPTIONS = [
+  { value: 'versions', label: '판' },
+  { value: 'items', label: versionTools.itemName },
+]
 
 const route = useRoute()
 const router = useRouter()
+const refreshDataset = useDatasetRefresh()
 const { state, refresh } = useTraining(() => props.dataset.id)
-const busy = ref(false)
-const actionError = ref<string | null>(null)
+const { graph, error, versions, byId, groups, busy } = useBoard(() => props.dataset.id)
+const tools = computed(() => versionTools)
 
 const models = computed(() => state.value?.models ?? [])
-const selectedNumber = computed<number | null>(() => {
+// 고른 판: ?model=<번호>
+const picked = computed(() => {
   const asked = Number(route.query.model)
-  if (asked && models.value.some((model) => model.number === asked)) return asked
-  return state.value?.used ?? state.value?.best ?? models.value[0]?.number ?? null
+  return versions.value.find((version) => version.number === asked) ?? null
 })
-const selected = computed(() => models.value.find((model) => model.number === selectedNumber.value) ?? null)
-const metrics = computed(() => selected.value?.metrics ?? {})
-const bestEpoch = computed(() => metrics.value.best_epochs?.[0] ?? null)
-// 설정 찾기의 결과 (판의 settings.search): 후보마다 첫 폴드 · 더 잰 폴드의 교차 검증 F1과 고른 학습률
-interface SearchResult {
-  lr: Record<string, { first: number; final?: number }>
-  picked: number
-}
-const search = computed(() => (selected.value?.settings.search as SearchResult | undefined) ?? null)
-// 학습률 줄: 값 · 찾았으면 '찾음 · 후보 점수'
-const lrText = computed(() => {
-  const value = selected.value?.settings.lr
-  const rate = typeof value === 'number' ? settingText('lr', value) : '—'
-  if (!search.value) return rate
-  const scores = Object.entries(search.value.lr)
-    .map(([candidate, score]) => `${candidate} ${(score.final ?? score.first).toFixed(3)}`)
-    .join(' · ')
-  return `${rate} · 찾음(${scores})`
+const pickedModel = computed(() => models.value.find((model) => model.number === picked.value?.number) ?? null)
+
+// 보는 데이터 묶음: ?data= → 고른 판의 묶음 → 가장 최근 묶음
+const group = computed(() => {
+  const asked = typeof route.query.data === 'string' ? route.query.data : null
+  return (
+    groups.value.find((item) => item.key === asked) ??
+    groups.value.find((item) => item.versions.some((version) => version.id === picked.value?.id)) ??
+    groups.value[0] ??
+    null
+  )
 })
-// 메모리 확인의 결과 (판의 settings.memory): 배치 · 최대 메모리 · 배치를 줄인 횟수
-const memoryText = computed(() => {
-  const memory = selected.value?.settings.memory as
-    | { batch: number; tokens: number; peak_bytes: number; halved: number }
-    | undefined
-  if (!memory) return '—'
-  const peak = memory.peak_bytes ? `최대 ${(memory.peak_bytes / 1024 ** 3).toFixed(1)}GB` : 'CPU'
-  const halved = memory.halved ? ` · 배치 ${memory.halved}번 줄임` : ''
-  return `가장 긴 ${memory.batch}문장 · ${memory.tokens}토큰 · ${peak}${halved}`
+// 고른 판이 보는 묶음의 판일 때만 리더보드 표에서 고른 줄로 친다
+const pickedInGroup = computed(() => (picked.value && group.value?.versions.some((version) => version.id === picked.value?.id) ? picked.value : null))
+
+const sort = ref<BoardSort>({ column: '', dir: 'desc' })
+const fold = ref(false)
+const extras = ref<string[]>([])
+const base = ref<string | null>(null)
+const showChart = ref(false)
+// 견주기: 고르는 중인지 · 고른 판들(판 번호가 아니라 id)
+const comparing = ref(false)
+const chosen = ref<number[]>([])
+// 데이터 묶음을 바꾸면 정렬은 그 데이터의 주 지표로, 베이스 모델 거르기 · 견주기 고르기는 비운다
+watch(
+  () => group.value?.key,
+  () => {
+    const columns = group.value ? boardColumns(group.value.versions) : []
+    if (!columns.includes(sort.value.column)) sort.value = defaultSort(columns)
+    base.value = null
+    comparing.value = false
+    chosen.value = []
+  },
+  { immediate: true },
+)
+
+const top = computed(() => (group.value ? topOf(group.value, byId.value) : null))
+const { verdicts, error: agreementError } = useAgreement(group, top, tools)
+
+const headText = computed(() =>
+  [`데이터 ${fmt(groups.value.length)}`, `베이스 모델 ${fmt(new Set(versions.value.map((version) => version.base_model)).size)}`].join(' · '),
+)
+
+// ---------- 견주기 ----------
+
+// 견주는 두 판: ?compare=<앞 판 번호>,<뒤 판 번호> (이 데이터 묶음의 다 학습한 판만)
+const comparePair = computed(() => {
+  const asked = typeof route.query.compare === 'string' ? route.query.compare.split(',').map(Number) : []
+  const find = (number: number | undefined) => group.value?.versions.find((version) => version.number === number && version.status === 'done')
+  const [first, second] = [find(asked[0]), find(asked[1])]
+  return first && second && first.id !== second.id ? { a: first, b: second } : null
 })
-// 사람이 직접 정한 칸 (판의 settings.manual)
-const manualKeys = computed(() => new Set((selected.value?.settings.manual as string[] | undefined) ?? []))
-const settingRows = computed(() => {
-  const settings = selected.value?.settings ?? {}
-  const value = (key: TrainingSettingKey) => (typeof settings[key] === 'number' ? (settings[key] as number) : null)
-  const text = (key: TrainingSettingKey) => {
-    const number = value(key)
-    return number === null ? '—' : settingText(key, number)
-  }
-  const isManual = (...keys: TrainingSettingKey[]) => keys.some((key) => manualKeys.value.has(key))
-  return [
-    { name: '학습하는 층', value: `전체 ${settings.unfreeze ?? '—'}층 + 분류 머리`, manual: false },
-    { name: '학습률', value: lrText.value, manual: isManual('lr') },
-    {
-      name: '에폭',
-      value: `최대 ${text('epochs')} · 마지막 ${metrics.value.final_epochs ?? '—'}`,
-      manual: isManual('epochs'),
-    },
-    { name: '배치 · 길이', value: `${text('batch')} · ${settings.max_len ?? '—'}토큰`, manual: isManual('batch') },
-    { name: '메모리 확인', value: memoryText.value, manual: false },
-    {
-      name: '나누기',
-      value: `${text('folds')} · 평가셋 ${settings.eval_share ?? '—'}% · 씨앗 ${settings.seed ?? '—'}`,
-      manual: isManual('folds'),
-    },
-  ]
+// 자세히의 [#n와 견주기]: 같은 데이터의 쓰는 판과
+const compareWith = computed(() => {
+  const version = pickedInGroup.value
+  const used = group.value?.versions.find((item) => item.is_used && item.status === 'done') ?? null
+  return version?.status === 'done' && used !== null && used.id !== version.id ? used : null
 })
 
-function select(number: number): void {
-  void router.replace({ query: { ...route.query, model: String(number) } })
+function setComparing(on: boolean): void {
+  comparing.value = on
+  chosen.value = []
 }
 
-async function use(): Promise<void> {
-  const model = selected.value
-  if (!model) return
-  busy.value = true
-  actionError.value = null
-  try {
-    await setUsedModel(props.dataset.id, model.number)
-    await refresh()
-  } catch (failure) {
-    actionError.value = errorMessage(failure)
-  } finally {
-    busy.value = false
-  }
+// 둘까지 고른다. 셋째를 고르면 가장 먼저 고른 판이 빠진다.
+function choose(id: number): void {
+  if (chosen.value.includes(id)) chosen.value = chosen.value.filter((item) => item !== id)
+  else chosen.value = [...chosen.value, id].slice(-2)
 }
+
+// 앞 판은 쓰는 판 · 점수가 높은 판(네 칸의 '앞 판만 맞힘'이 그 판 기준)
+function openCompare(first: number, second: number): void {
+  const pair = [first, second].map((id) => byId.value.get(id)).filter((item) => item !== undefined)
+  pair.sort((x, y) => Number(y.is_used) - Number(x.is_used) || (y.score ?? 0) - (x.score ?? 0) || x.number - y.number)
+  if (pair.length !== 2) return
+  void router.replace({ query: { ...route.query, compare: pair.map((version) => version.number).join(','), model: undefined } })
+  setComparing(false)
+}
+
+function runCompare(): void {
+  const [first, second] = chosen.value
+  if (first !== undefined && second !== undefined) openCompare(first, second)
+}
+
+// ---------- 고르기 ----------
+
+// 줄 · 점을 누르면 그 판의 자세히(다시 누르면 닫음). 견주기를 보고 있었으면 닫는다.
+function pick(id: number): void {
+  const version = byId.value.get(id)
+  const same = version !== undefined && version.id === picked.value?.id
+  void router.replace({ query: { ...route.query, model: version && !same ? String(version.number) : undefined, compare: undefined } })
+}
+
+function chooseGroup(key: string): void {
+  void router.replace({ query: { ...route.query, data: key, model: undefined, compare: undefined } })
+}
+
+function closePanel(): void {
+  pickedItem.value = null
+  void router.replace({ query: { ...route.query, model: undefined, compare: undefined } })
+}
+
+// ---------- 문장으로 보기 ----------
+
+const by = computed({
+  get: () => (route.query.by === 'items' ? 'items' : 'versions'),
+  set: (value: string) => {
+    pickedItem.value = null
+    void router.replace({ query: { ...route.query, by: value === 'items' ? 'items' : undefined, model: undefined, compare: undefined } })
+  },
+})
+const itemKind = ref('wrong')
+const itemSet = ref('eval')
+const itemReload = ref(0)
+const pickedItem = ref<{ item: VersionItemRead; labels: VersionItemsRead['labels'] } | null>(null)
+// 칸이 될 판들: 이 데이터의 다 학습한 판, 리더보드 순위 차례(주 지표 큰 것부터)
+const rankedVersions = computed(() => {
+  const members = group.value?.versions ?? []
+  const column = defaultSort(boardColumns(members)).column
+  return members
+    .filter((version) => version.status === 'done' && valueOf(version, column) !== null)
+    .sort((a, b) => (valueOf(b, column) as number) - (valueOf(a, column) as number) || a.number - b.number)
+})
+watch(
+  () => [group.value?.key, itemSet.value],
+  () => {
+    pickedItem.value = null
+  },
+)
+
+function pickItem(item: VersionItemRead, labels: VersionItemsRead['labels']): void {
+  pickedItem.value = pickedItem.value?.item.record_id === item.record_id ? null : { item, labels }
+}
+
+// 정답을 바꾸면 데이터가 바뀌므로 머리(수정 시각)도 다시 읽는다
+function relabeled(label: string): void {
+  if (pickedItem.value) pickedItem.value = { ...pickedItem.value, item: { ...pickedItem.value.item, current_label: label } }
+  itemReload.value += 1
+  void refreshDataset()
+}
+
+useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (pickedItem.value || picked.value || comparePair.value) closePanel()
+})
 </script>
 
 <template>
   <div class="max-w-[1320px] space-y-3 px-6 py-6 xl:px-8" data-training-models>
-    <Skeleton v-if="!state" class="h-72 w-full rounded-xl" />
-    <section v-else-if="!models.length" class="card px-6 py-10 text-center text-ui text-muted-foreground">모델 없음 · 진행 탭에서 학습</section>
-    <div v-else class="@container">
-      <div class="grid items-start gap-3 @min-[56rem]:grid-cols-[290px_minmax(0,1fr)]">
-        <ModelList :models="models" :selected="selectedNumber" :percent="null" @select="select" />
-        <div v-if="selected" class="grid content-start gap-3">
-          <ModelHead :model="selected" :models="models" :busy="busy" @use="use" />
-          <p v-if="actionError" class="text-ui text-danger-ink">{{ actionError }}</p>
-          <div class="grid gap-3 @min-[62.5rem]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-            <section class="card overflow-hidden" aria-label="손실 곡선">
-              <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
-                <h2 class="inline-flex items-center gap-2 text-body font-semibold"><ChartLine class="size-4 text-muted-foreground" />손실 곡선</h2>
-                <span class="text-meta text-muted-foreground">첫 폴드 · 에폭</span>
-                <span class="ml-auto flex items-center gap-3 text-meta text-muted-foreground">
-                  <span class="inline-flex items-center gap-1.5"><span class="w-3.5 border-t-2 border-(--chart-bar)" />학습</span>
-                  <span class="inline-flex items-center gap-1.5"><span class="w-3.5 border-t-2 border-primary" />검증</span>
-                </span>
-              </div>
-              <div class="px-[18px] pt-3 pb-2">
-                <LossCurve
-                  v-if="metrics.curve?.train?.length"
-                  :train="metrics.curve.train ?? []"
-                  :valid="metrics.curve.valid ?? []"
-                  :best-epoch="bestEpoch"
-                />
-                <p v-else class="py-8 text-center text-ui text-muted-foreground">—</p>
-              </div>
-            </section>
-            <section class="card overflow-hidden" aria-label="헷갈린 쌍">
-              <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
-                <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Repeat2 class="size-4 text-muted-foreground" />헷갈린 쌍</h2>
-                <span class="text-meta text-muted-foreground">라벨 → 예측 · 교차 검증</span>
-              </div>
-              <div
-                v-for="pair in metrics.confusions ?? []"
-                :key="`${pair.label}-${pair.predicted}`"
-                class="flex items-center gap-2 border-b px-[18px] py-2 text-ui last:border-b-0"
-              >
-                <span class="font-medium">{{ pair.label }}</span><ArrowRight class="size-3 text-subtle-foreground" /><span class="font-medium">{{ pair.predicted }}</span>
-                <b class="ml-auto font-semibold">{{ pair.count }}</b><span class="text-meta text-muted-foreground">건</span>
-              </div>
-              <p v-if="!metrics.confusions?.length" class="px-[18px] py-6 text-center text-ui text-muted-foreground">없음</p>
-            </section>
-          </div>
-          <section class="card overflow-hidden" aria-label="라벨별">
-            <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
-              <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Tags class="size-4 text-muted-foreground" />라벨별</h2>
-              <span class="text-meta text-muted-foreground">평가셋 {{ selected.eval_count }}</span>
-            </div>
-            <div class="grid grid-cols-[minmax(0,1fr)_72px_72px_72px_64px] border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] py-2 text-meta font-semibold text-muted-foreground">
-              <span>라벨</span><span class="text-right">정밀</span><span class="text-right">재현</span><span class="text-right">F1</span><span class="text-right">틀림</span>
-            </div>
-            <div
-              v-for="row in metrics.per_label ?? []"
-              :key="row.label_id"
-              class="grid grid-cols-[minmax(0,1fr)_72px_72px_72px_64px] items-center border-b px-[18px] py-2 text-ui tabular-nums last:border-b-0"
-            >
-              <span class="truncate font-medium">{{ row.name }}</span>
-              <span class="text-right">{{ row.precision.toFixed(2) }}</span>
-              <span class="text-right">{{ row.recall.toFixed(2) }}</span>
-              <b class="text-right font-semibold" :class="row.support && row.f1 < WEAK_F1 ? 'text-warning-ink' : ''">{{ row.support ? row.f1.toFixed(2) : '—' }}</b>
-              <span class="text-right" :class="row.wrong ? '' : 'text-subtle-foreground'">{{ row.wrong }}</span>
-            </div>
-          </section>
-          <section class="card overflow-hidden" aria-label="설정">
-            <div class="flex min-h-11 items-center gap-2 border-b py-2 pr-3.5 pl-[18px]">
-              <h2 class="inline-flex items-center gap-2 text-body font-semibold"><SlidersHorizontal class="size-4 text-muted-foreground" />설정</h2>
-              <span class="text-meta text-muted-foreground">
-                {{ manualKeys.size ? `직접 ${manualKeys.size}칸 · 나머지 학습 도우미` : '학습 도우미가 정함' }}
-              </span>
-            </div>
-            <dl class="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 px-[18px] py-3 text-ui">
-              <template v-for="row in settingRows" :key="row.name">
-                <dt class="text-muted-foreground">{{ row.name }}</dt>
-                <dd class="m-0 flex flex-wrap items-center gap-1.5 font-semibold" :data-setting-manual="row.manual || undefined">
-                  {{ row.value }}
-                  <span
-                    v-if="row.manual"
-                    class="inline-flex h-[18px] items-center rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-accent-foreground"
-                  >직접</span>
-                </dd>
-              </template>
-            </dl>
-          </section>
-        </div>
+    <div v-if="error" class="card p-4 text-ui text-danger-ink">{{ error }}</div>
+    <Skeleton v-else-if="!graph" class="h-72 w-full rounded-xl" />
+    <section v-else-if="!versions.length" class="card px-6 py-10 text-center text-ui text-muted-foreground">모델 없음 · 진행 탭에서 학습</section>
+    <template v-else>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2" data-board-head>
+        <span class="text-ui text-muted-foreground">{{ headText }}</span>
+        <span class="ml-auto" />
+        <Segmented v-model="by" :options="BY_OPTIONS" label="판 · 문장" data-action="board-by" />
+        <Button
+          v-if="by === 'versions'"
+          variant="outline"
+          :class="{ 'border-primary bg-accent text-accent-foreground hover:bg-accent': showChart }"
+          :aria-pressed="showChart"
+          data-action="board-chart"
+          @click="showChart = !showChart"
+        >
+          <ChartScatter />그림
+        </Button>
       </div>
-    </div>
+
+      <ItemBoard
+        v-if="by === 'items'"
+        v-model:kind="itemKind"
+        v-model:set="itemSet"
+        :tools="versionTools"
+        :dataset-id="dataset.id"
+        :versions="rankedVersions"
+        :picked="pickedItem?.item.record_id ?? null"
+        :reload-key="itemReload"
+        @pick="pickItem"
+      />
+      <template v-else-if="group">
+        <BoardSummary :group="group" :by-id="byId" :can-compare="true" :verdicts="verdicts" :error="agreementError" @pick="pick" />
+        <BoardChart
+          v-if="showChart"
+          :group="group"
+          :by-id="byId"
+          :verdicts="verdicts"
+          :picked="comparePair ? null : pickedInGroup?.id ?? null"
+          @pick="pick"
+        />
+        <BoardTable
+          v-model:sort="sort"
+          v-model:fold="fold"
+          v-model:extras="extras"
+          v-model:base="base"
+          :group="group"
+          :groups="groups"
+          :by-id="byId"
+          :picked="comparePair ? null : pickedInGroup?.id ?? null"
+          :can-compare="true"
+          :comparing="comparing"
+          :chosen="comparePair && !comparing ? [comparePair.a.id, comparePair.b.id] : chosen"
+          @pick="pick"
+          @group="chooseGroup"
+          @comparing="setComparing"
+          @choose="choose"
+          @compare="runCompare"
+        />
+      </template>
+    </template>
   </div>
+
+  <Teleport defer to="#dataset-side">
+    <ItemPanel
+      v-if="by === 'items' && pickedItem"
+      :key="`item-${pickedItem.item.record_id}`"
+      :item="pickedItem.item"
+      :labels="pickedItem.labels"
+      :versions="rankedVersions"
+      :tools="versionTools"
+      :dataset-id="dataset.id"
+      :is-eval="itemSet === 'eval'"
+      @close="pickedItem = null"
+      @changed="relabeled"
+    />
+    <ComparePanel
+      v-else-if="by === 'versions' && comparePair"
+      :key="`compare-${comparePair.a.id}-${comparePair.b.id}`"
+      :a="comparePair.a"
+      :b="comparePair.b"
+      :by-id="byId"
+      :tools="versionTools"
+      :busy="busy"
+      @close="closePanel"
+      @changed="refresh"
+    />
+    <VersionPanel
+      v-else-if="by === 'versions' && picked"
+      :key="`version-${picked.id}`"
+      :version="picked"
+      :model="pickedModel"
+      :models="models"
+      :by-id="byId"
+      :compare-with="compareWith"
+      @close="closePanel"
+      @used="refresh"
+      @compare="compareWith && openCompare(compareWith.id, picked.id)"
+    />
+  </Teleport>
 </template>

@@ -45,11 +45,10 @@ export interface DentModule {
   onJobFinished?: (job: JobRead) => void
   // 데이터셋의 학습한 모델을 보는 화면 주소(모델 화면의 [데이터셋]). 학습이 없는 모듈은 두지 않는다(데이터셋 첫 화면으로 간다).
   modelsPath?: (datasetId: number) => string
-  // 판 견주기. 학습이 없는 모듈은 두지 않는다(리더보드에 견주기 · 권함이 없다).
-  versions?: ModuleVersionTools
 }
 
-// 같은 데이터로 학습한 판 견주기(모델 화면의 리더보드). 판마다 남긴 평가셋 예측으로 모듈이 잰다.
+// 같은 데이터로 학습한 판 견주기. 데이터셋 화면이 리더보드 부품(system/models/Board* · ComparePanel · Item*)에 넘긴다.
+// 판마다 남긴 평가셋 예측으로 모듈이 잰다.
 export interface ModuleVersionTools {
   // 두 판을 평가셋 항목마다 견준다(네 칸 · 부호 검정 · 칸마다 항목)
   compare: (datasetId: number, a: number, b: number, signal?: AbortSignal) => Promise<VersionCompareRead>

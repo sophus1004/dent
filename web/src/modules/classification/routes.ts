@@ -10,7 +10,7 @@
 //   #/classification/<id>/imports      가져온 기록 탭
 //   학습 모드 (머리 줄의 [데이터 | 학습]으로 오간다, meta.mode = 'training'):
 //   #/classification/<id>/training         진행 탭(학습 준비 · 자동 개선 · 판 목록). 고른 판은 ?model=
-//   #/classification/<id>/training/models  모델 탭(판 자세히: 곡선 · 헷갈린 쌍 · 라벨별 · 설정)
+//   #/classification/<id>/training/models  모델 탭(이 데이터의 리더보드, 줄을 누르면 판 자세히: 곡선 · 헷갈린 쌍 · 라벨별 · 설정)
 //   #/classification/<id>/training/wrong   틀린 것 탭. 판은 ?model=, 칸은 ?bucket=(data · model · unsure)
 //   #/classification/<id>/training/eval    평가셋 탭(잠근 평가셋과 판의 예측)
 // 번호가 숫자가 아니면 '없는 화면'으로 간다.

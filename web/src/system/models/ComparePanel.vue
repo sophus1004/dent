@@ -3,7 +3,7 @@
     위      판정(우연과 가를 수 없음 · 한쪽이 앞섬, 한쪽 부호 검정 p) · 점수 · 비용(시간 · 메모리 배수)
     네 칸   둘 다 맞음 · 앞 판만 맞힘 · 뒤 판만 맞힘 · 둘 다 틀림(같은 다른 답). 칸을 누르면 그 항목들
     다른 칸 베이스 모델 · 설정 · 시간 · 메모리 가운데 다른 것만
-  평가셋 항목마다 견주는 일은 모듈이 한다(DentModule.versions.compare). [쓰는 모델로]는 쓰는 판이 아닌 쪽을 쓰는 모델로 둔다.
+  평가셋 항목마다 견주는 일은 모듈이 한다(tools.compare). [쓰는 모델로]는 쓰는 판이 아닌 쪽을 쓰는 모델로 둔다.
 -->
 <script setup lang="ts">
 import { BadgeCheck, GitCompareArrows, LoaderCircle, PanelRightClose } from '@lucide/vue'
