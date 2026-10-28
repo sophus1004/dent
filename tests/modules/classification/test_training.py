@@ -547,6 +547,57 @@ async def test_search_is_skipped_when_the_learning_rate_is_set_by_hand(
     assert (tmp_path / "fake-trainer" / "lrs").read_text().split() == ["5e-05:1"]
 
 
+async def test_a_typed_learning_rate_between_the_choices_reaches_the_trainer(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 후보(1e-5 · 2e-5 · 3e-5 · 5e-5)에 없는 값을 적는다
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    run_id = await _start(client, made.dataset.id, mode="once", settings={"lr": 2.5e-5})
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 적은 값 그대로 학습했다
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert model.settings["lr"] == 2.5e-5
+    assert (tmp_path / "fake-trainer" / "lrs").read_text().split() == ["2.5e-05:1"]
+
+
+def test_rate_and_minutes_texts_keep_typed_values():
+    # 실행 · 확인: 적은 학습률이 반올림되어 보이지 않고, 시간은 시간 · 분으로
+    assert [training.rate_text(rate) for rate in (2e-5, 2.5e-5, 1.25e-4, 1e-3)] == [
+        "2e-5",
+        "2.5e-5",
+        "1.25e-4",
+        "1e-3",
+    ]
+    assert [training.minutes_text(minutes) for minutes in (0, 45, 120, 90)] == [
+        "나아지지 않을 때까지",
+        "45분",
+        "2시간",
+        "1시간 30분",
+    ]
+
+
+async def test_auto_training_takes_a_typed_time_limit(client, db_session, make_dataset, fake_base):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+    await _connect_jev(db_session)
+
+    # 실행
+    plan = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan")
+    run_id = await _start(client, made.dataset.id, mode="auto", minutes=45)
+
+    # 확인: 화면이 쓸 범위 · 판 상한을 싣고, 적은 시간이 작업에 그대로 간다
+    assert plan.json()["minutes_range"] == list(system_training.TRAINING_MINUTES_RANGE)
+    assert plan.json()["max_models"] == training.MAX_MODELS
+    run = await helper_service.get_run(db_session, run_id=run_id)
+    assert run.job_id is not None
+    job = await jobs.get_job(db_session, job_id=run.job_id)
+    assert job.params["minutes"] == 45
+
+
 async def test_training_plan_reestimates_memory_and_time_for_manual_settings(
     client, make_dataset, fake_base
 ):
@@ -626,10 +677,20 @@ async def test_training_returns_422_when_a_manual_setting_is_out_of_range(
         f"{API}/datasets/{made.dataset.id}/training",
         json={"device": "cpu", "mode": "once", "settings": {"batch": 500}},
     )
+    too_long = [
+        await client.post(
+            f"{API}/datasets/{made.dataset.id}/training",
+            json={"device": "cpu", "mode": "auto", "minutes": minutes},
+        )
+        for minutes in (-1, system_training.TRAINING_MINUTES_RANGE[1] + 1)
+    ]
 
     # 확인
     assert plan.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert start.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert [response.status_code for response in too_long] == [
+        status.HTTP_422_UNPROCESSABLE_CONTENT
+    ] * 2
 
 
 async def test_deleting_the_dataset_removes_its_model_files(

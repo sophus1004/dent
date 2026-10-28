@@ -28,6 +28,7 @@ from dent.system.training import (
     EPOCHS_RANGE,
     FOLDS_RANGE,
     LEARNING_RATE_RANGE,
+    TRAINING_MINUTES_RANGE,
 )
 
 # 한 번에 고칠 수 있는 문장 수. 이보다 많은 일은 작업으로 돌려야 API 서버가 버틴다.
@@ -1079,9 +1080,6 @@ class ExportPreviewRead(BaseModel):
 # 학습 방식: 한 번 학습 · 자동 개선
 TrainingMode = Literal["once", "auto"]
 
-# 시간 상한(분). 0은 '나아지지 않을 때까지'
-TrainingMinutes = Literal[10, 30, 60, 0]
-
 # 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 ModelBucketName = Literal["data", "model", "unsure"]
 
@@ -1122,8 +1120,8 @@ class TrainingCreate(BaseModel):
     # 방식: 한 번 학습 · 자동 개선
     mode: TrainingMode = "auto"
 
-    # 시간 상한(분). 0은 나아지지 않을 때까지(최대 판 수에서 멈춘다)
-    minutes: TrainingMinutes = 30
+    # 시간 상한(분, 1분 ~ 24시간). 0은 나아지지 않을 때까지(최대 판 수에서 멈춘다)
+    minutes: int = Field(default=30, ge=0, le=TRAINING_MINUTES_RANGE[1])
 
     # 직접 정한 설정. 없으면(null) 학습 도우미가 모두 정한다. 자동 개선은 모든 판이 이 설정이다.
     settings: TrainingSettingsInput | None = None
@@ -1197,9 +1195,13 @@ class TrainingPlanRead(BaseModel):
     longest_tokens: int
     tokens_by: str
 
-    # 직접 정할 때 고르는 값(층 · 학습률 · 폴드)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
+    # 직접 정할 때 바로 고르는 값(학습률 · 폴드)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
     choices: dict[str, list[float]]
     ranges: dict[str, list[float]]
+
+    # 자동 개선의 시간 상한(분)으로 적을 수 있는 범위 · 최대 판 수(시간이 남아도 여기서 멈춘다)
+    minutes_range: list[int]
+    max_models: int
 
     # 장치마다 맞음 · 어림
     devices: list[DeviceFitRead]

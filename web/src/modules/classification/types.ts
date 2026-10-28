@@ -677,8 +677,8 @@ export interface ExportPreviewRead {
 // 학습 방식: 한 번 학습 · 자동 개선
 export type TrainingMode = 'once' | 'auto'
 
-// 시간 상한(분). 0은 나아지지 않을 때까지
-export type TrainingMinutes = 10 | 30 | 60 | 0
+// 시간 상한(분, 범위는 계획의 minutes_range). 0은 나아지지 않을 때까지
+export type TrainingMinutes = number
 
 // 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 export type ModelBucket = 'data' | 'model' | 'unsure'
@@ -735,9 +735,12 @@ export interface TrainingPlanRead {
   // 가장 긴 문장의 토큰 수(특수 토큰 포함)와 잰 방법. 최대 길이는 이보다 조금 크게
   longest_tokens: number
   tokens_by: 'tokenizer' | 'chars'
-  // 직접 정할 때 고르는 값(층 · 학습률 · 폴드)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
+  // 직접 정할 때 바로 고르는 값(학습률 · 폴드)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
   choices: Partial<Record<TrainingSettingKey, number[]>>
   ranges: Record<TrainingSettingKey, [number, number]>
+  // 자동 개선의 시간 상한(분)으로 적을 수 있는 범위 · 최대 판 수(시간이 남아도 여기서 멈춘다)
+  minutes_range: [number, number]
+  max_models: number
   devices: DeviceFitRead[]
   blocked: string | null
 }

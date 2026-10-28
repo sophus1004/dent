@@ -1,6 +1,7 @@
 // 리더보드(데이터셋 화면, 분류는 학습 모드의 모델 탭): 같은 데이터(지문)로 학습한 판들을 지표 순서대로 한 줄씩 세운다.
 // 판정이나 베이스 모델로 묶지 않는다. 다 학습하지 못한 판(실패 · 멈춤 · 학습 중)은 순위 없이 맨 아래.
 // 지문이 없는 판(지문을 적기 전에 끝난 판)은 그보다 먼저 만든 가장 가까운 판의 데이터로 둔다.
+import { rateText } from '@/system/format'
 import type { GraphRead, GraphVersionRead } from '@/system/types'
 
 export type SortDir = 'desc' | 'asc'
@@ -156,7 +157,7 @@ export function boardRows(group: DataGroup, sort: BoardSort, fold: boolean): Boa
 function settingValue(key: string, value: unknown): string {
   if (typeof value !== 'number') return '—'
   // 학습률은 학습 준비 화면과 같은 지수 모양(2e-5)
-  return key === 'lr' ? value.toExponential(0) : String(value)
+  return key === 'lr' ? rateText(value) : String(value)
 }
 
 /** 둘째 줄의 설정 값들. 진하게: 이어 학습이면 부모 판과 다른 값, 처음부터면 사람이 직접 정한 값(자동과 다름). */

@@ -12,6 +12,9 @@ const KB = 1024
 const MB = KB * 1024
 const GB = MB * 1024
 
+// 학습률 글의 유효 숫자 수 (적은 2.5e-5가 2e-5 · 3e-5로 반올림되어 보이지 않게)
+const RATE_DIGITS = 3
+
 // 한글 음절의 처음과 끝(가~힣). 받침을 계산할 때 쓴다.
 const HANGUL_FIRST = 0xac00
 const HANGUL_LAST = 0xd7a3
@@ -32,6 +35,12 @@ type Ending = 'none' | 'batchim' | 'rieul'
 /** 숫자에 쉼표를 넣는다. 1234.6 → "1,235" */
 export function fmt(value: number): string {
   return Math.round(value).toLocaleString('ko-KR')
+}
+
+/** 학습률을 지수 모양으로. 2e-5 → "2e-5", 2.5e-5 → "2.5e-5" (유효 숫자 셋까지, 뒤의 0은 뺌) */
+export function rateText(value: number): string {
+  const [mantissa, exponent] = value.toExponential(RATE_DIGITS - 1).split('e')
+  return `${mantissa.replace(/\.?0+$/, '')}e${Number(exponent)}`
 }
 
 /** 비율을 백분율 정수로. pct(3, 10) → 30, 전체가 0이면 0 */

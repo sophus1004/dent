@@ -85,8 +85,7 @@ MODE_ONCE = "once"
 MODE_AUTO = "auto"
 MODES = (MODE_ONCE, MODE_AUTO)
 
-# 시간 상한(분)으로 고를 수 있는 값. 0은 '나아지지 않을 때까지'(그래도 MAX_MODELS에서 멈춘다)
-MINUTE_CHOICES = (10, 30, 60, 0)
+# 시간 상한(분)의 기본. 0은 '나아지지 않을 때까지'(그래도 MAX_MODELS에서 멈춘다), 적는 범위는 TRAINING_MINUTES_RANGE
 DEFAULT_MINUTES = 30
 
 # 자동 개선이 만드는 최대 판 수 (시간 상한이 없을 때도 끝이 있게)
@@ -155,8 +154,10 @@ MIN_PROBE_BATCH = 4
 # 학습하는 층은 늘 전체, 최대 길이는 데이터의 가장 긴 문장으로 정해 칸이 아니다(사용자가 정함).
 SETTING_KEYS = ("lr", "epochs", "batch", "folds")
 
-# 설정 찾기: 학습률 후보. 직접 정할 때 고르는 값도 이것이다.
+# 설정 찾기: 학습률 후보. 직접 정할 때 바로 고르는 값도 이것이다(다른 값은 범위 안에서 적는다).
 SEARCH_LEARNING_RATES = (1e-5, 2e-5, 3e-5, 5e-5)
+# 학습률 글의 유효 숫자 수 (2.5e-5처럼 적은 값이 2e-5 · 3e-5로 반올림되어 보이지 않게)
+RATE_DIGITS = 3
 # 걸러 가며 재기(successive halving): 후보 모두를 첫 폴드들로 재고, 위 SEARCH_KEEP개만 다음 폴드들을 더 재
 # 지금까지 잰 폴드 전체의 교차 검증 매크로 F1로 고른다. 평가셋은 보지 않는다(판을 견주는 데에만 쓴다).
 SEARCH_FIRST_FOLDS = (0,)
@@ -164,7 +165,7 @@ SEARCH_MORE_FOLDS = (1, 2)
 SEARCH_KEEP = 2
 
 # 직접 정할 때 고르는 값: 학습률 · 폴드는 몇 가지 가운데 고르고(학습 도우미가 정한 값이 여기 없으면
-# 화면이 그 값도 함께 보인다), 에폭 · 배치 · 최대 길이는 범위 안의 자연수를 적는다.
+# 화면이 그 값도 함께 보인다), 학습률은 범위 안의 다른 값도 적을 수 있다. 에폭 · 배치는 범위 안의 자연수를 적는다.
 SETTING_CHOICES: dict[str, tuple[float, ...]] = {
     "lr": SEARCH_LEARNING_RATES,
     "folds": (3, 5),
@@ -416,8 +417,21 @@ def apply_manual(auto: TrainingSettings, manual: dict[str, Any] | None) -> Train
 
 
 def rate_text(rate: float) -> str:
-    """학습률 글: 화면과 같은 '2e-5' 모양 (1e-05가 아니라)."""
-    return f"{rate:.0e}".replace("e-0", "e-").replace("e+0", "e+")
+    """학습률 글: 화면과 같은 '2e-5' · '2.5e-5' 모양 (1e-05 · 2.50e-05가 아니라, 유효 숫자 셋까지)."""
+    mantissa, exponent = f"{rate:.{RATE_DIGITS - 1}e}".split("e")
+    if "." in mantissa:
+        mantissa = mantissa.rstrip("0").rstrip(".")
+    return f"{mantissa}e{int(exponent)}"
+
+
+def minutes_text(minutes: int) -> str:
+    """시간 상한 글: '45분' · '2시간' · '1시간 30분'. 0은 '나아지지 않을 때까지'."""
+    if minutes <= 0:
+        return "나아지지 않을 때까지"
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"{rest}분"
+    return f"{hours}시간 {rest}분" if rest else f"{hours}시간"
 
 
 def search_share(folds: int) -> float:
@@ -929,7 +943,7 @@ class TrainingLoop:
         seconds = float(model.metrics.get("seconds") or 0)
         # 다음 모델을 다 학습할 시간이 남지 않았으면 여기서 끝낸다.
         if remaining is not None and remaining < seconds:
-            return f"시간 {self.minutes}분"
+            return f"시간 {minutes_text(self.minutes)}"
         return ""
 
     async def _plan(self) -> None:
@@ -938,7 +952,7 @@ class TrainingLoop:
             self.db, dataset_id=self.dataset_id, manual=asdict(chosen), device=self.device
         )
         fit = next((row for row in plan.devices if row.key == self.device), None)
-        minutes = f"{self.minutes}분" if self.minutes else "나아지지 않을 때까지"
+        minutes = minutes_text(self.minutes)
         mode = "자동 개선" if self.mode == MODE_AUTO else "한 번 학습"
         estimate = f"약 {math.ceil((fit.seconds if fit else 0) / 60)}분" if fit else "—"
         self.plan_seconds = float(fit.seconds) if fit else None

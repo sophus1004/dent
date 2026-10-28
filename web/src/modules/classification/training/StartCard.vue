@@ -5,11 +5,12 @@
                  이어 학습은 아직 · [모델 화면]. 바꾸면 GET …/training/plan?base=로 다시 재 층 · 최대 길이 · 메모리 · 시간을 바꾼다.
     장치  이 PC의 장치마다 맞음(들어감 · 빠듯 · 안 들어감 · 느림) · 필요 / 여유 메모리 · 모델마다 어림. 학습 도우미가 권한 장치를 먼저 고른다.
           장치 표가 34rem보다 좁으면(도우미 창을 옆에 둘 때) 필요 / 여유 칸을 뺀다.
-    시간  상한(10 · 30 · 60분 · 나아지지 않을 때까지). 나아지지 않으면 일찍 끝난다.
+    시간  상한: 10분 · 30분 · 1시간 · 나아지지 않을 때까지를 바로 고르거나 분을 적는다(범위 minutes_range, 비우면 나아지지 않을 때까지).
+          나아지지 않으면 일찍 끝나고, 시간이 남아도 최대 판 수(max_models)에서 멈춘다.
     설정  [자동 | 직접]. 자동은 학습 도우미가 정한 값 한 줄(층은 늘 전체 · 최대 길이는 가장 긴 문장의 토큰으로 정해 칸이 없음, 학습률은 '찾기'),
           직접은 칸마다 정하고 옆에 자동 값:
-          학습률(찾기 · 후보 넷) · K-Fold 교차 검증의 폴드는 몇 가지 가운데
-          고르고, 에폭 · 배치는 범위 안의 자연수를 적는다(범위 밖이면 그 칸이 빨갛고 시작을 막는다).
+          학습률은 찾기 · 후보 넷을 바로 고르거나 범위 안의 값을 적고(2.5e-5 · 0.00004, 비우면 찾기), K-Fold 교차 검증의 폴드는
+          몇 가지 가운데 고르고, 에폭 · 배치는 범위 안의 자연수를 적는다(범위 밖이면 그 칸이 빨갛고 시작을 막는다).
           직접 정한 값이 바뀌면 GET …/training/plan으로 다시 재 장치마다 메모리 · 시간 어림을 바꾼다. 자동 값과 다른 칸만 보낸다.
           자동 개선은 모든 판이 같은 설정이다(바뀌는 것은 데이터뿐이라 고친 효과를 잴 수 있다).
     계획  바탕 모델(전체 층) · 학습률(찾기: 후보를 교차 검증으로 견줌 · 약 n분, 직접이면 그 값) · 평가셋(데이터 쪽 분할, 누수가 있으면
@@ -23,7 +24,7 @@ import { useDebounceFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { fileSize, fmt } from '@/system/format'
+import { fileSize, fmt, rateText } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import BaseDownloadDialog from '@/system/models/BaseDownloadDialog.vue'
 import { NativeSelect } from '@/system/ui/native-select'
@@ -36,6 +37,7 @@ import { dataRoute } from '@/modules/classification/diagnosis/checks'
 import {
   FIT_WORDS,
   gigabytes,
+  minutesText,
   SEARCH_LR,
   SETTING_FIELDS,
   settingsLine,
@@ -84,8 +86,10 @@ const WAYS: SegmentedOption<SettingsWay>[] = [
 ]
 // 직접 정한 값이 바뀐 뒤 계획을 다시 재기까지 기다리는 시간(밀리초)
 const REPLAN_WAIT_MS = 300
-// 자연수를 적는 칸 (나머지는 몇 가지 가운데 고른다)
+// 자연수를 적는 칸 (나머지는 몇 가지 가운데 고른다. 학습률은 고르거나 적는다)
 const NUMBER_KEYS: TrainingSettingKey[] = ['epochs', 'batch']
+// 적은 학습률을 반올림하는 유효 숫자 수 (화면 글 rateText와 같다: 보이는 값으로 학습한다)
+const RATE_DIGITS = 3
 
 // 고른 베이스 모델(처음엔 받은 계획의 것, 보통 내장 bge-m3) · 받기 창
 const base = ref<string>(props.plan.base_model)
@@ -93,6 +97,8 @@ const downloadOpen = ref(false)
 
 const mode = ref<TrainingMode>('auto')
 const minutes = ref<TrainingMinutes>(30)
+// 시간 칸에 적힌 글. 범위 안의 자연수면 minutes에 들어가고, 비우면 나아지지 않을 때까지(0)
+const minutesDraft = ref<string>(String(minutes.value))
 const device = ref<string>('')
 const way = ref<SettingsWay>('auto')
 // 직접 정하는 값. 처음엔 학습 도우미의 값으로 채운다(학습률은 '찾기').
@@ -111,22 +117,74 @@ let controller: AbortController | null = null
 const drafts = ref<Partial<Record<TrainingSettingKey, string>>>(
   Object.fromEntries(NUMBER_KEYS.map((key) => [key, String(props.plan.auto[key])])),
 )
+// 학습률 칸에 적힌 글. 범위 안의 수면 manual.lr에 들어가고, 비우면 찾기
+const rateDraft = ref<string>('')
 
 // 다시 재야 하는지: 받은 계획과 다른 베이스 모델이거나 직접 정한 칸이 있을 때
 const needsReplan = computed(() => base.value !== props.plan.base_model || (way.value === 'manual' && changedCount.value > 0))
 const shownPlan = computed(() => (needsReplan.value && replanned.value) || props.plan)
 const chosenBase = computed(() => shownPlan.value.bases.find((item) => item.name === base.value) ?? null)
-// 범위 밖이거나 자연수가 아닌 칸
-const invalidKeys = computed(() =>
-  way.value === 'manual' ? NUMBER_KEYS.filter((key) => parseNatural(key, drafts.value[key] ?? '') === null) : [],
+// 범위 밖이거나 읽을 수 없는 칸
+const invalidKeys = computed<TrainingSettingKey[]>(() => {
+  if (way.value !== 'manual') return []
+  const keys = NUMBER_KEYS.filter((key) => parseNatural(key, drafts.value[key] ?? '') === null)
+  return rateDraft.value.trim() && parseRate(rateDraft.value) === null ? ['lr', ...keys] : keys
+})
+const minutesInvalid = computed(
+  () => mode.value === 'auto' && minutesDraft.value.trim() !== '' && parseMinutes(minutesDraft.value) === null,
 )
+
+/** 글이 범위 안의 자연수면 그 수, 아니면 null. */
+function naturalIn(text: string, [low, high]: [number, number]): number | null {
+  if (!/^\d+$/.test(text.trim())) return null
+  const value = Number(text.trim())
+  return value >= low && value <= high ? value : null
+}
 
 /** 칸의 글이 범위 안의 자연수면 그 수, 아니면 null. */
 function parseNatural(key: TrainingSettingKey, text: string): number | null {
-  if (!/^\d+$/.test(text.trim())) return null
-  const value = Number(text.trim())
+  return naturalIn(text, props.plan.ranges[key])
+}
+
+/** 시간 칸의 글이 범위 안의 자연수(분)면 그 수, 아니면 null. */
+function parseMinutes(text: string): number | null {
+  return naturalIn(text, props.plan.minutes_range)
+}
+
+/** 학습률 칸의 글(2.5e-5 · 0.000025)이 범위 안의 수면 유효 숫자 셋으로 반올림한 수, 아니면 null. */
+function parseRate(text: string): number | null {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const value = Number(trimmed)
+  const [low, high] = props.plan.ranges.lr
+  if (!Number.isFinite(value) || value < low || value > high) return null
+  return Number(value.toPrecision(RATE_DIGITS))
+}
+
+/** 범위 밖일 때 칸 옆의 글: 학습률 '1e-6~1e-3' · 나머지 '자연수 1~20' */
+function rangeText(key: TrainingSettingKey): string {
   const [low, high] = props.plan.ranges[key]
-  return value >= low && value <= high ? value : null
+  return key === 'lr' ? `${rateText(low)}~${rateText(high)}` : `자연수 ${low}~${high}`
+}
+
+function onRateDraft(text: string | number): void {
+  rateDraft.value = String(text)
+  if (!rateDraft.value.trim()) {
+    manual.value.lr = SEARCH_LR
+    return
+  }
+  const value = parseRate(rateDraft.value)
+  if (value !== null) manual.value.lr = value
+}
+
+function onMinutesDraft(text: string | number): void {
+  minutesDraft.value = String(text)
+  if (!minutesDraft.value.trim()) {
+    minutes.value = 0
+    return
+  }
+  const value = parseMinutes(minutesDraft.value)
+  if (value !== null) minutes.value = value
 }
 
 function onDraft(key: TrainingSettingKey, text: string | number): void {
@@ -193,6 +251,18 @@ watch(
     }
   },
 )
+// 바로 고르는 칸(학습률 후보 · 시간)을 누르면 적힌 글도 맞춘다. 고치는 중인 잘못된 글은 그대로 둔다.
+watch(
+  () => manual.value.lr,
+  (rate) => {
+    if (rate === SEARCH_LR) rateDraft.value = ''
+    else if (parseRate(rateDraft.value) !== rate) rateDraft.value = rateText(rate)
+  },
+)
+watch(minutes, (value) => {
+  if (value === 0) minutesDraft.value = ''
+  else if (parseMinutes(minutesDraft.value) !== value) minutesDraft.value = String(value)
+})
 onBeforeUnmount(() => controller?.abort())
 
 watch(
@@ -211,6 +281,7 @@ const canStart = computed(
     !shownPlan.value.blocked &&
     !replanError.value &&
     invalidKeys.value.length === 0 &&
+    !minutesInvalid.value &&
     chosen.value !== null &&
     chosen.value.fit !== 'no',
 )
@@ -225,10 +296,14 @@ const searchFits = computed(
   () => mode.value === 'once' || !minutes.value || minutes.value >= searchMinutes.value + perModel.value,
 )
 const isSearching = computed(() => wantsSearch.value && searchFits.value)
+// 시간 안에 들어가는 판 수 · 최대 판 수에서 멈추는지(시간 상한이 없거나 시간이 남음)
+const modelsInTime = computed(() =>
+  Math.max(1, Math.floor((minutes.value - (isSearching.value ? searchMinutes.value : 0)) / perModel.value)),
+)
+const isCapped = computed(() => !minutes.value || modelsInTime.value > shownPlan.value.max_models)
 const plannedModels = computed(() => {
   if (mode.value === 'once') return 1
-  const limit = (minutes.value || 60) - (isSearching.value ? searchMinutes.value : 0)
-  return Math.max(1, Math.min(8, Math.floor(limit / perModel.value)))
+  return isCapped.value ? shownPlan.value.max_models : modelsInTime.value
 })
 
 function start(): void {
@@ -323,8 +398,34 @@ function start(): void {
     <div v-if="mode === 'auto'" class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3">
       <span class="pt-1 text-ui font-semibold text-muted-foreground">시간</span>
       <span class="grid gap-1.5">
-        <Segmented v-model="minutes" :options="MINUTES" label="시간" />
-        <span class="text-meta text-muted-foreground">상한 · 나아지지 않으면 일찍 끝남 · 모델 최대 {{ plannedModels }}개 어림</span>
+        <span class="flex flex-wrap items-center gap-x-2.5 gap-y-1" data-training-minutes>
+          <Segmented v-model="minutes" :options="MINUTES" label="시간" />
+          <span class="inline-flex items-center gap-1.5">
+            <Input
+              :model-value="minutesDraft"
+              type="number"
+              inputmode="numeric"
+              :min="plan.minutes_range[0]"
+              :max="plan.minutes_range[1]"
+              step="1"
+              placeholder="—"
+              class="h-7 w-20 tabular-nums"
+              aria-label="시간(분)"
+              :aria-invalid="minutesInvalid || undefined"
+              @update:model-value="onMinutesDraft($event)"
+            />
+            <span class="text-ui text-muted-foreground">분</span>
+          </span>
+          <span v-if="minutesInvalid" class="text-meta font-semibold text-danger-ink" data-minutes-invalid>
+            자연수 {{ plan.minutes_range[0] }}~{{ fmt(plan.minutes_range[1]) }}
+          </span>
+        </span>
+        <span class="text-meta tabular-nums text-muted-foreground">
+          <template v-if="minutes">상한 {{ minutesText(minutes) }} · 나아지지 않으면 일찍 끝남 · </template>
+          <template v-else>나아지지 않을 때 끝남 · </template>모델 최대 {{ plannedModels }}개<template
+            v-if="minutes && isCapped"
+          >(상한) · 시간 남음</template><template v-else-if="minutes"> 어림</template>
+        </span>
       </span>
     </div>
 
@@ -363,8 +464,20 @@ function start(): void {
               />
             </span>
             <Segmented v-else v-model="manual[field.key]" :options="optionsOf(field.key)" :label="field.name" />
+            <Input
+              v-if="field.key === 'lr'"
+              :model-value="rateDraft"
+              type="text"
+              inputmode="decimal"
+              placeholder="다른 값"
+              class="h-7 w-24 font-mono text-[12.5px] tabular-nums"
+              aria-label="학습률 값"
+              :aria-invalid="invalidKeys.includes('lr') || undefined"
+              data-rate-input
+              @update:model-value="onRateDraft($event)"
+            />
             <span v-if="invalidKeys.includes(field.key)" class="text-meta font-semibold text-danger-ink" data-setting-invalid>
-              자연수 {{ plan.ranges[field.key][0] }}~{{ plan.ranges[field.key][1] }}
+              {{ rangeText(field.key) }}
             </span>
             <span
               v-else
@@ -427,7 +540,7 @@ function start(): void {
       <span class="text-meta text-muted-foreground">
         <template v-if="isSearching">설정 찾기 약 {{ searchMinutes }}분 · </template>모델마다 약 {{ perModel }}분<template
           v-if="mode === 'auto'"
-        > · 최대 {{ minutes ? `${minutes}분` : '모델 8개' }}</template> · 작업으로 돎
+        > · 최대 {{ minutes ? minutesText(minutes) : `모델 ${plan.max_models}개` }}</template> · 작업으로 돎
       </span>
       <span v-if="error" class="text-ui text-danger-ink" data-training-error>{{ error }}</span>
       <Button v-if="cancellable" variant="outline" class="ml-auto" @click="emit('cancel')">취소</Button>

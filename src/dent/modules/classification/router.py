@@ -833,6 +833,8 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         },
         choices={key: list(values) for key, values in training_service.SETTING_CHOICES.items()},
         ranges={key: list(values) for key, values in training_service.SETTING_RANGES.items()},
+        minutes_range=list(system_training.TRAINING_MINUTES_RANGE),
+        max_models=training_service.MAX_MODELS,
         devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
         blocked=plan.blocked,
     )

@@ -85,6 +85,8 @@ LEARNING_RATE_RANGE = (1e-6, 1e-3)
 EPOCHS_RANGE = (1, 20)
 BATCH_RANGE = (1, 128)
 FOLDS_RANGE = (2, 10)
+# 자동 개선의 시간 상한(분)으로 적을 수 있는 범위: 1분 ~ 24시간. 0은 '나아지지 않을 때까지'라 범위 밖에서 따로 받는다.
+TRAINING_MINUTES_RANGE = (1, 1440)
 
 
 class TrainingStopped(Exception):

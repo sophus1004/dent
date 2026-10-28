@@ -1,5 +1,5 @@
 // 모델 화면의 낱말: 줄의 기본 한 줄 · 쓸 곳 · 상태 · 학습 설정 한 줄. 화면은 문장 없이 낱말 · 숫자만 쓴다.
-import { fileSize } from '@/system/format'
+import { fileSize, rateText } from '@/system/format'
 import type { ModelEntryRead, TrainedVersionRead } from '@/system/types'
 
 // 1분(초)
@@ -41,7 +41,7 @@ export function settingsText(settings: Record<string, unknown>): string {
   const parts: string[] = []
   const lr = number('lr')
   // 2e-5처럼 지수로 (학습 준비 화면과 같은 모양)
-  if (lr !== null) parts.push(lr.toExponential(0))
+  if (lr !== null) parts.push(rateText(lr))
   const epochs = number('epochs')
   if (epochs !== null) parts.push(`최대 ${epochs}에폭`)
   const batch = number('batch')

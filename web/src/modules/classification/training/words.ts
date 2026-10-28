@@ -1,4 +1,5 @@
 // 학습 모드의 낱말 · 작은 계산 (모델 목록 · 머리 · 세 칸이 같이 쓴다).
+import { rateText } from '@/system/format'
 import type { ModelBucket, TrainedModelRead, TrainingSettingKey, TrainingSettings } from '@/modules/classification/types'
 
 // 틀린 것의 칸: 이름 · 뜻 · 누가 고치나
@@ -27,9 +28,9 @@ export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
 // 학습률 칸의 '찾기'(설정 찾기로 고름)를 나타내는 값
 export const SEARCH_LR = 0
 
-/** 설정 값 하나의 글: '2e-5' · '찾기' · '6' · '5폴드' */
+/** 설정 값 하나의 글: '2e-5' · '2.5e-5' · '찾기' · '6' · '5폴드' */
 export function settingText(key: TrainingSettingKey, value: number): string {
-  if (key === 'lr') return value === SEARCH_LR ? '찾기' : value.toExponential(0)
+  if (key === 'lr') return value === SEARCH_LR ? '찾기' : rateText(value)
   if (key === 'folds') return `${value}폴드`
   return String(value)
 }
@@ -44,6 +45,15 @@ export function settingsLine(settings: TrainingSettings): string {
     `${settings.max_len}토큰`,
     settingText('folds', settings.folds),
   ].join(' · ')
+}
+
+/** 시간 상한 글: '45분' · '2시간' · '1시간 30분'. 0은 '나아지지 않을 때까지' */
+export function minutesText(minutes: number): string {
+  if (minutes <= 0) return '나아지지 않을 때까지'
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  if (!hours) return `${rest}분`
+  return rest ? `${hours}시간 ${rest}분` : `${hours}시간`
 }
 
 /** 점수 글 (소수 셋째 자리). 없으면 '—' */
