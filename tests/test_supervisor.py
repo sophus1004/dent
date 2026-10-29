@@ -11,7 +11,7 @@ import pytest
 from rich.console import Console
 
 from dent import supervisor
-from dent.system import embedded_models, workers
+from dent.system import embedded_models, serving, workers
 from dent.system.config import Settings
 from dent.system.embedded_models import ModelChoice, ServerPhase, ServerState
 from dent.system.models import ConnectionRole
@@ -298,3 +298,60 @@ def test_stop_asks_all_workers_at_once(tmp_path: Path, monkeypatch: pytest.Monke
     # 확인
     assert all(worker.asked_to_stop for worker in spawned)
     assert pool.spawned == {}
+
+
+# ---------- 올린 판의 모델 서버 ----------
+
+
+def _trained_spec(loaded_id: int, port: int) -> dict:
+    return {
+        "loaded_id": loaded_id,
+        "port": port,
+        "device": "mps",
+        "folder": f"/tmp/model-{loaded_id}",
+        "max_len": 24,
+        "name": f"고객 문의 #{loaded_id}",
+    }
+
+
+def test_sync_trained_spawns_wanted_servers_stops_unloaded_ones_and_keeps_crashed_ones_down(
+    tmp_path: Path,
+):
+    # 준비: 가짜 프로세스를 띄우는 함수(받은 인자를 적는다)
+    spawned: list[tuple[_FakeWorker, tuple[str, ...]]] = []
+
+    def spawn(_module: str, *args: str, **_kwargs: object) -> _FakeWorker:
+        process = _FakeWorker(len(spawned) + 1)
+        spawned.append((process, args))
+        return process
+
+    trained = supervisor.TrainedServers()
+    kwargs = _pool_kwargs(tmp_path)
+    settings = kwargs["settings"]
+
+    # 실행: 둘을 올리고 → 하나가 멈추고 → 다른 하나를 내린다
+    supervisor.sync_trained(
+        trained,
+        wanted={1: _trained_spec(1, 8110), 2: _trained_spec(2, 8111)},
+        spawn=spawn,
+        **kwargs,
+    )
+    first_state = serving.read_server_state(settings)
+    spawned[0][0].code = 1
+    supervisor.sync_trained(
+        trained,
+        wanted={1: _trained_spec(1, 8110), 2: _trained_spec(2, 8111)},
+        spawn=spawn,
+        **kwargs,
+    )
+    crashed_state = serving.read_server_state(settings)
+    supervisor.sync_trained(trained, wanted={1: _trained_spec(1, 8110)}, spawn=spawn, **kwargs)
+
+    # 확인: 인자로 포트 · 장치 · 폴더 · 최대 길이를 넘기고, 멈춘 서버는 다시 띄우지 않으며, 내린 서버엔 종료를 알린다
+    assert spawned[0][1][:4] == ("trained", "--loaded-id", "1", "--port")
+    assert "--max-len" in spawned[0][1] and "24" in spawned[0][1]
+    assert first_state == {1: True, 2: True}
+    assert crashed_state == {1: False, 2: True}
+    assert len(spawned) == 2
+    assert spawned[1][0].asked_to_stop
+    assert serving.read_server_state(settings) == {1: False}

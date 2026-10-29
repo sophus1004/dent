@@ -35,6 +35,7 @@ from dent.modules.generation import service as generation_service
 from dent.modules.retrieval import examples as retrieval_examples
 from dent.modules.retrieval import jobs as retrieval_jobs
 from dent.modules.retrieval import service as retrieval_service
+from dent.studio import jobs as studio_jobs
 from dent.system import (
     base_models,
     connections,
@@ -85,6 +86,7 @@ HANDLERS: dict[tuple[str, str], JobHandler] = {
     **retrieval_jobs.HANDLERS,  # 검색: 가져오기 · 뜻 분석 · 도우미 · 질의 만들기 · 오답 찾기 · 내보내기
     **generation_jobs.HANDLERS,  # 생성: 가져오기 · 뜻 분석 · 도우미 · 내보내기
     **evaluation_jobs.HANDLERS,  # 평가: 가져오기 · 분석 · 도우미 · 내보내기
+    **studio_jobs.HANDLERS,  # 스튜디오: 워크플로우 짜기(LLM, 데이터셋 없음)
 }
 
 # (모듈, 작업 종류)별 뒷정리 함수. 너무 여러 번 끊겨 실패로 둔 작업을 모듈에 알려,
@@ -94,6 +96,7 @@ FAILURE_HANDLERS: dict[tuple[str, str], JobHandler] = {
     **retrieval_jobs.FAILURE_HANDLERS,  # 검색
     **generation_jobs.FAILURE_HANDLERS,  # 생성
     **evaluation_jobs.FAILURE_HANDLERS,  # 평가
+    **studio_jobs.FAILURE_HANDLERS,  # 스튜디오
 }
 
 

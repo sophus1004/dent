@@ -1,0 +1,18 @@
+/*
+ * 스튜디오 머리 띠의 색. DENT와 다른 서비스로 보이게 머리만 어둡게 칠하고, 본문은 DENT 부품 그대로 둔다.
+ * 띠는 밝은 테마 · 어두운 테마 모두 어둡다(어두운 테마에서는 바탕보다 더 어둡게, 아래 경계선을 둔다). 선택 줄은 밝은 보라.
+ */
+:root {
+  --studio-bar: #17171d;
+  --studio-bar-border: #17171d;
+  --studio-bar-foreground: #f4f4f7;
+  --studio-bar-muted: rgb(244 244 247 / 0.62);
+  --studio-bar-line: rgb(244 244 247 / 0.24);
+  --studio-bar-hover: rgb(255 255 255 / 0.1);
+  --studio-bar-accent: #9d87ff;
+}
+
+[data-theme="dark"] {
+  --studio-bar: #08080b;
+  --studio-bar-border: var(--border);
+}

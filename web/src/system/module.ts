@@ -45,6 +45,8 @@ export interface DentModule {
   onJobFinished?: (job: JobRead) => void
   // 데이터셋의 학습한 모델을 보는 화면 주소(모델 화면의 [데이터셋]). 학습이 없는 모듈은 두지 않는다(데이터셋 첫 화면으로 간다).
   modelsPath?: (datasetId: number) => string
+  // 올린 판을 써 보는 화면 주소(문장 하나 · 평가 데이터, 판 올리기 한 줄의 [써 보기]). 없으면 버튼을 두지 않는다.
+  tryPath?: (datasetId: number, number: number) => string
 }
 
 // 같은 데이터로 학습한 판 견주기. 데이터셋 화면이 리더보드 부품(system/models/Board* · ComparePanel · Item*)에 넘긴다.

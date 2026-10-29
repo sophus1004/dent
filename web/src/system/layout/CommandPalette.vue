@@ -1,13 +1,14 @@
 <!--
-  ⌘K 팔레트: 화면 이동과 테마 바꾸기만 한다. ⌘K(Windows는 Ctrl+K)로 열고 닫는다.
+  ⌘K 팔레트: 화면 이동 · 스튜디오 열기(새 탭) · 테마 바꾸기만 한다. ⌘K(Windows는 Ctrl+K)로 열고 닫는다.
   '작업' 묶음에는 각 모듈이 내놓은 바로가기(commands)가 먼저 온다. 예: 새 데이터셋 가져오기
 -->
 <script setup lang="ts">
-import { Activity, History, House, SunMoon, type LucideIcon } from '@lucide/vue'
+import { Activity, History, House, SunMoon, Workflow, type LucideIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { openInNewTab, STUDIO_URL } from '@/system/apps'
 import { useModules } from '@/system/module'
 import { cycleTheme, nextTheme, theme, THEME_NAMES } from '@/system/theme'
 import {
@@ -35,6 +36,7 @@ const moveCommands: PaletteCommand[] = [
   { label: '홈', icon: House, run: () => void router.push('/') },
   { label: '상태', icon: Activity, run: () => void router.push('/status') },
   { label: '작업 기록', icon: History, run: () => void router.push('/jobs') },
+  { label: '스튜디오', icon: Workflow, hint: '새 탭', run: () => openInNewTab(STUDIO_URL) },
 ]
 
 const workCommands = computed<PaletteCommand[]>(() => [
@@ -83,6 +85,9 @@ useEventListener(document, 'keydown', (event: KeyboardEvent) => {
         >
           <component :is="command.icon" />
           <span class="truncate">{{ command.label }}</span>
+          <span v-if="command.hint" class="ml-auto text-meta text-muted-foreground">
+            {{ command.hint }}
+          </span>
         </CommandItem>
       </CommandGroup>
       <CommandGroup heading="작업">

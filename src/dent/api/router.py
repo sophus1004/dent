@@ -1,6 +1,7 @@
 """API를 /api/v1 아래로 모은다. 시스템 API를 먼저, 모듈 API를 그 뒤에 붙인다.
 
 모듈을 더하면 그 모듈의 라우터를 여기에 한 줄 더한다(모듈을 붙이는 세 곳 가운데 하나).
+스튜디오(DENT와 따로 된 워크플로우 페이지)의 API도 여기서 붙인다.
 """
 
 from fastapi import APIRouter
@@ -22,6 +23,7 @@ from dent.modules.classification import router as classification
 from dent.modules.evaluation import router as evaluation
 from dent.modules.generation import router as generation
 from dent.modules.retrieval import router as retrieval
+from dent.studio import router as studio
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -44,3 +46,6 @@ api_router.include_router(classification.router)
 api_router.include_router(retrieval.router)
 api_router.include_router(generation.router)
 api_router.include_router(evaluation.router)
+
+# 스튜디오: 워크플로우(LLM이 요청을 읽고 짬)
+api_router.include_router(studio.router)

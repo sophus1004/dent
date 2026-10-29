@@ -2,7 +2,7 @@
   학습 모드 모델 탭의 판 자세히(오른쪽 패널, 데이터셋 화면의 #dataset-side): 리더보드에서 고른 판 하나.
     머리     베이스 모델 #판 · 쓰는 중 · 가장 좋은 · 닫기
     이름: 값 F1(평가셋) · 지표 · 학습 전보다 · 학습 − 평가 · 학습(때 · 시간 · 장치) · 메모리 · 데이터(문장 · 지문) · 뒤에 고침 · 실패 까닭
-    조치     [#k와 견주기](같은 데이터의 쓰는 판과) · [쓰는 모델로] · [틀린 것](틀린 것 탭에서 이 판) · [그래프](모델 그래프에서 이 판:
+    조치     판 올리기 한 줄(system/models/LoadBar: 올리기 · 써 보기 · 내리기) · [#k와 견주기](같은 데이터의 쓰는 판과) · [쓰는 모델로] · [틀린 것](틀린 것 탭에서 이 판) · [그래프](모델 그래프에서 이 판:
              이어 학습한 줄기 · 판 기록 지우기)
     아래     손실 곡선(첫 폴드, 폴드들이 고른 에폭) · 헷갈린 쌍(라벨 → 예측) · 라벨별(평가셋: 정밀 · 재현 · F1 · 틀림, F1 0.9 아래는 호박) ·
              설정(학습 도우미가 정한 값, 사람이 직접 정한 칸은 '직접')
@@ -16,6 +16,7 @@ import { RouterLink } from 'vue-router'
 import { dateTimeText, fileSize, fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import { shortBase } from '@/system/models/board'
+import LoadBar from '@/system/models/LoadBar.vue'
 import { versionKey } from '@/system/models/graph'
 import type { GraphVersionRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
@@ -197,6 +198,13 @@ async function use(): Promise<void> {
       </dl>
 
       <div class="grid gap-1.5 px-4 pb-3">
+        <LoadBar
+          :dataset-id="version.dataset_id"
+          :number="version.number"
+          :module="version.module"
+          :has-files="version.has_files"
+          :done="version.status === 'done'"
+        />
         <Button v-if="compareWith" variant="outline" size="sm" data-action="version-compare" @click="emit('compare')">
           <GitCompareArrows />#{{ compareWith.number }}와 견주기
         </Button>

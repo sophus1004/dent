@@ -2,7 +2,7 @@
   그래프 화면의 오른쪽 자세히: 고른 줄 하나.
     판         머리(이름 · 쓰는 중 · 가장 좋은) · 길(베이스 모델 → … → 이 판) ·
                이름: 값(점수 · 지표 · 부모 대비 · 학습 · 메모리 · 한 일 · 데이터(지문) · 설정 · 자식 · 파일) ·
-               [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
+               판 올리기 한 줄(LoadBar) · [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
     베이스 모델  이름 · 출처 · 이 나무의 판 · 이어 학습 · 데이터셋
   판 기록 지우기는 이 화면에만 있다(목록 · 곁 패널은 파일만). 잠김: 학습 중 · 쓰는 판 · 이어 학습한 자식 판이 있는 판.
   지우기는 확인 창(ModelDeleteDialog)을 거치고 가장 좋은 판은 한 번 더 묻는다. 바꾸면 changed를 알린다(그래프를 다시 읽음).
@@ -24,6 +24,7 @@ import {
   type GraphRow,
   rowName,
 } from '@/system/models/graph'
+import LoadBar from '@/system/models/LoadBar.vue'
 import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { scoreText, secondsText, settingsText } from '@/system/models/words'
 import { pushToast } from '@/system/toasts'
@@ -224,6 +225,13 @@ async function remove(): Promise<void> {
         </div>
 
         <div class="grid gap-1.5 px-4 py-3">
+          <LoadBar
+            :dataset-id="version.dataset_id"
+            :number="version.number"
+            :module="version.module"
+            :has-files="version.has_files"
+            :done="version.status === 'done'"
+          />
           <!-- 기능 미구현: 사용자와 함께 구현 -->
           <Button size="sm" data-todo="model-continue" :disabled="!version.has_files"><GitBranchPlus />이 판에서 이어 학습</Button>
           <div class="grid grid-cols-2 gap-1.5">

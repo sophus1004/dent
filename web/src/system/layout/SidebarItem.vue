@@ -1,11 +1,11 @@
 <!--
   사이드바 한 줄: 아이콘 + 이름 (+ 오른쪽 작은 글자). system과 모듈이 같이 쓴다.
   to가 있으면 그 주소로 가는 줄이고, 지금 그 화면이면 흰 바탕으로 켜진다. to가 없으면 누를 수 없는 줄이다.
-  external이면 그 주소를 새 탭에서 연다(DENT와 따로 된 페이지, 예: 스튜디오). 이름 오른쪽에 ↗.
+  live는 이름 오른쪽의 초록 점 + 수(지금 도는 것, 예: 메모리에 올린 판 수). 0이면 숨긴다.
   사이드바가 아이콘 줄(rail)로 접히면 이름을 숨기고 툴팁으로 보인다.
 -->
 <script setup lang="ts">
-import { ArrowUpRight, type LucideIcon } from '@lucide/vue'
+import type { LucideIcon } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
@@ -23,8 +23,10 @@ const props = defineProps<{
   disabled?: boolean
   // 이름 오른쪽의 빨간 수. 0이면 숨긴다. 예: 확인 안 한 실패 수
   badge?: number
-  // 새 탭에서 여는 따로 된 페이지인지
-  external?: boolean
+  // 이름 오른쪽의 초록 수(지금 도는 것). 0이면 숨긴다. 예: 올린 판 수
+  live?: number
+  // live의 뜻(툴팁 · 화면 낭독기). 예: '올라감'
+  liveLabel?: string
 }>()
 
 // 줄 모양. 접히면 아이콘만 가운데에 둔다.
@@ -40,6 +42,7 @@ const ACTIVE_CLASS =
 
 const tooltip = computed(() => {
   if (props.badge) return `${props.label} · 실패 ${props.badge}`
+  if (props.live) return `${props.label} · ${props.liveLabel ?? ''} ${props.live}`.replace('  ', ' ')
   return props.note ? `${props.label} · ${props.note}` : props.label
 })
 </script>
@@ -47,15 +50,11 @@ const tooltip = computed(() => {
 <template>
   <Tooltip :disabled="!isRail">
     <TooltipTrigger as-child>
-      <a v-if="to && external" :href="`#${to}`" target="_blank" rel="noopener" :class="[ROW_CLASS, LINK_CLASS]" :data-external="to">
+      <RouterLink v-if="to" :to="to" :class="[ROW_CLASS, LINK_CLASS, 'relative']" :exact-active-class="ACTIVE_CLASS">
         <component :is="icon" />
-        <span class="min-w-0 flex-1 truncate rail:hidden">{{ label }}</span>
-        <ArrowUpRight class="size-3.5! text-subtle-foreground! rail:hidden" />
-      </a>
-      <RouterLink v-else-if="to" :to="to" :class="[ROW_CLASS, LINK_CLASS, 'relative']" :exact-active-class="ACTIVE_CLASS">
-        <component :is="icon" />
-        <!-- 접힌 사이드바(rail)에서는 수 대신 아이콘 오른쪽 위에 빨간 점 -->
+        <!-- 접힌 사이드바(rail)에서는 수 대신 아이콘 오른쪽 위에 빨간 점(실패) · 초록 점(지금 도는 것) -->
         <span v-if="badge" class="absolute top-1.5 left-[calc(50%+3px)] hidden size-2 rounded-full bg-danger ring-2 ring-sidebar rail:block" />
+        <span v-else-if="live" class="absolute top-1.5 left-[calc(50%+3px)] hidden size-2 rounded-full bg-success ring-2 ring-sidebar rail:block" />
         <span class="min-w-0 flex-1 truncate rail:hidden">{{ label }}</span>
         <span v-if="note" class="text-meta rail:hidden">{{ note }}</span>
         <span
@@ -65,6 +64,14 @@ const tooltip = computed(() => {
           data-badge
         >
           {{ badge }}
+        </span>
+        <span
+          v-else-if="live"
+          class="inline-flex h-[18px] items-center gap-1 rounded-full px-1.5 text-[11px] font-semibold text-success-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--success)_40%,transparent)] rail:hidden"
+          :aria-label="`${liveLabel ?? ''} ${live}`"
+          data-live
+        >
+          <span class="size-1.5 rounded-full bg-success" />{{ live }}
         </span>
       </RouterLink>
       <div

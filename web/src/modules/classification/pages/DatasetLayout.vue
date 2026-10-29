@@ -50,6 +50,7 @@ import { ApiError, errorMessage, isAbortError } from '@/system/http'
 import DatasetJobs from '@/system/layout/DatasetJobs.vue'
 import ModeSwitch, { type ModeItem } from '@/system/layout/ModeSwitch.vue'
 import TopBar from '@/system/layout/TopBar.vue'
+import { loadedItems, startLoadedPolling } from '@/system/models/loaded'
 import { Button } from '@/system/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/system/ui/dropdown-menu'
 import { Skeleton } from '@/system/ui/skeleton'
@@ -77,7 +78,7 @@ interface DatasetTab {
 
 // 학습 모드의 탭. 건수는 학습 상태에서 읽는다(trainingCounts)
 interface TrainingTab {
-  key: 'run' | 'models' | 'wrong' | 'eval'
+  key: 'run' | 'models' | 'wrong' | 'eval' | 'try'
   name: string
   routeName: string
 }
@@ -111,6 +112,7 @@ const TRAINING_TABS: TrainingTab[] = [
   { key: 'models', name: '모델', routeName: 'classification-training-models' },
   { key: 'wrong', name: '틀린 것', routeName: 'classification-training-wrong' },
   { key: 'eval', name: '평가셋', routeName: 'classification-training-eval' },
+  { key: 'try', name: '써 보기', routeName: 'classification-training-try' },
 ]
 
 // 모드 바꾸기의 학습 칸 시간을 다시 그리는 간격(밀리초)
@@ -167,6 +169,8 @@ const crumbs = computed(() => {
 const doneModels = computed(() => (training.state.value?.models ?? []).filter((model) => model.status === 'done'))
 // 틀린 것 · 평가셋 탭이 먼저 보이는 판: 쓰는 모델 → 가장 최근에 끝난 판
 const shownModel = computed(() => training.usedModel.value ?? doneModels.value[0] ?? null)
+// 이 데이터셋에서 메모리에 올린 판(머리의 '올라감' · 써 보기 탭의 수)
+const loadedHere = computed(() => loadedItems.value.filter((item) => item.dataset_id === datasetId.value))
 const trainingCounts = computed<Record<TrainingTab['key'], number | null>>(() => {
   const counts = shownModel.value?.metrics.counts
   return {
@@ -174,6 +178,8 @@ const trainingCounts = computed<Record<TrainingTab['key'], number | null>>(() =>
     models: training.state.value ? doneModels.value.length : null,
     wrong: counts ? counts.data + counts.model + counts.unsure : null,
     eval: shownModel.value?.eval_count ?? training.state.value?.plan.eval_rows ?? null,
+    // 써 보기: 이 데이터셋에서 올린 판 수(없으면 숨김)
+    try: loadedHere.value.length || null,
   }
 })
 
@@ -220,6 +226,7 @@ watch([datasetId, () => analysisFinished(datasetId.value)], loadSuggestionCount,
 // 도우미가 데이터를 바꾸면 머리 · 탭의 건수와 제안 대기 수를 다시 읽는다.
 watch(helperChanged, () => void refreshDataset())
 onMounted(() => window.addEventListener('keydown', onKeydown))
+onMounted(startLoadedPolling)
 onBeforeUnmount(() => {
   controller?.abort()
   window.removeEventListener('keydown', onKeydown)
@@ -384,6 +391,17 @@ function onDeleted(): void {
                       #{{ training.usedModel.value.number }} · F1 {{ scoreText(training.usedModel.value.score) }}
                     </b>
                   </span>
+                </template>
+                <template v-if="loadedHere.length">
+                  <span class="text-border-strong">/</span>
+                  <RouterLink
+                    :to="{ name: 'classification-training-try', params: { datasetId }, query: { model: loadedHere[0].number } }"
+                    class="inline-flex h-[18px] items-center gap-1 rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground hover:text-foreground"
+                    data-head-loaded
+                  >
+                    <span class="size-1.5 rounded-full" :class="loadedHere[0].phase === 'ok' ? 'bg-success' : 'bg-primary'" />
+                    {{ loadedHere[0].phase_text }} #{{ loadedHere[0].number }} · {{ loadedHere[0].device }}
+                  </RouterLink>
                 </template>
                 <template v-if="trainingCounts.eval !== null">
                   <span class="text-border-strong">/</span>

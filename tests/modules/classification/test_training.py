@@ -24,7 +24,7 @@ from sqlalchemy import select
 
 from dent.modules.classification import training
 from dent.modules.classification.jobs import run_training_job
-from dent.modules.classification.models import ModelPrediction, Record
+from dent.modules.classification.models import Label, ModelPrediction, Record
 from dent.system import base_models, jobs
 from dent.system import connections as connections_service
 from dent.system import helper as helper_service
@@ -311,6 +311,95 @@ async def test_once_training_makes_one_model_without_fixing(
     assert models[0].metrics["counts"]["unsure"] > 0
     assert models[0].score is not None
     assert models[0].metrics["per_label"]
+
+
+async def test_training_records_label_names_in_model_order_and_a_threshold_table(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+    schedule(monkeypatch, tmp_path, "1")
+    run_id = await _start(client, made.dataset.id, mode="once")
+    labels = list(
+        await db_session.scalars(
+            select(Label.name).where(Label.dataset_id == made.dataset.id).order_by(Label.id)
+        )
+    )
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 칸 차례(라벨 번호 순)의 이름 · 문턱마다 자동 수 ≥ 맞힌 수, 문턱이 오를수록 자동이 줄거나 같다
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert model.settings["label_names"] == labels
+    table = model.metrics["thresholds"]
+    assert [row["th"] for row in table] == list(training.THRESHOLD_STEPS)
+    assert all(0 <= row["correct"] <= row["auto"] <= model.eval_count for row in table)
+    assert [row["auto"] for row in table] == sorted((row["auto"] for row in table), reverse=True)
+
+
+async def test_migration_fills_label_names_and_thresholds_of_versions_trained_before(
+    db_session, make_dataset
+):
+    # 준비: 라벨 이름 · 문턱 표를 적기 전에 학습한 판(문장마다 예측만 있음, 평가셋 둘 중 하나는 낮은 확률로 틀림)
+    made = await make_dataset("학습", ROWS)
+    records = list(
+        await db_session.scalars(
+            select(Record).where(Record.dataset_id == made.dataset.id).order_by(Record.id)
+        )
+    )
+    model = TrainedModel(
+        dataset_id=made.dataset.id,
+        module="classification",
+        number=1,
+        status=TrainingStatus.DONE,
+        base_model="BAAI/bge-m3",
+        device="cpu",
+        score=0.5,
+        metrics={"accuracy": 0.5},
+    )
+    db_session.add(model)
+    await db_session.flush()
+    other = next(record.label_id for record in records if record.label_id != records[0].label_id)
+    db_session.add_all(
+        ModelPrediction(
+            model_id=model.id,
+            record_id=record.id,
+            in_eval=index < 2,
+            label_id=record.label_id,
+            predicted_label_id=record.label_id if index != 1 else other,
+            predicted_prob=0.95 if index != 1 else 0.6,
+            label_prob=0.9,
+        )
+        for index, record in enumerate(records)
+        if record.label_id is not None
+    )
+    await db_session.commit()
+    names = dict(
+        (
+            await db_session.execute(
+                select(Label.id, Label.name).where(Label.dataset_id == made.dataset.id)
+            )
+        ).all()
+    )
+    expected_labels = [
+        names[label_id] for label_id in sorted({r.label_id for r in records if r.label_id})
+    ]
+    dataset_id = made.dataset.id
+    config = Config(str(ALEMBIC_INI))
+
+    # 실행
+    await asyncio.to_thread(command.downgrade, config, "0031")
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    # 확인: 문턱 0.5에선 둘 다 자동(하나 틀림), 0.8부터는 맞힌 하나만
+    db_session.expire_all()
+    filled = await system_training.get_model(db_session, dataset_id=dataset_id, number=1)
+    assert filled.settings["label_names"] == expected_labels
+    table = {row["th"]: (row["auto"], row["correct"]) for row in filled.metrics["thresholds"]}
+    assert table[0.5] == (2, 1)
+    assert table[0.8] == (1, 1)
+    assert filled.metrics["accuracy"] == 0.5
 
 
 async def test_training_records_the_board_and_the_data_key_of_its_predictions(

@@ -3,7 +3,8 @@
 // 2. 한 모듈은 다른 모듈을 import하지 않는다.
 // 3. modules를 import하는 곳은 src/main.ts와 src/modules.ts뿐이다.
 // 4. 모듈 목록(src/modules.ts)은 src/main.ts만 import한다. 목록은 모든 모듈을 불러오기 때문이다.
-// 5. 스튜디오(src/studio, DENT와 따로 된 페이지)는 src/main.ts만 import한다. 스튜디오는 system만 import한다(모듈을 모른다).
+// 5. 스튜디오(src/studio, DENT와 따로 된 페이지 · 자기 시작 파일 src/studio/main.ts)는 스튜디오 밖에서 import하지 않는다.
+//    스튜디오는 system만 import한다(모듈을 모른다).
 // 6. v-html을 쓰지 않는다. 데이터 속 글자가 HTML로 실행되지 않게 하려는 것이다.
 // 7. 모든 파일은 이 파일이 하는 일을 적은 한국어 주석(// 또는 <!-- -->)으로 시작한다.
 //    shadcn-vue로 새 부품(src/system/ui)을 더하면 맨 위에 한 줄을 달아야 통과한다.
@@ -20,8 +21,6 @@ const ENTRY_FILES = ['src/main.ts', 'src/modules.ts']
 // 모듈 목록 파일. import 경로에는 확장자가 없을 수도 있다('@/modules').
 const MODULE_LIST = ['src/modules', 'src/modules.ts']
 const MODULE_LIST_USER = 'src/main.ts'
-// 스튜디오를 import해도 되는 곳
-const STUDIO_USER = 'src/main.ts'
 // import x from 'a' · export { x } from 'a' · import 'a' · import('a')
 const FROM_PATTERN = /(?:import|export)[^'"`]*?from\s*['"]([^'"]+)['"]/.source
 const BARE_PATTERN = /import\s*\(?\s*['"]([^'"]+)['"]/.source
@@ -72,8 +71,8 @@ for (const file of listFiles(SRC)) {
     }
     const isStudioTarget = target !== null && target.startsWith(STUDIO_DIR)
     const isInsideStudio = self.startsWith(STUDIO_DIR)
-    if (isStudioTarget && !isInsideStudio && self !== STUDIO_USER) {
-      problems.push(`${self}: 스튜디오(${target})는 ${STUDIO_USER}만 import합니다.`)
+    if (isStudioTarget && !isInsideStudio) {
+      problems.push(`${self}: 스튜디오(${target})는 따로 된 페이지라 스튜디오 밖에서 import하지 않습니다.`)
       continue
     }
     const targetModule = target && moduleOf(target)

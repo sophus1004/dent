@@ -3,13 +3,16 @@
 정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델 · 학습 중인 데이터셋은 지우지 않는다.
 하나씩: 판을 쓰는 모델로 두기 · 판 파일 지우기 · 받아 둔 내장 모델 지우기 · 토크나이저 지우기.
 그래프: 모든 판과 베이스 모델. 판 기록 지우기는 그래프 화면만 쓴다(끝 판만, 파일을 지워도 판은 그래프에 남는다).
+올리기: 판을 메모리에 올리고 내리고(관리 프로세스가 판마다 모델 서버를 띄움), 올린 판으로 예측한다. DENT와 스튜디오가 함께 쓴다.
 """
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+import httpx
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dent.system import devices, serving
 from dent.system import model_catalog as catalog_service
 from dent.system.config import get_settings
 from dent.system.db import get_db
@@ -20,22 +23,39 @@ from dent.system.schemas import (
     CleanupItemRead,
     CleanupPlanRead,
     CleanupResultRead,
+    DeviceRead,
     GraphRead,
     GraphRootRead,
     GraphVersionRead,
+    LoadCreate,
+    LoadedListRead,
+    LoadedRead,
     LossCurveRead,
     ModelCatalogRead,
     ModelEntryRead,
     ModelRemovedRead,
     ModelUseRead,
+    PredictCreate,
+    PredictLabelRead,
+    PredictRead,
+    PredictRowRead,
     ProtectedModelRead,
+    ServerSpecRead,
     TrainedLineRead,
     TrainedVersionRead,
+    UnloadedRead,
 )
 
 router = APIRouter(prefix="/models", tags=["모델"])
 
+
+def get_http_transport() -> httpx.AsyncBaseTransport | None:
+    """올린 판의 모델 서버에 붙을 때 쓸 전송 계층. 평소에는 None(실제 네트워크)이고 테스트가 가짜로 바꾼다."""
+    return None
+
+
 Db = Annotated[AsyncSession, Depends(get_db)]
+Transport = Annotated[httpx.AsyncBaseTransport | None, Depends(get_http_transport)]
 
 
 @router.get("")
@@ -95,6 +115,108 @@ async def delete_version(dataset_id: int, number: int, db: Db) -> ModelRemovedRe
     return ModelRemovedRead(freed_bytes=freed)
 
 
+@router.get("/devices")
+def list_devices() -> list[DeviceRead]:
+    """이 PC의 장치(판을 올릴 곳): GPU 다음에 CPU."""
+    return [
+        DeviceRead(
+            key=device.key,
+            label=device.label,
+            name=device.name,
+            is_gpu=device.is_gpu,
+            total_bytes=device.total_bytes,
+            free_bytes=device.free_bytes,
+        )
+        for device in devices.list_devices()
+    ]
+
+
+@router.get("/loaded")
+async def list_loaded(db: Db, transport: Transport) -> LoadedListRead:
+    """올린 판과 지금 단계(띄우는 중 · 불러오는 중 · 올라감 · 실패 · 멈춤), 올린 순서대로."""
+    versions = await serving.list_loaded(db, settings=get_settings(), transport=transport)
+    return LoadedListRead(
+        items=[_loaded_read(version) for version in versions], max_loaded=serving.MAX_LOADED
+    )
+
+
+@router.get("/loaded/servers")
+async def list_servers(db: Db, transport: Transport) -> list[ServerSpecRead]:
+    """관리 프로세스가 띄울 판 서버들(원하는 상태). 파일을 그사이 지운 판은 뺀다."""
+    settings = get_settings()
+    versions = await serving.list_loaded(db, settings=settings, transport=transport)
+    return [
+        ServerSpecRead(
+            loaded_id=spec.loaded_id,
+            port=spec.port,
+            device=spec.device,
+            folder=str(spec.folder),
+            max_len=spec.max_len,
+            name=spec.name,
+        )
+        for spec in serving.server_specs(settings, versions)
+    ]
+
+
+@router.post("/trained/{dataset_id}/{number}/load", status_code=status.HTTP_202_ACCEPTED)
+async def load_version(
+    dataset_id: int, number: int, data: LoadCreate, db: Db, transport: Transport
+) -> LoadedRead:
+    """판을 올린다(관리 프로세스가 몇 초 안에 모델 서버를 띄운다). 없으면 404, 파일 · 라벨이 없거나 없는 장치면 422,
+    다른 장치에 올라가 있거나 너무 많거나 학습 중 GPU면 409."""
+    settings = get_settings()
+    training_active = await catalog_service.training_active(db)
+    loaded = await serving.load(
+        db,
+        settings=settings,
+        dataset_id=dataset_id,
+        number=number,
+        device=data.device,
+        training_active=training_active,
+    )
+    versions = await serving.list_loaded(db, settings=settings, transport=transport)
+    return _loaded_read(next(version for version in versions if version.loaded.id == loaded.id))
+
+
+@router.delete("/trained/{dataset_id}/{number}/load")
+async def unload_version(dataset_id: int, number: int, db: Db) -> UnloadedRead:
+    """판을 내린다(관리 프로세스가 서버를 종료한다). 없으면 404. 이미 내려 있으면 unloaded = false."""
+    unloaded = await serving.unload(db, dataset_id=dataset_id, number=number)
+    return UnloadedRead(unloaded=unloaded)
+
+
+@router.post("/trained/{dataset_id}/{number}/predict")
+async def predict(
+    dataset_id: int, number: int, data: PredictCreate, db: Db, transport: Transport
+) -> PredictRead:
+    """올린 판으로 예측한다(토큰 · 잘림 · 라벨마다 logit · 확률). 없으면 404, 올라가 있지 않거나 준비 전이면 409,
+    모델 서버가 답하지 않으면 502."""
+    result = await serving.predict(
+        db,
+        settings=get_settings(),
+        dataset_id=dataset_id,
+        number=number,
+        texts=data.texts,
+        transport=transport,
+    )
+    return PredictRead(
+        rows=[
+            PredictRowRead(
+                text=row.text,
+                tokens=row.tokens,
+                cut=row.cut,
+                labels=[
+                    PredictLabelRead(name=name, logit=logit, prob=prob)
+                    for name, logit, prob in row.labels
+                ],
+            )
+            for row in result.rows
+        ],
+        ms=result.ms,
+        max_len=result.max_len,
+    )
+
+
 @router.delete("/builtin/{key}")
 async def delete_builtin(key: str, db: Db) -> ModelRemovedRead:
     """받아 둔 내장 모델 파일을 지운다. 없으면 404, 이번 실행에 올렸거나 학습이 쓰는 중이면 409."""
@@ -138,6 +260,27 @@ async def run_cleanup(data: CleanupCreate, db: Db) -> CleanupResultRead:
     result = await catalog_service.clean(db, settings=get_settings(), keys=data.keys)
     return CleanupResultRead(
         removed=result.removed, freed_bytes=result.freed_bytes, skipped=result.skipped
+    )
+
+
+def _loaded_read(version: serving.LoadedVersion) -> LoadedRead:
+    model = version.model
+    return LoadedRead(
+        model_id=model.id,
+        dataset_id=model.dataset_id,
+        dataset_name=version.dataset_name,
+        number=model.number,
+        module=model.module,
+        base_model=model.base_model,
+        score=model.score,
+        device=version.loaded.device,
+        port=version.loaded.port,
+        created_at=version.loaded.created_at,
+        phase=version.phase.value,
+        phase_text=serving.PHASE_WORDS[version.phase],
+        detail=version.detail,
+        memory_bytes=version.memory_bytes,
+        load_seconds=version.load_seconds,
     )
 
 

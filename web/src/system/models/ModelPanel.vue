@@ -1,7 +1,8 @@
 <!--
   모델 화면의 곁 패널: 고른 줄 하나의 자세한 것.
     학습한 모델   머리(이름 · 모듈 · 판 n) · 판 버튼(#1 · #2 … 쓰는 판에 표, 넘치면 옆으로) ·
-                  고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 결정) · '그래프' 칸(GraphBox: 고른 판의 길 · [그래프 보기]) ·
+                  고른 판의 이름: 값(점수 · 학습 · 데이터 · 설정 · 결정) · 판 올리기 한 줄(LoadBar) ·
+                  '그래프' 칸(GraphBox: 고른 판의 길 · [그래프 보기]) ·
                   파일(체크포인트 · 크기 · 지움) ·
                   [이 판에서 이어 학습] [쓰는 모델로] [내려받기] [데이터셋] · 지우기 [파일]
     내장 모델     저장소 · 커밋 · 파일 · 폴더 · 상태 · 쓰는 곳 · 이번 실행 · '그래프' 칸(학습한 판 수) · 지우기 [파일](storage에 받아 둔 것만)
@@ -34,6 +35,7 @@ import { dateTimeText, fileSize, fmt, relativeTime } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import { useModules } from '@/system/module'
 import GraphBox from '@/system/models/GraphBox.vue'
+import LoadBar from '@/system/models/LoadBar.vue'
 import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { builtinState, keptText, scoreText, secondsText, settingsText } from '@/system/models/words'
 import { pushToast } from '@/system/toasts'
@@ -267,6 +269,16 @@ async function remove(): Promise<void> {
               <dd class="m-0 font-semibold" :class="version.kept === false ? 'text-warning-ink' : ''">{{ keptText(version) }}</dd>
             </template>
           </dl>
+
+          <LoadBar
+            v-if="version && entry.dataset_id !== null && entry.module"
+            class="mx-4 mb-3"
+            :dataset-id="entry.dataset_id"
+            :number="version.number"
+            :module="entry.module"
+            :has-files="version.has_files"
+            :done="version.status === 'done'"
+          />
 
           <GraphBox v-if="version && graph" :graph="graph" :dataset-id="entry.dataset_id" :number="version.number" />
 

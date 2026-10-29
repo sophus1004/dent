@@ -1,5 +1,5 @@
 // 시스템 API를 부르는 함수: 올린 파일, 허깅페이스 미리 보기, 데이터셋 목록, 가져오기 기록, 작업, 작업 실행기, 내보낸 파일,
-// 외부 모델 연결, 모델 목록, 학습 베이스 모델.
+// 외부 모델 연결, 모델 목록, 판 올리기 · 내리기 · 예측, 학습 베이스 모델.
 // 주소 하나에 함수 하나이고, 이름은 백엔드 라우터 함수와 같다. 모두 /api/v1 아래에 있다.
 // 실패하면 http.ts의 ApiError(한국어 문장)를 던진다. 모듈만의 API는 각 모듈의 api.ts에 있다.
 import { request, upload, type UploadOptions } from '@/system/http'
@@ -15,6 +15,7 @@ import type {
   ConnectionUpdate,
   DatasetRead,
   DatasetUpdate,
+  DeviceRead,
   ExportRead,
   FilePreviewRead,
   HelperEventRead,
@@ -26,8 +27,11 @@ import type {
   JobQuery,
   JobRead,
   GraphRead,
+  LoadedListRead,
+  LoadedRead,
   ModelCatalogRead,
   ModelRemovedRead,
+  PredictRead,
   TrainedLineRead,
   WorkersRead,
 } from '@/system/types'
@@ -227,6 +231,31 @@ export function deleteVersion(datasetId: number, number: number): Promise<ModelR
 /** 판 그래프: 베이스 모델 · 판(부모 · 데이터셋 · 점수) · 학습 중인 데이터셋. */
 export function getGraph(signal?: AbortSignal): Promise<GraphRead> {
   return request('GET', `${BASE}/models/graph`, { signal })
+}
+
+/** 이 PC의 장치(판을 올릴 곳): GPU 다음에 CPU. */
+export function getDevices(signal?: AbortSignal): Promise<DeviceRead[]> {
+  return request('GET', `${BASE}/models/devices`, { signal })
+}
+
+/** 올린 판과 지금 단계(띄우는 중 · 불러오는 중 · 올라감 · 실패 · 멈춤). */
+export function getLoaded(signal?: AbortSignal): Promise<LoadedListRead> {
+  return request('GET', `${BASE}/models/loaded`, { signal })
+}
+
+/** 판을 올린다(관리 프로세스가 몇 초 안에 띄움). 파일 · 라벨이 없거나 없는 장치면 422, 다른 장치 · 너무 많음 · 학습 중 GPU면 409. */
+export function loadVersion(datasetId: number, number: number, device: string): Promise<LoadedRead> {
+  return request('POST', `${BASE}/models/trained/${datasetId}/${number}/load`, { body: { device } })
+}
+
+/** 판을 내린다. */
+export function unloadVersion(datasetId: number, number: number): Promise<{ unloaded: boolean }> {
+  return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}/load`)
+}
+
+/** 올린 판으로 예측한다. 올라가 있지 않거나 준비 전이면 409. */
+export function predictVersion(datasetId: number, number: number, texts: string[]): Promise<PredictRead> {
+  return request('POST', `${BASE}/models/trained/${datasetId}/${number}/predict`, { body: { texts } })
 }
 
 /** 받아 둔 내장 모델 파일을 지운다. 이번 실행에 올렸거나 학습이 쓰는 중이면 409. */

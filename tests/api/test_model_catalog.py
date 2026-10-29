@@ -3,9 +3,18 @@
 
 from fastapi import status
 
-from dent.system import training
+from dent.api import model_catalog as models_api
+from dent.main import app
+from dent.system import devices, training
 from dent.system.config import get_settings
-from tests.system.helpers import FILE_BYTES, link_parent, make_trained_line
+from dent.system.devices import Device
+from tests.system.helpers import (
+    FILE_BYTES,
+    link_parent,
+    make_loadable_line,
+    make_trained_line,
+    trained_server_transport,
+)
 
 API = "/api/v1/models"
 
@@ -283,3 +292,40 @@ async def test_delete_tokenizer_returns_404_when_missing(client, db_session):
 
     # 확인
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_load_list_predict_and_unload_a_version(client, db_session, monkeypatch):
+    # 준비: 올릴 수 있는 판과 가짜 판 모델 서버
+    monkeypatch.setattr(
+        devices, "list_devices", lambda: [Device(key="cpu", label="CPU", name="10코어")]
+    )
+    app.dependency_overrides[models_api.get_http_transport] = lambda: trained_server_transport()
+    dataset = await make_loadable_line(db_session)
+    url = f"{API}/trained/{dataset.id}/1"
+
+    try:
+        # 실행
+        found = await client.get(f"{API}/devices")
+        loaded = await client.post(f"{url}/load", json={"device": "cpu"})
+        listed = await client.get(f"{API}/loaded")
+        servers = await client.get(f"{API}/loaded/servers")
+        predicted = await client.post(f"{url}/predict", json={"texts": ["환불해 주세요"]})
+        blocked = await client.delete(f"{url}/files")
+        unloaded = await client.delete(f"{url}/load")
+        bad_device = await client.post(f"{url}/load", json={"device": "cuda:7"})
+        too_many = await client.post(f"{url}/predict", json={"texts": ["a"] * 65})
+    finally:
+        app.dependency_overrides.pop(models_api.get_http_transport, None)
+
+    # 확인
+    assert [device["key"] for device in found.json()] == ["cpu"]
+    assert loaded.status_code == status.HTTP_202_ACCEPTED
+    assert (loaded.json()["phase"], loaded.json()["phase_text"]) == ("ok", "올라감")
+    assert [item["number"] for item in listed.json()["items"]] == [1]
+    assert servers.json()[0]["max_len"] == 24
+    assert predicted.json()["rows"][0]["labels"][0] == {"name": "환불", "logit": 3.2, "prob": 0.95}
+    assert blocked.status_code == status.HTTP_409_CONFLICT
+    assert unloaded.json() == {"unloaded": True}
+    assert bad_device.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert too_many.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)

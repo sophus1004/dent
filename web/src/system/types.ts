@@ -691,6 +691,71 @@ export interface ModelRemovedRead {
   freed_bytes: number
 }
 
+/** 이 PC의 장치 하나(판을 올릴 곳). */
+export interface DeviceRead {
+  // 장치 글자(cuda:0 · mps · cpu) · 사람이 읽는 이름 · 자세한 이름
+  key: string
+  label: string
+  name: string
+  is_gpu: boolean
+  // 전체 · 여유 메모리(바이트). 모르면 null
+  total_bytes: number | null
+  free_bytes: number | null
+}
+
+// 올린 판의 단계: 띄우는 중 · 불러오는 중 · 올라감 · 실패 · 멈춤 · 관리 프로세스 없음
+export type LoadPhase = 'starting' | 'loading' | 'ok' | 'failed' | 'stopped' | 'no_supervisor'
+
+/** 올린 판 하나와 지금 단계. */
+export interface LoadedRead {
+  // 판 기록 번호(모든 데이터셋에서 하나) · 데이터셋 · 판 번호 · 모듈 · 베이스 모델 · 점수
+  model_id: number
+  dataset_id: number
+  dataset_name: string
+  number: number
+  module: string
+  base_model: string
+  score: number | null
+  device: string
+  port: number
+  created_at: string
+  phase: LoadPhase
+  // 단계의 화면 글 · 까닭이나 장치 글
+  phase_text: string
+  detail: string
+  // 장치 메모리(바이트) · 불러온 초. 모르면 null
+  memory_bytes: number | null
+  load_seconds: number | null
+}
+
+/** 올린 판 목록(올린 순서). */
+export interface LoadedListRead {
+  items: LoadedRead[]
+  max_loaded: number
+}
+
+/** 라벨 하나의 logit · 확률. */
+export interface PredictLabelRead {
+  name: string
+  logit: number
+  prob: number
+}
+
+/** 문장 하나의 예측: 토큰(잘린 뒤) · 잘린 토큰 수 · 라벨마다(확률이 높은 것부터, 맨 앞이 예측). */
+export interface PredictRowRead {
+  text: string
+  tokens: string[]
+  cut: number
+  labels: PredictLabelRead[]
+}
+
+/** 예측 한 번의 결과. */
+export interface PredictRead {
+  rows: PredictRowRead[]
+  ms: number
+  max_len: number
+}
+
 /** 그래프의 판 하나: 판 자세히에 판 번호 · 부모(이어 학습한 판) · 데이터셋을 더한 것. */
 export interface GraphVersionRead extends TrainedVersionRead {
   id: number

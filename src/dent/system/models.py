@@ -790,3 +790,30 @@ class TrainedModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LoadedModel(Base):
+    """메모리에 올린 학습한 모델 판 하나(원하는 상태).
+
+    관리 프로세스가 몇 초마다 이 표를 읽어 판마다 모델 서버를 띄우고, 줄이 없어지면(내리기 · 판이나 데이터셋을 지움)
+    그 서버를 종료한다. 같은 판은 한 번만 올려 DENT와 스튜디오가 함께 쓴다.
+    """
+
+    __tablename__ = "system_loaded_models"
+
+    # 올린 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+
+    # 올린 판. 판 기록을 지우면 이 줄도 지워져 관리 프로세스가 서버를 종료한다. 같은 판은 한 번만 올린다.
+    trained_model_id: Mapped[int] = mapped_column(
+        ForeignKey("system_trained_models.id", ondelete="CASCADE"), unique=True
+    )
+
+    # 올린 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
+    device: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
+
+    # 그 판의 모델 서버 포트(이 PC 안에서만 연다). 올린 판끼리 겹치지 않는다.
+    port: Mapped[int] = mapped_column(Integer, unique=True)
+
+    # 올린 시각
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

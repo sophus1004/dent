@@ -404,3 +404,84 @@ async def test_embedding_app_pushes_back_with_retry_after_when_backlog_is_full(m
     assert done.status_code == status.HTTP_200_OK
     assert second.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert second.headers["Retry-After"] == "1"
+
+
+# ---------- 학습한 판 ----------
+
+
+class _FakeClassifier:
+    """가짜 분류 판: 문장마다 같은 logit · 확률을 낸다(torch 없이)."""
+
+    def __init__(self, folder: Path, device: str, max_len: int) -> None:
+        self.folder, self.device, self.max_len = folder, device, max_len
+
+    def memory_bytes(self) -> int | None:
+        return 1_000
+
+    def classify(self, texts: list[str]) -> dict[str, Any]:
+        rows = [
+            {
+                "tokens": ["[CLS]", text, "[SEP]"],
+                "cut": 0,
+                "logits": [1.0, 0.0],
+                "probs": [0.73, 0.27],
+            }
+            for text in texts
+        ]
+        return {"rows": rows, "ms": 3.0, "max_len": self.max_len}
+
+
+def test_prepare_trained_loads_on_the_device_and_answers_classify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 준비
+    monkeypatch.setattr(embedded_models, "missing_packages", lambda _models: [])
+    state = ModelState(model_server.TrainedServed(key="고객 문의 #11"))
+
+    def prepare(current: ModelState) -> Any:
+        return model_server.prepare_trained(
+            current,
+            folder=tmp_path,
+            device="cpu",
+            max_len=24,
+            resolve_device=_cpu,
+            load=_FakeClassifier,
+        )
+
+    app = ModelApp(state, prepare=prepare)
+    _run_prepare(app)
+
+    # 실행
+    async def run() -> tuple[httpx.Response, httpx.Response]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://model.test") as client:
+            health = await client.get("/health")
+            answer = await client.post("/v1/classify", json={"texts": ["환불"]})
+            return health, answer
+
+    health, answer = asyncio.run(run())
+
+    # 확인: /health에 역할 · 메모리 · 불러온 초, 예측은 문장마다 토큰 · logit · 확률
+    assert (health.json()["status"], health.json()["role"]) == ("ok", "trained")
+    assert health.json()["memory_bytes"] == 1_000
+    assert answer.json()["rows"][0]["tokens"] == ["[CLS]", "환불", "[SEP]"]
+    assert answer.json()["max_len"] == 24
+
+
+def test_prepare_trained_fails_when_packages_are_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 준비
+    monkeypatch.setattr(embedded_models, "missing_packages", lambda _models: ["torch"])
+    state = ModelState(model_server.TrainedServed(key="고객 문의 #11"))
+
+    # 실행 · 확인
+    with pytest.raises(ExternalServiceError, match="torch"):
+        model_server.prepare_trained(
+            state,
+            folder=tmp_path,
+            device="cpu",
+            max_len=24,
+            resolve_device=_cpu,
+            load=_FakeClassifier,
+        )

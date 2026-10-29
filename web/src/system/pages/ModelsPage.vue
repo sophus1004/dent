@@ -1,13 +1,14 @@
 <!--
   모델 (#/models): 이 PC의 모델을 한 곳에서 본다 — 학습한 모델(데이터셋마다 한 줄) · 내장 모델 · 받은 토크나이저.
     결론    모델 n · 모두 n GB · 여유 n GB · 정리할 수 있음 n GB [정리]
+    올라감  메모리에 올린 판마다 한 줄(이름 · 베이스 모델 · 장치 · 단계 · [써 보기] [내리기]). 올린 판이 없으면 없다. 목록 줄에도 '올라감'.
     거르기  어디에 쓰나(전체 · 학습한 모델이 있는 모듈) · 찾기. 내장 모델은 모든 모듈이 쓰므로 늘 보인다.
     목록    출처 묶음(DENT에서 학습 · 내장 · 허깅페이스 토크나이저), 한 줄 = 이름 + 기본 하나(쓰는 판 · 점수) · 쓸 곳 · 크기 · 마지막
     곁 패널 줄을 누르면 ModelPanel(판 버튼 · 이름: 값 · 파일 · 할 일 · 지우기). 연 줄은 주소 뒤 ?model=에 둔다. Esc로 닫는다.
             패널에서 바꾸거나 지우면 목록을 다시 읽고, 줄이 없어졌으면(마지막 판 기록 · 토크나이저를 지움) 패널을 닫는다.
 -->
 <script setup lang="ts">
-import { Box, Download, GraduationCap, Package, Plus, Search, Sparkles } from '@lucide/vue'
+import { Box, Cpu, Download, GraduationCap, Package, Plus, Search, Sparkles } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -17,6 +18,8 @@ import { fileSize, fmt, relativeTime } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import { useModules } from '@/system/module'
+import LoadBar from '@/system/models/LoadBar.vue'
+import { loadedItems, startLoadedPolling } from '@/system/models/loaded'
 import ModelPanel from '@/system/models/ModelPanel.vue'
 import { builtinState, entryLine, sizeText } from '@/system/models/words'
 import type { ModelCatalogRead, ModelEntryRead } from '@/system/types'
@@ -71,6 +74,10 @@ const sections = computed(() =>
     rows: entries.value.filter((entry) => entry.source === section.source && visible(entry)),
   })).filter((section) => section.rows.length > 0),
 )
+
+// 올린 판이 있는 데이터셋(목록 줄의 '올라감')
+const loadedDatasets = computed(() => new Set(loadedItems.value.map((item) => item.dataset_id)))
+onMounted(startLoadedPolling)
 
 const selectedKey = computed(() => (typeof route.query.model === 'string' ? route.query.model : null))
 const selected = computed(() => entries.value.find((entry) => entry.key === selectedKey.value) ?? null)
@@ -130,6 +137,25 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         </span>
       </div>
 
+      <!-- 올라감 -->
+      <section v-if="loadedItems.length" class="card overflow-hidden" aria-label="올라감" data-models-loaded>
+        <div class="flex h-9 items-center gap-2 border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] text-meta font-semibold text-muted-foreground">
+          <Cpu class="size-3.5" />올라감<span class="font-normal">{{ loadedItems.length }}</span>
+        </div>
+        <div
+          v-for="item in loadedItems"
+          :key="item.model_id"
+          class="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-center gap-x-4 border-b px-[18px] py-2 last:border-b-0"
+          :data-loaded="`${item.dataset_id}:${item.number}`"
+        >
+          <span class="grid min-w-0">
+            <span class="truncate text-ui font-semibold">{{ item.dataset_name }} #{{ item.number }}</span>
+            <span class="truncate text-meta text-muted-foreground">{{ item.base_model.split('/').pop() }} · {{ moduleName(item.module) }} · {{ item.device }}</span>
+          </span>
+          <LoadBar compact :dataset-id="item.dataset_id" :number="item.number" :module="item.module" has-files done />
+        </div>
+      </section>
+
       <!-- 거르기 -->
       <div class="flex flex-wrap items-center gap-2">
         <Segmented v-model="filter" :options="filterOptions" label="어디에 쓰나" />
@@ -163,7 +189,14 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         >
           <span class="grid min-w-0">
             <span class="truncate text-ui font-semibold" :class="{ 'font-mono text-[12.5px]': entry.source !== 'trained' }">{{ entry.name }}</span>
-            <span class="truncate text-meta text-muted-foreground">{{ entryLine(entry) }}</span>
+            <span class="flex min-w-0 items-center gap-1.5">
+              <span class="truncate text-meta text-muted-foreground">{{ entryLine(entry) }}</span>
+              <span
+                v-if="entry.dataset_id !== null && loadedDatasets.has(entry.dataset_id)"
+                class="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground"
+                data-row-loaded
+              ><span class="size-1.5 rounded-full bg-success" />올라감</span>
+            </span>
           </span>
           <span class="truncate text-meta text-muted-foreground">{{ useText(entry) }}</span>
           <span class="text-right text-meta tabular-nums text-muted-foreground">{{ sizeText(entry) }}</span>

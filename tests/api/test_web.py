@@ -7,6 +7,7 @@ from dent.api.web import mount_web
 
 # 가짜 화면 폴더에 넣는 파일 내용
 INDEX_HTML = "<!doctype html><title>DENT</title>"
+STUDIO_HTML = "<!doctype html><title>DENT 스튜디오</title>"
 APP_JS = "console.log('dent')"
 
 
@@ -70,3 +71,25 @@ async def test_placeholder_is_served_when_web_is_not_built(tmp_path):
     assert response.status_code == status.HTTP_200_OK
     assert response.text == INDEX_HTML
     assert response.headers["cache-control"] == "no-cache"
+
+
+async def test_studio_page_is_served_from_its_own_folder_when_web_is_built(tmp_path):
+    # 준비
+    studio = tmp_path / "dist" / "studio"
+    studio.mkdir(parents=True)
+    (tmp_path / "dist" / "index.html").write_text(INDEX_HTML, encoding="utf-8")
+    (studio / "index.html").write_text(STUDIO_HTML, encoding="utf-8")
+    app = FastAPI()
+    mount_web(app, tmp_path)
+
+    # 실행
+    async with _web_client(app) as http:
+        page = await http.get("/studio/")
+        without_slash = await http.get("/studio")
+
+    # 확인
+    assert page.status_code == status.HTTP_200_OK
+    assert page.text == STUDIO_HTML
+    assert page.headers["cache-control"] == "no-cache"
+    assert without_slash.status_code == status.HTTP_307_TEMPORARY_REDIRECT
+    assert without_slash.headers["location"].endswith("/studio/")

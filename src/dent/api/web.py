@@ -2,7 +2,8 @@
 
 화면을 빌드한 결과(web/dist)가 있으면 그것을, 아직 없으면 켜졌는지만 보여 주는
 임시 화면(web/placeholder)을 내준다. API 주소보다 뒤에 붙여야 API가 가려지지 않는다.
-화면 주소는 # 뒤에 있으므로(#/classification/3) 서버는 index.html 하나만 내주면 되고,
+화면은 두 페이지다: DENT(/ → index.html) · 스튜디오(/studio/ → studio/index.html, DENT와 따로 된 서비스).
+페이지 안의 주소는 # 뒤에 있으므로(#/classification/3) 서버는 페이지마다 index.html 하나만 내주면 되고,
 없는 주소(/api/v1/없는-것 포함)는 화면 대신 404 JSON을 돌려준다.
 """
 

@@ -18,6 +18,7 @@ from dent.system.models import (
     MAX_WORKERS,
     MIN_WORKERS,
     MODEL_NAME_MAX_LENGTH,
+    STATUS_MAX_LENGTH,
     ConnectionRole,
     ExportStatus,
     HelperEventKind,
@@ -705,6 +706,13 @@ CLEANUP_KEY_MAX_LENGTH = 1024
 # 정리 한 번에 받는 열쇠 수 상한
 CLEANUP_MAX_KEYS = 500
 
+# 판을 올릴 장치 글자의 최대 길이 (판 기록의 장치 칸과 같다)
+LOAD_DEVICE_MAX_LENGTH = STATUS_MAX_LENGTH
+
+# 예측할 문장 하나의 최대 글자 수 · 한 번에 받는 문장 수(serving과 모델 서버가 같은 값을 쓴다)
+PREDICT_TEXT_MAX_LENGTH = 5_000
+PREDICT_MAX_TEXTS = 64
+
 
 class ModelUseRead(BaseModel):
     """모델을 쓰는 곳 하나."""
@@ -959,6 +967,122 @@ class ModelRemovedRead(BaseModel):
 
     # 비운 크기(바이트)
     freed_bytes: int
+
+
+class DeviceRead(BaseModel):
+    """이 PC의 장치 하나(판을 올릴 곳)."""
+
+    # 장치 글자(cuda:0 · mps · cpu) · 사람이 읽는 이름 · 자세한 이름
+    key: str
+    label: str
+    name: str
+
+    # GPU인지 · 전체 · 여유 메모리(바이트, 모르면 None)
+    is_gpu: bool
+    total_bytes: int | None
+    free_bytes: int | None
+
+
+class LoadCreate(BaseModel):
+    """판 올리기 입력."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 올릴 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
+    device: str = Field(min_length=1, max_length=LOAD_DEVICE_MAX_LENGTH)
+
+
+class LoadedRead(BaseModel):
+    """올린 판 하나와 지금 단계."""
+
+    # 판 기록 번호(모든 데이터셋에서 하나) · 데이터셋 · 판 번호 · 모듈 · 베이스 모델 · 점수
+    model_id: int
+    dataset_id: int
+    dataset_name: str
+    number: int
+    module: str
+    base_model: str
+    score: float | None
+
+    # 올린 장치 · 포트 · 올린 시각
+    device: str
+    port: int
+    created_at: datetime
+
+    # 단계: starting · loading · ok · failed · stopped · no_supervisor, 화면 글 · 까닭이나 장치 글
+    phase: str
+    phase_text: str
+    detail: str
+
+    # 장치 메모리(바이트) · 불러온 초. 모르면 None
+    memory_bytes: int | None
+    load_seconds: float | None
+
+
+class LoadedListRead(BaseModel):
+    """올린 판 목록(올린 순서)."""
+
+    # 올린 판들 · 올릴 수 있는 최대 수
+    items: list[LoadedRead]
+    max_loaded: int
+
+
+class ServerSpecRead(BaseModel):
+    """관리 프로세스가 띄울 판 서버 하나."""
+
+    # 올린 번호 · 포트 · 장치 · 모델 폴더(절대 경로) · 최대 토큰 길이 · 화면에 보일 이름
+    loaded_id: int
+    port: int
+    device: str
+    folder: str
+    max_len: int
+    name: str
+
+
+class UnloadedRead(BaseModel):
+    """판 내리기 결과."""
+
+    # 올라가 있었는지(False면 이미 내려 있었음)
+    unloaded: bool
+
+
+class PredictCreate(BaseModel):
+    """올린 판으로 예측하기 입력."""
+
+    # 문장들. 앞뒤 공백은 그대로 둔다(학습한 글과 같게).
+    texts: list[Annotated[str, Field(min_length=1, max_length=PREDICT_TEXT_MAX_LENGTH)]] = Field(
+        min_length=1, max_length=PREDICT_MAX_TEXTS
+    )
+
+
+class PredictLabelRead(BaseModel):
+    """라벨 하나의 logit · 확률."""
+
+    # 라벨 이름 · logit · 확률(softmax)
+    name: str
+    logit: float
+    prob: float
+
+
+class PredictRowRead(BaseModel):
+    """문장 하나의 예측."""
+
+    # 넣은 문장 · 토큰(특수 토큰 포함, 잘린 뒤) · 잘린 토큰 수
+    text: str
+    tokens: list[str]
+    cut: int
+
+    # 라벨마다 logit · 확률(확률이 높은 것부터, 맨 앞이 예측)
+    labels: list[PredictLabelRead]
+
+
+class PredictRead(BaseModel):
+    """예측 한 번의 결과."""
+
+    # 문장마다 예측 · 모델 서버의 계산 시간(밀리초) · 학습 때의 최대 토큰 길이
+    rows: list[PredictRowRead]
+    ms: float
+    max_len: int
 
 
 class GraphVersionRead(TrainedVersionRead):

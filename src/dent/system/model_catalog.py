@@ -22,7 +22,7 @@ from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.system import datasets as datasets_service
-from dent.system import embedded_models, tokenizers
+from dent.system import embedded_models, serving, tokenizers
 from dent.system import training as training_service
 from dent.system.config import Settings
 from dent.system.exceptions import ConflictError, NotFoundError
@@ -68,6 +68,7 @@ TOKENIZER_USE = "길이 세기"
 
 TRAINING_BUSY_MESSAGE = "학습이 도는 동안은 이 데이터셋의 판을 지우거나 바꿀 수 없습니다."
 USED_VERSION_MESSAGE = "쓰는 판입니다. 다른 판을 쓰는 모델로 둔 뒤 지울 수 있습니다."
+LOADED_VERSION_MESSAGE = "올라간 판입니다. 내린 뒤 지울 수 있습니다."
 NOT_DONE_MESSAGE = "다 학습한 판만 쓰는 모델로 둘 수 있습니다."
 BUILTIN_NOT_FOUND_MESSAGE = "내장 모델을 찾을 수 없습니다."
 BUILTIN_RUNNING_MESSAGE = (
@@ -328,6 +329,7 @@ async def cleanup_plan(db: AsyncSession, *, settings: Settings) -> CleanupPlan:
 
     versions = CleanupGroup(key="versions", title="쓰지 않는 판")
     protected: list[tuple[str, str]] = []
+    loaded = await serving.loaded_model_ids(db)
     for dataset_id, models in by_dataset.items():
         best = _best_number(models)
         used = next((model for model in models if model.is_used), None)
@@ -337,6 +339,9 @@ async def cleanup_plan(db: AsyncSession, *, settings: Settings) -> CleanupPlan:
                 continue
             if model.is_used:
                 protected.append((label, "쓰는 판"))
+                continue
+            if model.id in loaded:
+                protected.append((label, "올라감"))
                 continue
             if model.number == best:
                 protected.append((label, "가장 좋은 판"))
@@ -483,7 +488,7 @@ async def delete_builtin(db: AsyncSession, *, settings: Settings, key: str) -> i
     if embedded_models.chosen_choice(model.role) is not None:
         raise ConflictError(BUILTIN_RUNNING_MESSAGE)
     is_base_model = key == training_service.BASE_MODEL_KEY
-    if is_base_model and await _training_active(db):
+    if is_base_model and await training_active(db):
         raise ConflictError(BASE_TRAINING_MESSAGE)
     return embedded_models.remove_downloaded(settings, model)
 
@@ -515,16 +520,18 @@ async def _version(db: AsyncSession, *, dataset_id: int, number: int) -> Trained
     """바꿀 수 있는 판. 데이터셋 · 판이 없으면 NotFoundError, 학습이 돌면 ConflictError."""
     await datasets_service.get_dataset(db, dataset_id=dataset_id)
     model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
-    if await _training_active(db, dataset_id=dataset_id):
+    if await training_active(db, dataset_id=dataset_id):
         raise ConflictError(TRAINING_BUSY_MESSAGE)
     return model
 
 
 async def _removable_version(db: AsyncSession, *, dataset_id: int, number: int) -> TrainedModel:
-    """지울 수 있는 판. _version에 더해 쓰는 판이면 ConflictError."""
+    """지울 수 있는 판. _version에 더해 쓰는 판이거나 올라간 판이면 ConflictError."""
     model = await _version(db, dataset_id=dataset_id, number=number)
     if model.is_used:
         raise ConflictError(USED_VERSION_MESSAGE)
+    if model.id in await serving.loaded_model_ids(db):
+        raise ConflictError(LOADED_VERSION_MESSAGE)
     return model
 
 
@@ -538,7 +545,7 @@ def _remove_version_folder(settings: Settings, model: TrainedModel) -> int:
     return freed
 
 
-async def _training_active(db: AsyncSession, *, dataset_id: int | None = None) -> bool:
+async def training_active(db: AsyncSession, *, dataset_id: int | None = None) -> bool:
     """학습이 기다리거나 도는지: 학습 도우미 실행 · 대기하거나 학습 중인 판. 데이터셋을 주지 않으면 어느 데이터셋이든.
 
     판 기록이 생기기 전(메모리 확인 · 설정 찾기)에도 실행은 돈다. 학습은 앞 판의 점수 · 예측과 견주므로 그동안 판을 건드리지 않는다.

@@ -45,7 +45,7 @@ from rich.console import Console, Group, RenderableType
 from rich.live import Live
 from rich.text import Text
 
-from dent.system import devices, embedded_db, embedded_models, workers
+from dent.system import devices, embedded_db, embedded_models, serving, workers
 from dent.system.checks import ALEMBIC_INI
 from dent.system.config import DEFAULT_PORT, LOOPBACK_HOST, PROJECT_ROOT, Settings, get_settings
 from dent.system.devices import Device
@@ -128,6 +128,9 @@ MODEL_LOG_FILES = {
 # 모델 서버를 종료하라고 한 뒤 기다리는 최대 시간(초). 서버의 정리 시간(5초)보다 길게.
 MODEL_STOP_TIMEOUT_S = 10.0
 
+# 올린 판(학습한 판)의 모델 서버: 로그 줄 앞의 이름 머리. 이 이름으로 시작하는 줄은 모델 서버처럼 터미널에 보이지 않는다.
+TRAINED_LABEL_PREFIX = "판 "
+
 # 남은 프로세스를 종료하라고 한 뒤 기다리는 최대 시간(초). 넘으면 강제로 종료한다.
 LEFTOVER_STOP_TIMEOUT_S = 15.0
 
@@ -200,6 +203,20 @@ class ModelServers:
 
 
 @dataclass
+class TrainedServers:
+    """올린 판마다 띄운 모델 서버. 원하는 상태는 API(올린 판 목록)에서 읽는다."""
+
+    # 올린 번호 → 프로세스 (멈추거나 내리면 빠진다)
+    spawned: dict[int, subprocess.Popen[str]] = field(default_factory=dict)
+
+    # 멈춘 올린 번호. 다시 띄우지 않고(같은 까닭으로 또 멈추지 않게) 화면에 '멈춤'으로 보인다. 내리면 빠진다.
+    exited: set[int] = field(default_factory=set)
+
+    # 종료하라고 한 프로세스 → 강제로 종료할 시각(time.monotonic)
+    stopping: dict[subprocess.Popen[str], float] = field(default_factory=dict)
+
+
+@dataclass
 class WorkerPool:
     """작업 실행기 번호마다 프로세스 · 상태. 관리 프로세스만 늘리고 줄인다."""
 
@@ -256,7 +273,9 @@ class ChildOutput:
 
     def _show(self, label: str, line: str) -> None:
         """보일 줄이면 '시각  이름  내용'으로 보인다."""
-        is_model_server = label in MODEL_LOG_LABELS.values()
+        is_model_server = label in MODEL_LOG_LABELS.values() or label.startswith(
+            TRAINED_LABEL_PREFIX
+        )
         if is_model_server:
             return
         is_info = CHILD_LINE.match(line) is not None and self.term.child_level(line) is None
@@ -463,6 +482,7 @@ def run(
     output = ChildOutput(term)
     processes: dict[str, subprocess.Popen[str]] = {}
     models = ModelServers(device_texts=device_texts(choices, found))
+    trained = TrainedServers()
     pool = WorkerPool()
     code = 0
     try:
@@ -499,6 +519,7 @@ def run(
             pool=pool,
             env=env,
             base_url=base_url,
+            trained=trained,
         )
         if stopped is not None:
             term.fail(f"{stopped}가 멈췄습니다. 위의 안내를 확인하세요. 나머지도 종료합니다.")
@@ -514,6 +535,8 @@ def run(
         _stop(processes, term, pool=pool)
         workers.remove_pool_state(settings)
         _stop_models(models, term)
+        stop_trained(trained)
+        serving.remove_server_state(settings)
         _stop_embedded_database(settings)
         term.end("DENT를 종료했습니다")
         if record.state != FAILED:
@@ -968,10 +991,12 @@ def _watch(
     pool: WorkerPool | None = None,
     env: dict[str, str] | None = None,
     base_url: str | None = None,
+    trained: TrainedServers | None = None,
 ) -> str | None:
     """종료 요청이 오거나 API 서버가 멈출 때까지 지켜본다. 멈춘 것의 이름, 종료 요청이면 None.
 
     작업 실행기는 몇 초마다 정한 수에 맞춰 늘리거나 줄이고, 멈춘 번호는 다시 띄운다.
+    올린 판의 모델 서버도 같은 때 원하는 상태(올린 판 목록)에 맞춰 띄우거나 종료한다.
     모델 서버의 진행이 바뀌면 한 줄씩 알린다. 모델 서버가 멈추면 알리기만 하고 계속 지켜본다
     (모델 없이도 데이터를 보고 고칠 수 있다).
     """
@@ -997,6 +1022,16 @@ def _watch(
                     _follow_worker_count(
                         client, base_url, pool, env=env, output=output, settings=settings, term=term
                     )
+                    if trained is not None:
+                        _follow_trained(
+                            client,
+                            base_url,
+                            trained,
+                            env=env,
+                            output=output,
+                            settings=settings,
+                            term=term,
+                        )
                     next_pool_poll = time.monotonic() + POOL_POLL_INTERVAL_S
             if time.monotonic() >= next_poll:
                 report_models(models, settings=settings, term=term)
@@ -1023,6 +1058,101 @@ def _follow_worker_count(
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return
     sync_pool(pool, count=count, env=env, output=output, settings=settings, term=term)
+
+
+def _follow_trained(
+    client: httpx.Client,
+    base_url: str,
+    trained: TrainedServers,
+    *,
+    env: dict[str, str],
+    output: ChildOutput,
+    settings: Settings,
+    term: Terminal,
+) -> None:
+    """올린 판 목록을 읽어 서버를 맞춘다. 읽지 못하면(API가 잠깐 바쁨) 다음에 다시 본다."""
+    try:
+        specs = client.get(f"{base_url}/api/v1/models/loaded/servers").json()
+        wanted = {int(spec["loaded_id"]): spec for spec in specs}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return
+    sync_trained(trained, wanted=wanted, env=env, output=output, settings=settings, term=term)
+
+
+def sync_trained(
+    trained: TrainedServers,
+    *,
+    wanted: dict[int, dict[str, Any]],
+    env: dict[str, str],
+    output: ChildOutput,
+    settings: Settings,
+    term: Terminal | None = None,
+    spawn: Callable[..., subprocess.Popen[str]] | None = None,
+) -> None:
+    """올린 판마다 서버를 띄우고, 내린 판의 서버는 종료하라고 알린다(제때 끝나지 않으면 강제로). 멈춘 서버는 다시 띄우지 않는다.
+
+    서버마다 도는지 · 멈췄는지를 상태 파일에 적는다(API가 '멈춤'을 보인다).
+    """
+    start = spawn or _spawn
+    for loaded_id in [key for key in trained.spawned if key not in wanted]:
+        process = trained.spawned.pop(loaded_id)
+        _ask_to_stop(process)
+        trained.stopping[process] = time.monotonic() + MODEL_STOP_TIMEOUT_S
+    trained.exited &= set(wanted)
+    for process, deadline in list(trained.stopping.items()):
+        if process.poll() is not None:
+            del trained.stopping[process]
+        elif time.monotonic() >= deadline:
+            process.kill()
+            del trained.stopping[process]
+    for loaded_id, spec in wanted.items():
+        process = trained.spawned.get(loaded_id)
+        label = f"{TRAINED_LABEL_PREFIX}{spec['name']}"
+        if process is not None and process.poll() is not None:
+            del trained.spawned[loaded_id]
+            trained.exited.add(loaded_id)
+            if term is not None:
+                log = f"storage/logs/{serving.log_name(loaded_id)}"
+                term.event(label, f"모델 서버가 멈췄습니다 · {log}", level="오류")
+            continue
+        if process is None and loaded_id not in trained.exited:
+            trained.spawned[loaded_id] = start(
+                MODEL_SERVER_MODULE,
+                "trained",
+                "--loaded-id",
+                str(loaded_id),
+                "--port",
+                str(spec["port"]),
+                "--device",
+                str(spec["device"]),
+                "--folder",
+                str(spec["folder"]),
+                "--max-len",
+                str(spec["max_len"]),
+                "--name",
+                str(spec["name"]),
+                env=env,
+                output=output,
+                label=label,
+            )
+    servers = {loaded_id: True for loaded_id in trained.spawned}
+    servers |= {loaded_id: False for loaded_id in trained.exited}
+    serving.write_server_state(settings, servers=servers)
+
+
+def stop_trained(trained: TrainedServers) -> None:
+    """올린 판의 서버를 모두 종료한다. 제때 끝나지 않으면 강제로 종료한다."""
+    processes = [*trained.spawned.values(), *trained.stopping]
+    for process in processes:
+        _ask_to_stop(process)
+    for process in processes:
+        try:
+            process.wait(timeout=MODEL_STOP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    trained.spawned.clear()
+    trained.stopping.clear()
 
 
 def report_models(models: ModelServers, *, settings: Settings, term: Terminal) -> None:

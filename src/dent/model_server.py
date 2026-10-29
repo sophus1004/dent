@@ -1,4 +1,4 @@
-"""내장 모델 서버: python -m dent.model_server embedding|jev
+"""모델 서버: python -m dent.model_server embedding|jev · python -m dent.model_server trained --port … --folder …
 
 런처가 실행할 때 고른 내장 모델(system/embedded_models.py, 환경 변수 RUN_ENV)마다 하나씩 띄운다. 127.0.0.1의 PORT+1(임베딩) ·
 PORT+2(Jev)에서 연다. 실행하자마자 /health로 단계를 알리고, 뒤에서 파일 확인 · 받기 → 장치 확인 → 불러오기 → 준비됨으로 간다.
@@ -10,6 +10,8 @@ PORT+2(Jev)에서 연다. 실행하자마자 /health로 단계를 알리고, 뒤
 
 - 임베딩(bge-m3): OpenAI 호환 POST /v1/embeddings · GET /v1/models. dense 1,024차원(첫 토큰, 길이 1로 정규화).
 - Jev(laya): laya의 Jev 호환 서버(POST /v1/systemone)를 그대로 쓰되 체크포인트를 storage/models/laya에서 읽는다.
+- 학습한 판(trained): DENT가 학습한 분류 판 하나를 올려 POST /v1/classify(토큰 · 잘림 · logit · 확률)로 예측한다.
+  관리 프로세스가 올린 판(system_loaded_models)마다 하나씩 띄우고 종료한다(system/serving.py). 포트 · 폴더 · 장치는 인자로 받는다.
 
 torch · transformers · laya는 쓸 때만 설치하는 패키지라 불러오기 단계에서만 import한다.
 모델은 모델 폴더에서만 읽고(허깅페이스 캐시를 쓰지 않는다) 인터넷에는 파일을 받을 때만 나간다.
@@ -26,6 +28,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -39,6 +42,7 @@ from dent.system.embedded_models import APP_NAME, EmbeddedModel, Layout, ModelCh
 from dent.system.exceptions import ExternalServiceError, StartupError
 from dent.system.logging import report_startup_error, setup_logging
 from dent.system.models import ConnectionRole
+from dent.system.schemas import PREDICT_MAX_TEXTS
 
 logger = logging.getLogger("dent.model_server")
 
@@ -70,6 +74,12 @@ MISSING_GPU_MESSAGE = "GPU {index}번이 없습니다 · 이 PC의 GPU {count}�
 UNKNOWN_DEVICE_MESSAGE = "모르는 장치입니다 · {device}"
 OUT_OF_MEMORY_MESSAGE = "메모리가 모자라 {device}에 올리지 못했습니다"
 FELL_BACK_MESSAGE = "{device}에 올리지 못해 CPU로 내려갔습니다(메모리가 모자랄 수 있음)"
+
+# 학습한 판 역할의 이름(/health의 role · 명령 인자)
+TRAINED_ROLE = "trained"
+
+# 학습한 판: 한 요청에 받을 문장 수 상한(API와 같은 값)
+CLASSIFY_MAX_INPUTS = PREDICT_MAX_TEXTS
 
 # 불러오기 함수: (모델 폴더, 폴더 모양, 장치) → (모델의 앱, /health에 더 실을 값)
 Loader = Callable[[Path, Layout, str], tuple[AsgiApp, dict[str, Any]]]
@@ -108,10 +118,22 @@ INITIAL_ENCODE_S = 1.0
 ENCODE_TIME_WEIGHT = 0.3
 
 
+@dataclass(frozen=True)
+class TrainedServed:
+    """올린 학습한 판(/health의 모델 칸). 받을 파일이 없어 크기는 0이다."""
+
+    # 화면에 보일 이름 (데이터셋 #판)
+    key: str
+
+    # 역할 · 받을 바이트
+    role: str = TRAINED_ROLE
+    total_bytes: int = 0
+
+
 class ModelState:
     """모델 서버의 지금 단계와 진행. 준비 스레드가 쓰고 /health가 읽는다(잠금으로 둘을 가른다)."""
 
-    def __init__(self, model: EmbeddedModel) -> None:
+    def __init__(self, model: EmbeddedModel | TrainedServed) -> None:
         self._lock = threading.Lock()
 
         # 이 서버의 모델
@@ -177,7 +199,7 @@ class ModelState:
             body: dict[str, Any] = {
                 "app": APP_NAME,
                 "model": self.model.key,
-                "role": self.model.role.value,
+                "role": getattr(self.model.role, "value", self.model.role),
                 "status": self.phase.value,
                 "detail": self.detail,
                 "done_bytes": self.done_bytes,
@@ -567,6 +589,134 @@ def jev_checkpoints(folder: Path, layout: Layout) -> dict[str, str]:
     return found
 
 
+# ---------- 학습한 판 (분류) ----------
+
+
+class ClassifyRequest(BaseModel):
+    """학습한 판의 예측 요청."""
+
+    # 문장들(한 번에 CLASSIFY_MAX_INPUTS까지)
+    texts: list[str] = Field(min_length=1, max_length=CLASSIFY_MAX_INPUTS)
+
+
+class Classifier:
+    """학습한 분류 판과 그 토크나이저(학습할 때 저장한 그대로). 계산은 한 번에 하나씩만 한다."""
+
+    def __init__(self, folder: Path, device: str, max_len: int) -> None:
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+        from transformers.utils import logging as transformers_logging
+
+        transformers_logging.disable_progress_bar()
+        self._torch = torch
+
+        # 쓰는 장치 · 학습 때의 최대 토큰 길이(더 긴 문장은 학습처럼 자른다)
+        self.device = device
+        self.max_len = max_len
+
+        self.tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only=True)
+        # 판은 반 정밀도로 저장했다. CPU는 반 정밀도 계산이 느려 그대로 풀어 쓴다.
+        dtype = torch.float32 if device == "cpu" else torch.float16
+        model = AutoModelForSequenceClassification.from_pretrained(
+            folder, dtype=dtype, local_files_only=True
+        )
+        self.model = model.to(device).eval()
+        self.classify([WARMUP_TEXT])
+
+    def memory_bytes(self) -> int | None:
+        """장치가 쓰는 메모리(바이트). CPU면 None."""
+        torch = self._torch
+        if self.device == "mps":
+            return int(torch.mps.driver_allocated_memory())
+        if self.device.startswith("cuda"):
+            return int(torch.cuda.memory_allocated(self.device))
+        return None
+
+    def classify(self, texts: list[str]) -> dict[str, Any]:
+        """문장마다 토큰(잘린 뒤) · 잘린 토큰 수 · logit · 확률과 계산 시간(밀리초)."""
+        torch = self._torch
+        started = time.perf_counter()
+        full = self.tokenizer(texts)["input_ids"]
+        encoded = self.tokenizer(
+            texts, truncation=True, max_length=self.max_len, padding=True, return_tensors="pt"
+        )
+        with torch.inference_mode():
+            logits = self.model(
+                **{key: value.to(self.device) for key, value in encoded.items()}
+            ).logits
+            logits = logits.float()
+            probs = torch.softmax(logits, dim=-1)
+        rows = []
+        for i, ids in enumerate(full):
+            kept = [
+                token
+                for token, mask in zip(
+                    encoded["input_ids"][i].tolist(),
+                    encoded["attention_mask"][i].tolist(),
+                    strict=True,
+                )
+                if mask
+            ]
+            rows.append(
+                {
+                    "tokens": self.tokenizer.convert_ids_to_tokens(kept),
+                    "cut": max(0, len(ids) - len(kept)),
+                    "logits": [round(value, 4) for value in logits[i].cpu().tolist()],
+                    "probs": [round(value, 6) for value in probs[i].cpu().tolist()],
+                }
+            )
+        return {
+            "rows": rows,
+            "ms": round((time.perf_counter() - started) * 1000, 2),
+            "max_len": self.max_len,
+        }
+
+
+def classify_app(classify: Callable[[list[str]], dict[str, Any]], *, name: str) -> FastAPI:
+    """학습한 판의 앱: POST /v1/classify. 계산은 한 스레드에서 먼저 온 요청부터 하나씩 한다."""
+    app = FastAPI(title=name)
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="classify")
+    turn = asyncio.Lock()
+
+    @app.post("/v1/classify")
+    async def run_classify(request: ClassifyRequest) -> dict[str, Any]:
+        """문장마다 토큰 · 잘림 · logit · 확률."""
+        async with turn:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(executor, classify, request.texts)
+
+    return app
+
+
+def prepare_trained(
+    state: ModelState,
+    *,
+    folder: Path,
+    device: str,
+    max_len: int,
+    resolve_device: Callable[[str], tuple[str, str]],
+    load: Callable[[Path, str, int], Classifier] = Classifier,
+) -> AsgiApp:
+    """학습한 판을 고른 장치에 올려 앱을 돌려준다. 패키지가 없거나 장치가 없거나 메모리가 모자라면 ExternalServiceError."""
+    # 학습한 판도 bge-m3와 같은 패키지(torch · transformers)로 돈다.
+    missing = embedded_models.missing_packages([embedded_models.CATALOG["bge-m3"]])
+    if missing:
+        raise ExternalServiceError(embedded_models.packages_missing_message(missing))
+    resolved, label = resolve_device(device)
+    state.loading(label)
+    started = time.perf_counter()
+    try:
+        classifier = load(folder, resolved, max_len)
+    except Exception as error:
+        if _is_out_of_memory(error):
+            raise ExternalServiceError(OUT_OF_MEMORY_MESSAGE.format(device=resolved)) from None
+        raise
+    seconds = round(time.perf_counter() - started, 2)
+    logger.info("판 준비: %s · %s · %.1f초", state.model.key, label, seconds)
+    state.ready({"memory_bytes": classifier.memory_bytes(), "load_s": seconds})
+    return classify_app(classifier.classify, name=state.model.key)
+
+
 LOADERS: dict[ConnectionRole, Loader] = {
     ConnectionRole.EMBEDDING: load_embedding,
     ConnectionRole.JEV: load_jev,
@@ -585,12 +735,23 @@ async def _send_json(send: Send, status_code: int, body: dict[str, Any]) -> None
 
 
 def main(argv: list[str] | None = None) -> int:
-    """역할의 내장 모델 서버를 실행한다. 설정이 틀렸거나 그 역할에 내장 모델을 고르지 않았으면 1."""
+    """역할의 모델 서버를 실행한다. 설정이 틀렸거나 그 역할에 내장 모델을 고르지 않았으면 1."""
     parser = argparse.ArgumentParser(
-        prog="python -m dent.model_server", description="DENT 내장 모델 서버"
+        prog="python -m dent.model_server", description="DENT 모델 서버"
     )
-    parser.add_argument("role", choices=[role.value for role in LOADERS], help="모델의 역할")
+    parser.add_argument(
+        "role", choices=[*(role.value for role in LOADERS), TRAINED_ROLE], help="모델의 역할"
+    )
+    # 학습한 판(trained)만 쓰는 인자: 관리 프로세스가 올린 판(system/serving.ServerSpec)으로 채운다.
+    parser.add_argument("--loaded-id", type=int, help="올린 번호(로그 파일 이름)")
+    parser.add_argument("--port", type=int, help="열 포트")
+    parser.add_argument("--device", help="올릴 장치: cuda:0 · mps · cpu")
+    parser.add_argument("--folder", type=Path, help="판의 모델 파일 폴더")
+    parser.add_argument("--max-len", type=int, default=0, help="학습 때의 최대 토큰 길이")
+    parser.add_argument("--name", default="", help="화면에 보일 이름(데이터셋 #판)")
     args = parser.parse_args(argv)
+    if args.role == TRAINED_ROLE:
+        return _run_trained(args)
     role = ConnectionRole(args.role)
     label = LABELS[role]
 
@@ -606,10 +767,7 @@ def main(argv: list[str] | None = None) -> int:
         report_startup_error(error, label=label)
         return 1
 
-    # 라이브러리의 경고(warnings)도 같은 모양의 로그로 남긴다.
-    logging.captureWarnings(True)
-    # 허깅페이스 라이브러리가 캐시(~/.cache/huggingface)에 쓰거나 인터넷에 묻지 않게 한다.
-    os.environ["HF_HUB_OFFLINE"] = "1"
+    _offline()
     state = ModelState(choice.model)
 
     def prepare(current: ModelState) -> AsgiApp:
@@ -630,8 +788,50 @@ def main(argv: list[str] | None = None) -> int:
         choice.model.key,
         choice.device,
     )
+    _serve(ModelApp(state, prepare), port)
+    return 0
+
+
+def _run_trained(args: argparse.Namespace) -> int:
+    """학습한 판 하나의 서버를 실행한다. 인자가 모자라면 1."""
+    label = f"판 {args.name}".strip()
+    try:
+        if None in (args.loaded_id, args.port, args.device, args.folder):
+            raise StartupError("trained는 --loaded-id · --port · --device · --folder가 필요합니다.")
+        settings = get_settings()
+        setup_logging(settings, process=f"model-trained-{args.loaded_id}", label=label)
+    except StartupError as error:
+        report_startup_error(error, label=label)
+        return 1
+    _offline()
+    state = ModelState(TrainedServed(key=args.name or str(args.folder)))
+
+    def prepare(current: ModelState) -> AsgiApp:
+        return prepare_trained(
+            current,
+            folder=args.folder,
+            device=args.device,
+            max_len=args.max_len,
+            resolve_device=resolve_torch_device,
+        )
+
+    logger.info(
+        "%s 서버를 실행합니다: http://%s:%d · %s", label, LOOPBACK_HOST, args.port, args.device
+    )
+    _serve(ModelApp(state, prepare), args.port)
+    return 0
+
+
+def _offline() -> None:
+    """라이브러리 경고도 로그로 남기고, 허깅페이스 라이브러리가 캐시에 쓰거나 인터넷에 묻지 않게 한다."""
+    logging.captureWarnings(True)
+    os.environ["HF_HUB_OFFLINE"] = "1"
+
+
+def _serve(app: ModelApp, port: int) -> None:
+    """이 PC 안에서만 모델 서버를 연다."""
     uvicorn.run(
-        ModelApp(state, prepare),
+        app,
         host=LOOPBACK_HOST,
         port=port,
         log_config=None,
@@ -639,7 +839,6 @@ def main(argv: list[str] | None = None) -> int:
         access_log=False,
         timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
     )
-    return 0
 
 
 if __name__ == "__main__":

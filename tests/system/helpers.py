@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import httpx
 import openpyxl
@@ -409,3 +410,60 @@ async def link_parent(
     parent_model = await training.get_model(db_session, dataset_id=parent[0], number=parent[1])
     child_model.parent_id = parent_model.id
     await db_session.commit()
+
+
+# ---------- 올린 판 (system/serving) ----------
+
+# 시험 판의 라벨 이름(모델이 내는 칸 차례)
+TRAINED_LABELS = ["인사", "환불", "배송"]
+
+
+async def make_loadable_line(
+    db_session: AsyncSession, name: str = "고객 문의", *, labels: list[str] | None = TRAINED_LABELS
+) -> Dataset:
+    """올릴 수 있는 판 #1(파일 · config.json · 라벨 이름 · 최대 길이 24)과 파일 없는 판 #2가 있는 데이터셋."""
+    dataset = await make_trained_line(
+        db_session, name, [(1, 0.95, True, True), (2, 0.90, False, False)]
+    )
+    model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
+    folder = get_settings().storage_path / str(model.folder)
+    (folder / "config.json").write_text(
+        json.dumps({"num_labels": len(TRAINED_LABELS)}), encoding="utf-8"
+    )
+    settings: dict[str, Any] = {"max_len": 24}
+    if labels is not None:
+        settings["label_names"] = labels
+    model.settings = settings
+    await db_session.commit()
+    return dataset
+
+
+def trained_server_transport(
+    *, status: str = "ok", logits: list[float] | None = None
+) -> httpx.MockTransport:
+    """가짜 판 모델 서버: /health 단계와 /v1/classify 답(문장마다 같은 logit · 확률, 환불이 가장 높음)."""
+    logits = logits or [0.1, 3.2, -1.0]
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            body = {
+                "app": "dent-model",
+                "status": status,
+                "device": "mps",
+                "memory_bytes": 1_080_000_000,
+                "load_s": 0.8,
+            }
+            return httpx.Response(200, json=body)
+        texts = json.loads(request.content)["texts"]
+        rows = [
+            {
+                "tokens": ["[CLS]", "환불", "[SEP]"],
+                "cut": 0,
+                "logits": logits,
+                "probs": [0.04, 0.95, 0.01],
+            }
+            for _ in texts
+        ]
+        return httpx.Response(200, json={"rows": rows, "ms": 14.5, "max_len": 24})
+
+    return httpx.MockTransport(reply)

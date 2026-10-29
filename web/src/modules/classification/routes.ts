@@ -13,6 +13,7 @@
 //   #/classification/<id>/training/models  모델 탭(이 데이터의 리더보드, 줄을 누르면 판 자세히: 곡선 · 헷갈린 쌍 · 라벨별 · 설정)
 //   #/classification/<id>/training/wrong   틀린 것 탭. 판은 ?model=, 칸은 ?bucket=(data · model · unsure)
 //   #/classification/<id>/training/eval    평가셋 탭(잠근 평가셋과 판의 예측)
+//   #/classification/<id>/training/try     써 보기 탭(판을 올려 문장 하나를 추론, ?model=)
 // 번호가 숫자가 아니면 '없는 화면'으로 간다.
 import type { RouteRecordRaw } from 'vue-router'
 
@@ -25,6 +26,7 @@ import LabelsTab from '@/modules/classification/pages/LabelsTab.vue'
 import SuggestionsTab from '@/modules/classification/pages/SuggestionsTab.vue'
 import TrainingModelsTab from '@/modules/classification/pages/TrainingModelsTab.vue'
 import TrainingRunTab from '@/modules/classification/pages/TrainingRunTab.vue'
+import TrainingTryTab from '@/modules/classification/pages/TrainingTryTab.vue'
 import TrainingWrongTab from '@/modules/classification/pages/TrainingWrongTab.vue'
 import TrashTab from '@/modules/classification/pages/TrashTab.vue'
 
@@ -61,6 +63,7 @@ export const routes: RouteRecordRaw[] = [
         props: { mode: 'eval' },
         meta: TRAINING,
       },
+      { path: 'training/try', name: 'classification-training-try', component: TrainingTryTab, meta: TRAINING },
     ],
   },
 ]

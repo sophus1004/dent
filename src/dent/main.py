@@ -3,23 +3,39 @@
 모든 곳을 import해도 되는 조립 파일이다. 실행은 dent.server가 한다.
 """
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from sqlalchemy.exc import SQLAlchemyError
 
 from dent.api import health
 from dent.api.error_handlers import register_error_handlers
 from dent.api.router import api_router
 from dent.api.web import mount_web
+from dent.system import serving
 from dent.system.config import APP_VERSION
-from dent.system.db import dispose_engine, init_engine
+from dent.system.db import dispose_engine, get_sessionmaker, init_engine
+
+logger = logging.getLogger("dent.main")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """서버가 요청을 받기 전에 DB 엔진을 만들고, 종료할 때 연결을 모두 닫는다."""
+    """서버가 요청을 받기 전에 DB 엔진을 만들고, 종료할 때 연결을 모두 닫는다.
+
+    지난 실행에 올린 판은 내린다(종료하면 내린 것으로 본다. 다음 실행에 수 GB를 말없이 다시 올리지 않게).
+    """
     init_engine()
+    try:
+        async with get_sessionmaker()() as db:
+            count = await serving.unload_all(db)
+        if count:
+            logger.info("지난 실행에 올린 판 %d개를 내렸습니다.", count)
+    except (SQLAlchemyError, OSError):
+        # DB가 아직 준비되지 않았으면 그대로 둔다(/readyz가 DB 상태를 알린다).
+        logger.warning("지난 실행에 올린 판을 내리지 못했습니다(DB 연결).")
     yield
     await dispose_engine()
 

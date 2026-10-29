@@ -119,6 +119,10 @@ FIX_SHARE = 0.5
 # 모자람: 교차 검증 예측 재현율이 이보다 낮고 문장 수가 라벨 중간값보다 적은 라벨
 LACK_RECALL = 0.9
 
+# 문턱 표(판의 metrics.thresholds): 평가셋에서 가장 높은 확률이 문턱 이상인 문장(자동으로 보낼 것)의 수와 그중 맞힌 수.
+# 스튜디오가 워크플로우의 갈림 문턱을 데이터로 정할 때 읽는다(목표 정확도를 맞는 가장 낮은 문턱).
+THRESHOLD_STEPS = (0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.98, 0.99)
+
 # 학습에 필요한 최소 문장 수 · 라벨 수
 MIN_TRAIN_ROWS = 30
 MIN_LABELS = 2
@@ -1216,6 +1220,7 @@ class TrainingLoop:
         pool_count = sum(1 for row in rows if row.split >= 0)
         label_ids = sorted({row.label_id for row in rows})
         index_of = {label_id: index for index, label_id in enumerate(label_ids)}
+        names = {label.id: label.name for label in self.labels}
         settings = {
             **asdict(chosen),
             "patience": EARLY_STOP_PATIENCE,
@@ -1227,6 +1232,9 @@ class TrainingLoop:
             **({"search": self.search} if self.search else {}),
             # 메모리 확인의 결과 (학습 프로세스의 probe 표시와 겹치지 않게 다른 이름)
             **({"memory": self.probe} if self.probe else {}),
+            # 모델이 내는 칸 차례의 라벨 이름 (올려서 예측할 때 칸 번호 → 이름, 스튜디오도 읽는다).
+            # 학습 프로세스 설정의 labels(문장마다 라벨 번호)와 겹치지 않는 이름이다.
+            "label_names": [names.get(label_id, str(label_id)) for label_id in label_ids],
         }
         model = TrainedModel(
             dataset_id=self.dataset_id,
@@ -1298,7 +1306,10 @@ class TrainingLoop:
             predicted_index,
             is_eval=is_eval,
             label_ids=label_ids,
-            names={label.id: label.name for label in self.labels},
+            names=names,
+        )
+        metrics["thresholds"] = threshold_table(
+            probabilities.max(axis=1)[is_eval], (predicted_index == truth_index)[is_eval]
         )
         metrics.update(
             {
@@ -1831,6 +1842,17 @@ async def fail_training(db: AsyncSession, *, run_id: int, message: str) -> None:
 
 
 # ---------- 작은 도움 ----------
+
+
+def threshold_table(top_probs: np.ndarray, correct: np.ndarray) -> list[dict[str, float | int]]:
+    """문턱마다 가장 높은 확률이 문턱 이상인 문장 수(auto)와 그중 맞힌 수(correct). 평가셋 예측으로 잰다."""
+    rows = []
+    for threshold in THRESHOLD_STEPS:
+        is_auto = top_probs >= threshold
+        rows.append(
+            {"th": threshold, "auto": int(is_auto.sum()), "correct": int((is_auto & correct).sum())}
+        )
+    return rows
 
 
 def _metrics(

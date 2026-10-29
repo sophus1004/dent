@@ -1,25 +1,27 @@
 <!--
-  스튜디오 · 모델(#/studio/models): DENT에서 학습한 판을 DENT와 같은 정보로 본다(모델 정보는 공유).
+  스튜디오 · 모델(/studio/#/models): DENT에서 학습한 판을 DENT와 같은 정보로 본다(모델 정보는 공유).
     결론  판 n · 파일 있음 n
-    표    판(데이터셋 #번호) · 모듈 · 베이스 모델 · 점수 · 파일 · 쓰는 판 · [DENT ↗](DENT 모델 화면의 그 데이터셋, 새 탭)
+    표    판(데이터셋 #번호) · 모듈 · 베이스 모델 · 점수 · 파일 · 쓰는 판 · 올라감([올리기] · [내리기], DENT와 같은 상태) ·
+          [DENT ↗](DENT 모델 화면의 그 데이터셋, 새 탭)
   워크플로우에는 파일이 있는 판만 쓸 수 있다. 학습 · 지우기 · 쓰는 판 바꾸기는 DENT에서 한다.
 -->
 <script setup lang="ts">
 import { ArrowUpRight, Info } from '@lucide/vue'
 import { computed } from 'vue'
 
+import { DENT_URL } from '@/system/apps'
 import { fileSize, fmt } from '@/system/format'
-import { useModules } from '@/system/module'
+import LoadBar from '@/system/models/LoadBar.vue'
 import { Skeleton } from '@/system/ui/skeleton'
 
 import { useVersions } from '@/studio/versions'
+import { MODULE_WORDS } from '@/studio/words'
 
 // 표의 칸
-const ROW_GRID = 'grid grid-cols-[minmax(0,1.5fr)_64px_minmax(0,1fr)_56px_84px_72px_64px] items-center gap-3'
+const ROW_GRID = 'grid grid-cols-[minmax(0,1.5fr)_56px_minmax(0,1fr)_56px_84px_64px_minmax(0,1.3fr)_56px] items-center gap-3'
 
 const { versions, usable, error } = useVersions()
-const modules = useModules()
-const moduleName = (id: string): string => modules.find((module) => module.id === id)?.name ?? id
+const moduleName = (id: string): string => MODULE_WORDS[id] ?? id
 const count = computed(() => versions.value?.length ?? 0)
 </script>
 
@@ -37,7 +39,7 @@ const count = computed(() => versions.value?.length ?? 0)
         class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] py-2 text-meta font-semibold text-muted-foreground"
         :class="ROW_GRID"
       >
-        <span>판</span><span>모듈</span><span>베이스 모델</span><span class="text-right">점수</span><span>파일</span><span>쓰는 판</span><span></span>
+        <span>판</span><span>모듈</span><span>베이스 모델</span><span class="text-right">점수</span><span>파일</span><span>쓰는 판</span><span>올라감</span><span></span>
       </div>
       <div v-if="versions.length === 0" class="px-6 py-10 text-center text-ui text-muted-foreground">없음 · DENT에서 학습</div>
       <div
@@ -61,8 +63,16 @@ const count = computed(() => versions.value?.length ?? 0)
             class="inline-flex h-[18px] items-center rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-accent-foreground"
           >쓰는 중</span>
         </span>
+        <LoadBar
+          compact
+          :dataset-id="version.dataset_id"
+          :number="version.number"
+          :module="version.module"
+          :has-files="version.has_files"
+          :done="version.status === 'done'"
+        />
         <a
-          :href="`#/models?model=trained:${version.dataset_id}`"
+          :href="`${DENT_URL}#/models?model=trained:${version.dataset_id}`"
           target="_blank"
           rel="noopener"
           class="inline-flex items-center justify-end gap-1 text-meta font-semibold text-accent-foreground hover:underline"

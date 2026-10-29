@@ -1,11 +1,15 @@
 <!--
-  왼쪽 사이드바: 로고 · 작업 공간 · 검색 · 홈 · 모델 · 작업 기록(확인 안 한 실패 수) · 스튜디오 ↗(새 탭) · 모듈 · 아래쪽 상태 줄과 테마 버튼.
+  왼쪽 사이드바: 로고 줄(DENT · [스튜디오 ↗]) · 작업 공간 · 검색 · 홈 · 모델(올린 판 수, 초록) · 작업 기록(확인 안 한 실패 수) · 모듈 ·
+  아래쪽 상태 줄과 테마 버튼.
+  스튜디오는 DENT와 따로 된 서비스라 메뉴 줄이 아니라 로고 줄의 버튼이고, 누르면 새 탭으로 스튜디오 페이지(/studio/)를 연다.
+  접힌 사이드바(rail)에서는 로고 줄에 자리가 없어 아래쪽 줄의 표식 버튼으로 연다.
   모듈 칸은 각 모듈이 내놓은 SidebarSection을 그린다. system은 모듈의 속을 모른다.
   창이 73.75rem(기본 글꼴에서 1180px) 이하면 아이콘 줄(rail)로 접힌다(system/layout/rail.ts). 폭은 15.5rem · 접으면 3.75rem이고,
   0.2초 동안 부드럽게 바뀐다(동작 줄이기 설정이면 바로).
 -->
 <script setup lang="ts">
 import {
+  ArrowUpRight,
   Box,
   History,
   House,
@@ -14,16 +18,18 @@ import {
   Plug,
   Search,
   Sun,
-  Workflow,
   type LucideIcon,
 } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 
+import { STUDIO_URL } from '@/system/apps'
 import { unseenFailures } from '@/system/jobFeed'
 import DentLogo from '@/system/layout/DentLogo.vue'
 import { isRail } from '@/system/layout/rail'
 import SidebarItem from '@/system/layout/SidebarItem.vue'
+import StudioLogo from '@/system/layout/StudioLogo.vue'
+import { loadedCount, startLoadedPolling } from '@/system/models/loaded'
 import { useModules } from '@/system/module'
 import { checkedOnce, overallGrade, readiness } from '@/system/readiness'
 import { systemRows } from '@/system/status'
@@ -36,6 +42,9 @@ const emit = defineEmits<{
 }>()
 
 const modules = useModules()
+
+// 사이드바 '모델'의 올린 판 수를 늘 보이게 묻기를 시작한다.
+onMounted(startLoadedPolling)
 
 // 테마 버튼의 아이콘
 const THEME_ICONS: Record<Theme, LucideIcon> = { system: Monitor, light: Sun, dark: Moon }
@@ -72,11 +81,21 @@ const statusTooltip = computed(() => {
     class="sticky top-0 z-40 flex h-screen w-62 shrink-0 flex-col overflow-hidden border-r bg-sidebar transition-[width] duration-200 ease-out motion-reduce:transition-none rail:w-15"
     aria-label="주 메뉴"
   >
-    <div class="flex h-[52px] shrink-0 items-center px-4 rail:justify-center rail:px-0">
+    <div class="flex h-[52px] shrink-0 items-center gap-2 px-4 pr-3 rail:justify-center rail:px-0">
       <RouterLink to="/" class="flex items-center gap-2.5 rounded-md" aria-label="DENT 홈">
         <DentLogo class="size-[22px]" />
         <span class="text-title font-bold tracking-[-0.03em] rail:hidden">DENT</span>
       </RouterLink>
+      <a
+        :href="STUDIO_URL"
+        target="_blank"
+        rel="noopener"
+        class="ml-auto inline-flex h-7 items-center gap-1.5 rounded-md bg-card px-2 text-ui font-semibold whitespace-nowrap text-foreground/85 shadow-[0_0_0_1px_var(--border)] transition-colors hover:text-foreground rail:hidden"
+        aria-label="스튜디오 · 새 탭"
+        data-action="open-studio"
+      >
+        <StudioLogo class="size-4" />스튜디오<ArrowUpRight class="size-3.5 text-subtle-foreground" />
+      </a>
     </div>
 
     <div class="space-y-1.5 px-3 rail:px-2.5">
@@ -109,9 +128,8 @@ const statusTooltip = computed(() => {
 
     <nav class="mt-3 flex-1 space-y-0.5 overflow-y-auto px-3 rail:px-2.5">
       <SidebarItem :icon="House" label="홈" to="/" />
-      <SidebarItem :icon="Box" label="모델" to="/models" />
+      <SidebarItem :icon="Box" label="모델" to="/models" :live="loadedCount" live-label="올라감" />
       <SidebarItem :icon="History" label="작업 기록" to="/jobs" :badge="unseenFailures" />
-      <SidebarItem :icon="Workflow" label="스튜디오" to="/studio" external />
 
       <div class="caps px-2.5 pt-5 pb-1.5 rail:hidden">모듈</div>
       <div class="mx-2 my-3 hidden h-px bg-border rail:block" />
@@ -119,6 +137,21 @@ const statusTooltip = computed(() => {
     </nav>
 
     <div class="flex items-center gap-1 border-t px-3 pt-2 pb-3 rail:flex-col rail:px-2.5">
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <a
+            :href="STUDIO_URL"
+            target="_blank"
+            rel="noopener"
+            class="hidden size-7 shrink-0 place-items-center rounded-md transition-colors hover:bg-sidebar-accent rail:grid"
+            aria-label="스튜디오 · 새 탭"
+            data-action="open-studio-rail"
+          >
+            <StudioLogo class="size-4" />
+          </a>
+        </TooltipTrigger>
+        <TooltipContent side="right">스튜디오 ↗</TooltipContent>
+      </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>
           <RouterLink
