@@ -1,7 +1,7 @@
-"""모델 서버: python -m dent.model_server embedding|jev · python -m dent.model_server trained --port … --folder …
+"""모델 서버: python -m dent.model_server embedding|decision_model · python -m dent.model_server trained --port … --folder …
 
 런처가 실행할 때 고른 내장 모델(system/embedded_models.py, 환경 변수 RUN_ENV)마다 하나씩 띄운다. 127.0.0.1의 PORT+1(임베딩) ·
-PORT+2(Jev)에서 연다. 실행하자마자 /health로 단계를 알리고, 뒤에서 파일 확인 · 받기 → 장치 확인 → 불러오기 → 준비됨으로 간다.
+PORT+2(판정 모델)에서 연다. 실행하자마자 /health로 단계를 알리고, 뒤에서 파일 확인 · 받기 → 장치 확인 → 불러오기 → 준비됨으로 간다.
 준비되기 전의 다른 요청에는 503을 준다. 실패해도 끝나지 않고 /health에 까닭을 둔다(홈의 모델 칸에 보인다).
 
 - 파일: 이 PC의 폴더를 골랐으면 sha256으로 같은 모델인지 확인하고(처음 한 번), 아니면 storage/models에 받는다.
@@ -9,11 +9,13 @@ PORT+2(Jev)에서 연다. 실행하자마자 /health로 단계를 알리고, 뒤
   올린 뒤에도 실제 장치를 다시 본다(laya는 메모리가 모자라면 스스로 CPU로 내려가므로).
 
 - 임베딩(bge-m3): OpenAI 호환 POST /v1/embeddings · GET /v1/models. dense 1,024차원(첫 토큰, 길이 1로 정규화).
-- Jev(laya): laya의 Jev 호환 서버(POST /v1/systemone)를 그대로 쓰되 체크포인트를 storage/models/laya에서 읽는다.
+- 판정 모델(laya): laya의 /v1/systemone 서버를 그대로 쓰되 체크포인트를 storage/models/laya에서 읽는다.
+- 판정 모델(d1-2B): HTTP 서버가 없는 모델이라 model.system_one을 같은 모양의 POST /v1/systemone으로 감싼다.
+  모델 코드는 받은 폴더의 .py를 실행한다(커밋 · sha256을 맞춘 파일만).
 - 학습한 판(trained): DENT가 학습한 분류 판 하나를 올려 POST /v1/classify(토큰 · 잘림 · logit · 확률)로 예측한다.
   관리 프로세스가 올린 판(system_loaded_models)마다 하나씩 띄우고 종료한다(system/serving.py). 포트 · 폴더 · 장치는 인자로 받는다.
 
-torch · transformers · laya는 쓸 때만 설치하는 패키지라 불러오기 단계에서만 import한다.
+torch · torchvision · transformers · laya는 쓸 때만 설치하는 패키지라 불러오기 단계에서만 import한다.
 모델은 모델 폴더에서만 읽고(허깅페이스 캐시를 쓰지 않는다) 인터넷에는 파일을 받을 때만 나간다.
 """
 
@@ -54,8 +56,11 @@ Send = Callable[[Message], Awaitable[None]]
 AsgiApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 # 역할마다 로그 줄 앞의 이름과 로그 파일 이름
-LABELS = {ConnectionRole.EMBEDDING: "임베딩 모델", ConnectionRole.JEV: "Jev 모델"}
-PROCESS_NAMES = {ConnectionRole.EMBEDDING: "model-embedding", ConnectionRole.JEV: "model-jev"}
+LABELS = {ConnectionRole.EMBEDDING: "임베딩 모델", ConnectionRole.DECISION_MODEL: "판정 모델"}
+PROCESS_NAMES = {
+    ConnectionRole.EMBEDDING: "model-embedding",
+    ConnectionRole.DECISION_MODEL: "model-decision-model",
+}
 
 # 준비되기 전 요청에 주는 답
 NOT_READY_DETAIL = "모델을 준비하는 중입니다."
@@ -86,6 +91,9 @@ Loader = Callable[[Path, Layout, str], tuple[AsgiApp, dict[str, Any]]]
 
 # 남은 시간을 싣기 시작하는 받은 시간(초). 처음 몇 초는 속도가 흔들려 싣지 않는다.
 ETA_MIN_ELAPSED_S = 3.0
+
+# 받은 폴더의 모델 코드(.py)를 transformers가 옮겨 불러오는 폴더 (storage/models 안)
+MODULES_FOLDER = ".modules"
 
 # 종료할 때 받은 요청을 마치기까지 기다리는 최대 시간(초)
 GRACEFUL_SHUTDOWN_S = 5
@@ -152,7 +160,7 @@ class ModelState:
         # 쓰는 장치 (예: 'cuda:1 · RTX 4090', 'mps', 'cpu'). 불러오기 전에는 None
         self.device: str | None = None
 
-        # 준비된 뒤 /health에 더 싣는 값 (임베딩: dim, Jev: loaded)
+        # 준비된 뒤 /health에 더 싣는 값 (임베딩: dim, 판정 모델: loaded)
         self.ready_facts: dict[str, Any] = {}
 
     def downloading(self) -> None:
@@ -545,11 +553,11 @@ def load_embedding(folder: Path, _layout: Layout, device: str) -> tuple[AsgiApp,
     return embedding_app(encoder.encode, name=name), {"dim": encoder.dim}
 
 
-# ---------- Jev (laya) ----------
+# ---------- 판정 모델 (laya) ----------
 
 
-def load_jev(folder: Path, layout: Layout, device: str) -> tuple[AsgiApp, dict[str, Any]]:
-    """laya 체크포인트를 모두 불러와 Jev 호환 앱과 /health에 실을 값(loaded)을 돌려준다.
+def load_laya(folder: Path, layout: Layout, device: str) -> tuple[AsgiApp, dict[str, Any]]:
+    """laya 체크포인트를 모두 불러와 판정 모델 호환 앱과 /health에 실을 값(loaded)을 돌려준다.
 
     고른 장치에 올라가지 못하고 CPU로 내려갔으면 ExternalServiceError(말없이 CPU로 돌지 않게).
     """
@@ -561,7 +569,7 @@ def load_jev(folder: Path, layout: Layout, device: str) -> tuple[AsgiApp, dict[s
     # 불러오기 진행 막대가 로그에 섞이지 않게 한다.
     transformers_logging.disable_progress_bar()
 
-    router = Router(models=jev_checkpoints(folder, layout), device=device)
+    router = Router(models=decision_model_checkpoints(folder, layout), device=device)
     # 실행할 때 모두 올려 첫 판정을 빠르게 한다.
     router.preload()
     wanted = torch.device(device)
@@ -575,7 +583,7 @@ def load_jev(folder: Path, layout: Layout, device: str) -> tuple[AsgiApp, dict[s
     return create_app(router), {"loaded": sorted(router.loaded)}
 
 
-def jev_checkpoints(folder: Path, layout: Layout) -> dict[str, str]:
+def decision_model_checkpoints(folder: Path, layout: Layout) -> dict[str, str]:
     """laya 체크포인트 이름 → 폴더. 체크포인트 폴더는 그 체크포인트의 rl_agent_config.json이 있는 곳이다.
 
     DENT 모양은 english · multilingual · typed-decisions 폴더가 나란하고, 저장소 모양은 english가 맨 위에 있다.
@@ -587,6 +595,106 @@ def jev_checkpoints(folder: Path, layout: Layout) -> dict[str, str]:
         if rest == "rl_agent_config.json":
             found[name] = str(embedded_models.file_path(folder, item, layout).parent)
     return found
+
+
+# ---------- 판정 모델 (d1) ----------
+
+# d1을 불러온 뒤 한 번 물어 커널을 미리 준비하는 판정
+D1_WARMUP_STATE = {"text": "hello"}
+D1_WARMUP_QUESTIONS = {
+    "warmup": {
+        "type": "choice",
+        "instructions": "Is the text a greeting?",
+        "criteria": {"yes": "A greeting.", "no": "Not a greeting."},
+    }
+}
+
+
+class DecideRequest(BaseModel):
+    """판정 요청 (/v1/systemone): 상태 하나와 이름 붙인 질문들. laya · TypeSafe Jev와 같은 모양이다."""
+
+    # 모델 이름(비우면 이 서버의 모델). 다른 이름이면 404
+    model: str | None = None
+
+    # 판정할 상태 (글 · JSON)
+    state: Any
+
+    # 이름 → 질문({type, instructions, criteria})
+    questions: dict[str, Any] = Field(min_length=1)
+
+
+def decision_app(decide: Callable[[Any, dict[str, Any]], dict[str, Any]], *, name: str) -> FastAPI:
+    """판정 모델 앱: POST /v1/systemone. decide는 한 스레드에서 차례로 돈다(임베딩 앱과 같은 되밀기)."""
+    app = FastAPI(title=name)
+    # GPU(MPS)는 여러 스레드가 동시에 쓰면 안전하지 않아서 계산 스레드를 하나만 둔다.
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decide")
+    turn = asyncio.Lock()
+    backlog = Backlog()
+
+    @app.post("/v1/systemone")
+    async def systemone(request: DecideRequest, http: Request) -> dict[str, Any]:
+        """질문마다 답 · 확률을 돌려준다. 모델 이름이 다르면 404, 질문 모양이 틀리면 422, 바쁘면 503."""
+        if request.model and request.model != name:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"모델 '{request.model}'이 없습니다.")
+        retry_after = backlog.retry_after()
+        if retry_after is not None:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                BUSY_DETAIL,
+                headers={"Retry-After": str(retry_after)},
+            )
+        backlog.pending += 1
+        try:
+            async with turn:
+                if await http.is_disconnected():
+                    raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, GONE_DETAIL)
+                started = time.monotonic()
+                loop = asyncio.get_running_loop()
+                try:
+                    found = await loop.run_in_executor(
+                        executor, decide, request.state, request.questions
+                    )
+                except ValueError as error:
+                    # d1은 질문 모양이 틀리면 까닭을 담은 ValueError를 낸다.
+                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
+                backlog.measured(time.monotonic() - started)
+        finally:
+            backlog.pending -= 1
+        return {"model": name, "answers": found["answers"], "usage": found.get("usage", {})}
+
+    return app
+
+
+def load_d1(folder: Path, _layout: Layout, device: str) -> tuple[AsgiApp, dict[str, Any]]:
+    """d1(LiquidAI) 판정 모델을 불러와 /v1/systemone 앱과 /health에 실을 값(loaded)을 돌려준다.
+
+    모델 코드는 받은 폴더의 .py를 실행한다(커밋 · sha256을 맞춘 파일만). 메모리가 모자라면 ExternalServiceError.
+    """
+    import torch
+    from transformers import AutoModel
+    from transformers.utils import logging as transformers_logging
+
+    transformers_logging.disable_progress_bar()
+    model_key = "d1-2b"
+    name = embedded_models.CATALOG[model_key].label
+    # CPU는 반 정밀도 계산이 느려 그대로 풀어 쓴다(d1 안내와 같다).
+    dtype = torch.float32 if device == "cpu" else torch.bfloat16
+    try:
+        model = AutoModel.from_pretrained(
+            folder, trust_remote_code=True, dtype=dtype, local_files_only=True
+        )
+        model = model.to(device).eval()
+        model.system_one(D1_WARMUP_STATE, D1_WARMUP_QUESTIONS)
+    except Exception as error:
+        if _is_out_of_memory(error):
+            raise ExternalServiceError(OUT_OF_MEMORY_MESSAGE.format(device=device)) from None
+        raise
+
+    def decide(state: Any, questions: dict[str, Any]) -> dict[str, Any]:
+        with torch.inference_mode():
+            return model.system_one(state, questions)
+
+    return decision_app(decide, name=name), {"loaded": [name]}
 
 
 # ---------- 학습한 판 (분류) ----------
@@ -717,9 +825,10 @@ def prepare_trained(
     return classify_app(classifier.classify, name=state.model.key)
 
 
-LOADERS: dict[ConnectionRole, Loader] = {
-    ConnectionRole.EMBEDDING: load_embedding,
-    ConnectionRole.JEV: load_jev,
+LOADERS: dict[str, Loader] = {
+    "bge-m3": load_embedding,
+    "laya": load_laya,
+    "d1-2b": load_d1,
 }
 
 
@@ -740,7 +849,9 @@ def main(argv: list[str] | None = None) -> int:
         prog="python -m dent.model_server", description="DENT 모델 서버"
     )
     parser.add_argument(
-        "role", choices=[*(role.value for role in LOADERS), TRAINED_ROLE], help="모델의 역할"
+        "role",
+        choices=[*(role.value for role in embedded_models.MODELS_OF_ROLE), TRAINED_ROLE],
+        help="모델의 역할",
     )
     # 학습한 판(trained)만 쓰는 인자: 관리 프로세스가 올린 판(system/serving.ServerSpec)으로 채운다.
     parser.add_argument("--loaded-id", type=int, help="올린 번호(로그 파일 이름)")
@@ -775,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
             current,
             settings=settings,
             choice=choice,
-            loader=LOADERS[role],
+            loader=LOADERS[choice.model.key],
             resolve_device=resolve_torch_device,
         )
 
@@ -823,9 +934,15 @@ def _run_trained(args: argparse.Namespace) -> int:
 
 
 def _offline() -> None:
-    """라이브러리 경고도 로그로 남기고, 허깅페이스 라이브러리가 캐시에 쓰거나 인터넷에 묻지 않게 한다."""
+    """라이브러리 경고도 로그로 남기고, 허깅페이스 라이브러리가 캐시에 쓰거나 인터넷에 묻지 않게 한다.
+
+    모델 코드를 받은 폴더에서 실행하는 모델(d1)은 transformers가 그 코드를 모듈 폴더에 옮겨 불러오므로,
+    그 폴더도 집 폴더의 허깅페이스 캐시가 아니라 storage/models 안에 둔다.
+    """
     logging.captureWarnings(True)
     os.environ["HF_HUB_OFFLINE"] = "1"
+    modules = get_settings().embedded_models_path / MODULES_FOLDER
+    os.environ.setdefault("HF_MODULES_CACHE", str(modules))
 
 
 def _serve(app: ModelApp, port: int) -> None:

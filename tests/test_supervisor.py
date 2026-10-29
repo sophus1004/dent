@@ -96,7 +96,7 @@ def test_child_output_hides_model_server_lines_and_info_until_ready():
 
     # 확인: 모델 서버의 줄은 로그 파일에만, 정보 줄은 실행된 뒤에만
     lines = buffer.getvalue().splitlines()
-    assert [line[10:] for line in lines] == ["API     경고  느립니다", "작업    가져오기 끝"]
+    assert [line[10:] for line in lines] == ["API       경고  느립니다", "작업      가져오기 끝"]
 
 
 def test_report_key_moves_every_ten_percent_while_downloading():
@@ -113,14 +113,14 @@ def test_report_key_moves_every_ten_percent_while_downloading():
 
 def test_child_env_passes_choices_to_child_processes():
     # 준비
-    choice = ModelChoice(ConnectionRole.JEV, device="mps", folder="/models/laya")
+    choice = ModelChoice(ConnectionRole.DECISION_MODEL, device="mps", folder="/models/laya")
 
     # 실행
     env = supervisor.child_env([choice])
 
     # 확인
     assert json.loads(env[embedded_models.RUN_ENV]) == {
-        "jev": {"model": "laya", "device": "mps", "folder": "/models/laya"}
+        "decision_model": {"model": "laya", "device": "mps", "folder": "/models/laya"}
     }
     assert env["PYTHONIOENCODING"] == "utf-8"
 
@@ -146,8 +146,8 @@ def test_report_models_tells_each_change_once(tmp_path: Path, monkeypatch: pytes
 
     # 확인: 같은 단계는 한 번만, 준비됨에는 장치와 걸린 시간
     lines = [line[10:] for line in buffer.getvalue().splitlines()]
-    assert lines[0] == "임베딩  불러오는 중 · mps"
-    assert lines[1].startswith("임베딩  준비됨 · mps · ")
+    assert lines[0] == "임베딩    불러오는 중 · mps"
+    assert lines[1].startswith("임베딩    준비됨 · mps · ")
     assert len(lines) == 2
 
 
@@ -156,8 +156,8 @@ def test_report_models_tells_failure_as_error(tmp_path: Path, monkeypatch: pytes
     failed = ServerState(phase=ServerPhase.FAILED, detail="GPU 2번이 없습니다 · 이 PC의 GPU 1개")
     monkeypatch.setattr(embedded_models, "probe_server", lambda _port: failed)
     models = supervisor.ModelServers()
-    models.spawned[ConnectionRole.JEV] = None  # type: ignore[assignment]
-    models.device_texts[ConnectionRole.JEV] = "GPU 2"
+    models.spawned[ConnectionRole.DECISION_MODEL] = None  # type: ignore[assignment]
+    models.device_texts[ConnectionRole.DECISION_MODEL] = "GPU 2"
     term, buffer = _terminal()
 
     # 실행
@@ -166,7 +166,7 @@ def test_report_models_tells_failure_as_error(tmp_path: Path, monkeypatch: pytes
     # 확인
     assert (
         buffer.getvalue().splitlines()[0][10:]
-        == "Jev     오류  GPU 2번이 없습니다 · 이 PC의 GPU 1개"
+        == "판정 모델 오류  GPU 2번이 없습니다 · 이 PC의 GPU 1개"
     )
 
 

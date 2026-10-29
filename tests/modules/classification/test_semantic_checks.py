@@ -1,7 +1,7 @@
 """뜻 분석 테스트: 근접 중복 · 오라벨 의심 · 의미 쏠림 계산, 뜻 분석 작업, 제안(수락 · 유지), 문제 거르기.
 
 임베딩 서버는 문장마다 정해 둔 벡터를 주는 가짜를 쓴다(뜻이 가까운 문장을 일부러 가깝게 놓으려고).
-Jev는 라벨 이름으로 답하는 가짜를 쓴다.
+판정 모델은 라벨 이름으로 답하는 가짜를 쓴다.
 """
 
 import json
@@ -18,7 +18,7 @@ from dent.system import connections as connections_service
 from dent.system.models import ConnectionRole
 from dent.system.text import normalize_text
 from tests.modules.classification.helpers import Row, build_map, connect_embedding
-from tests.system.helpers import JEV_URL, refused_transport
+from tests.system.helpers import DECISION_MODEL_URL, refused_transport
 
 API = "/api/v1/classification"
 
@@ -83,8 +83,10 @@ def table_transport(vectors: dict[str, list[float]]) -> httpx.MockTransport:
     return httpx.MockTransport(reply)
 
 
-def label_jev_transport(choice: str, probabilities: dict[str, float]) -> httpx.MockTransport:
-    """가짜 Jev: 라벨 질문에 늘 choice를 고르고 probabilities를 준다."""
+def label_decision_model_transport(
+    choice: str, probabilities: dict[str, float]
+) -> httpx.MockTransport:
+    """가짜 판정 모델: 라벨 질문에 늘 choice를 고르고 probabilities를 준다."""
     asked: list[str] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
@@ -106,9 +108,9 @@ def label_jev_transport(choice: str, probabilities: dict[str, float]) -> httpx.M
     return transport
 
 
-async def _connect_jev(db_session) -> None:
+async def _connect_decision_model(db_session) -> None:
     await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
     )
 
 
@@ -118,18 +120,18 @@ def _embedding_transport() -> httpx.MockTransport:
     return table_transport({normalize_text(text): vector for text, vector in vectors.items()})
 
 
-async def _analyzed(db_session, make_dataset, *, jev: httpx.MockTransport | None = None):
+async def _analyzed(db_session, make_dataset, *, decision_model: httpx.MockTransport | None = None):
     """문장을 넣고, 연결하고, 뜻 분석을 끝까지 돌린다. (만든 데이터셋, 상태)."""
     rows, _vectors = _rows_and_vectors()
     made = await make_dataset("뜻 분석", rows)
     await connect_embedding(db_session)
-    if jev is not None:
-        await _connect_jev(db_session)
+    if decision_model is not None:
+        await _connect_decision_model(db_session)
     state = await build_map(
         db_session,
         dataset_id=made.dataset.id,
         transport=_embedding_transport(),
-        jev_transport=jev,
+        decision_model_transport=decision_model,
     )
     return made, state
 
@@ -138,9 +140,9 @@ def _hash_of(made, text: str) -> str:
     return next(record.text_hash for record in made.records if record.text == text)
 
 
-def _confirming_jev() -> httpx.MockTransport:
-    """나를 고르고 가의 확률을 아주 낮게 주는 Jev (오라벨 의심을 확인한다)."""
-    return label_jev_transport("나", {"가": 0.02, "나": 0.98})
+def _confirming_decision_model() -> httpx.MockTransport:
+    """나를 고르고 가의 확률을 아주 낮게 주는 판정 모델 (오라벨 의심을 확인한다)."""
+    return label_decision_model_transport("나", {"가": 0.02, "나": 0.98})
 
 
 # ---------- 계산 ----------
@@ -211,8 +213,8 @@ async def test_build_map_saves_near_duplicates_suspects_and_summary(
     client, db_session, make_dataset
 ):
     # 준비 · 실행
-    jev = _confirming_jev()
-    made, state = await _analyzed(db_session, make_dataset, jev=jev)
+    decision_model = _confirming_decision_model()
+    made, state = await _analyzed(db_session, make_dataset, decision_model=decision_model)
 
     # 확인
     assert state.map is not None and state.checks is not None
@@ -223,8 +225,8 @@ async def test_build_map_saves_near_duplicates_suspects_and_summary(
         1,
         1,
     )
-    assert checks.jev == {"status": "judged", "detail": "1건"}
-    assert jev.asked == [MISLABELED]  # type: ignore[attr-defined]
+    assert checks.decision_model == {"status": "judged", "detail": "1건"}
+    assert decision_model.asked == [MISLABELED]  # type: ignore[attr-defined]
     response = (await client.get(f"{API}/datasets/{made.dataset.id}/map")).json()
     assert response["checks"]["suspects"]["confirmed_open"] == 1
     assert response["checks"]["thresholds"]["near_duplicate_similarity"] == 0.92
@@ -264,7 +266,7 @@ async def test_get_map_grades_suspect_good_when_all_suspects_are_decided(
     assert checks["suspects"]["open_by_label"] == {}
 
 
-async def test_build_map_keeps_suspects_without_jev_when_jev_is_not_connected(
+async def test_build_map_keeps_suspects_without_decision_model_when_decision_model_is_not_connected(
     db_session, make_dataset
 ):
     # 실행
@@ -272,18 +274,20 @@ async def test_build_map_keeps_suspects_without_jev_when_jev_is_not_connected(
 
     # 확인
     assert state.checks is not None
-    assert state.checks.jev == {"status": "not_connected", "detail": "미연결"}
+    assert state.checks.decision_model == {"status": "not_connected", "detail": "미연결"}
     assert (state.checks.suspects.found, state.checks.suspects.confirmed_open) == (1, 0)
 
 
-async def test_build_map_finishes_with_jev_failure_noted_when_jev_is_down(db_session, make_dataset):
+async def test_build_map_finishes_with_decision_model_failure_noted_when_decision_model_is_down(
+    db_session, make_dataset
+):
     # 실행
-    _made, state = await _analyzed(db_session, make_dataset, jev=refused_transport())
+    _made, state = await _analyzed(db_session, make_dataset, decision_model=refused_transport())
 
     # 확인
     assert state.map is not None and state.checks is not None
-    assert state.checks.jev["status"] == "failed"
-    assert "연결 거부" in state.checks.jev["detail"]
+    assert state.checks.decision_model["status"] == "failed"
+    assert "연결 거부" in state.checks.decision_model["detail"]
     assert state.checks.suspects.found == 1
 
 
@@ -310,11 +314,13 @@ async def test_build_map_carries_kept_suspect_into_next_analysis(client, db_sess
 # ---------- 제안: 오라벨 의심 ----------
 
 
-async def test_list_suspects_returns_suspect_with_classifier_and_jev_evidence(
+async def test_list_suspects_returns_suspect_with_classifier_and_decision_model_evidence(
     client, db_session, make_dataset
 ):
     # 준비
-    made, _state = await _analyzed(db_session, make_dataset, jev=_confirming_jev())
+    made, _state = await _analyzed(
+        db_session, make_dataset, decision_model=_confirming_decision_model()
+    )
 
     # 실행
     response = await client.get(f"{API}/datasets/{made.dataset.id}/suspects")
@@ -326,7 +332,7 @@ async def test_list_suspects_returns_suspect_with_classifier_and_jev_evidence(
     item = body["items"][0]
     assert (item["text"], item["record_count"]) == (MISLABELED, 1)
     assert (item["label"]["name"], item["suggested_label"]["name"]) == ("가", "나")
-    assert item["jev_label"]["name"] == "나"
+    assert item["decision_model_label"]["name"] == "나"
     assert item["is_confirmed"] is True and item["decision"] is None
 
 
@@ -388,11 +394,13 @@ async def test_accept_suspect_returns_404_when_suspect_or_analysis_is_missing(
     assert no_analysis.json() == {"detail": "뜻 분석이 없습니다. 먼저 만들어 주세요."}
 
 
-async def test_accept_confirmed_suspects_accepts_only_jev_confirmed(
+async def test_accept_confirmed_suspects_accepts_only_decision_model_confirmed(
     client, db_session, make_dataset
 ):
     # 준비
-    made, _state = await _analyzed(db_session, make_dataset, jev=_confirming_jev())
+    made, _state = await _analyzed(
+        db_session, make_dataset, decision_model=_confirming_decision_model()
+    )
 
     # 실행
     response = await client.post(f"{API}/datasets/{made.dataset.id}/suspects/accept-confirmed")

@@ -7,13 +7,13 @@
                   두 번 모두 사람과 다르면 '사람 판정 의심'으로 사람에게 넘기고, 사람과 같으면 확인으로 둔다.
                   사람 정답은 바꾸지 않는다(시험지의 정답을 AI가 정하면 AI를 AI로 재게 된다).
   (문)          채점 단계에 들어가기 전에 시험지 검사를 다시 잰다. 심각이 남으면 막고 보고로 끝낸다.
-  2 채점        정답 없는 어려운 판정: Jev가 순서에 따라 뒤집혔거나 확신이 낮은 판정을 LLM이 두 순서로 보고
+  2 채점        정답 없는 어려운 판정: 판정 모델이 순서에 따라 뒤집혔거나 확신이 낮은 판정을 LLM이 두 순서로 보고
                 두 번이 같으면 그 답을 채점기 학습용 정답(LLM 합의)으로 적는다. 갈리면 사람에게.
                 → 실패 예 부족(허락): 한 곳만 바꾼 실패를 만들어 채점기 학습에만 쓴다. 시험 · 유형마다 수 · 비용을 보이고
                   허락을 받는다. 만든 것은 출처 synthetic으로 가리고 평가셋 · 지표에서 뺀다.
   보고          처음과 끝의 진단을 견줘 고친 검사 · 바꿈 · 비용을 싣고 LLM이 두 줄로 말한다. 실행은 여기서 끝난다.
 LLM 판정에는 채점기의 점수 · 판단과 사람 정답을 보이지 않는다(보이면 LLM이 그쪽으로 끌린다). 까닭을 먼저 쓰게 한다.
-단계는 닿은 때 잰다. 분석이 없거나 오래됐고 임베딩 · Jev가 연결돼 있으면 시작할 때 분석 작업을 먼저 넣는다.
+단계는 닿은 때 잰다. 분석이 없거나 오래됐고 임베딩 · 판정 모델이 연결돼 있으면 시작할 때 분석 작업을 먼저 넣는다.
 남은 것 · AI로 고치기(helper_fixes): 끝난 뒤 남은 것은 화면이 지금 진단으로 다시 센다. 사람이 고른 것만 같은 실행에 단계로 붙인다.
 고치기는 바로 반영하고 결정 기록(evaluation_changes)에 실행 · 카드 번호와 함께 남긴다(카드 하나 · 실행 전체 되돌리기).
 """
@@ -238,7 +238,7 @@ STEPS: tuple[StepDef, ...] = (
     StepDef(
         CheckKey.UNLABELED_HARD,
         2,
-        say="Jev가 순서에 따라 뒤집히거나 확신이 낮은 판정에 정답을 붙일까?\n"
+        say="판정 모델이 순서에 따라 뒤집히거나 확신이 낮은 판정에 정답을 붙일까?\n"
         "LLM이 두 순서로 보고 같을 때만 채점기 학습용 정답으로 적는다.",
         needs_analysis=True,
     ),
@@ -271,7 +271,7 @@ def initial_steps() -> list[dict[str, Any]]:
 
 
 async def start_helper(db: AsyncSession, *, dataset_id: int) -> HelperRun:
-    """도우미를 시작한다. 분석이 없거나 오래됐고 임베딩 · Jev가 연결돼 있으면 분석을 먼저 대기열에 넣는다.
+    """도우미를 시작한다. 분석이 없거나 오래됐고 임베딩 · 판정 모델이 연결돼 있으면 분석을 먼저 대기열에 넣는다.
 
     데이터셋이 없으면 NotFoundError, LLM이 없으면 InvalidInputError, 이미 도는 중 · 허락을 기다리는 중이면 ConflictError.
     """
@@ -426,14 +426,14 @@ async def undone_event_ids(db: AsyncSession, *, run_id: int) -> list[int]:
 
 
 async def _refresh_analysis_if_needed(db: AsyncSession, *, dataset_id: int) -> None:
-    """분석이 없거나 오래됐으면 다시 만들게 한다(임베딩 · Jev가 연결돼 있고 만드는 중이 아닐 때만).
+    """분석이 없거나 오래됐으면 다시 만들게 한다(임베딩 · 판정 모델이 연결돼 있고 만드는 중이 아닐 때만).
 
     작업 실행기는 같은 데이터셋의 작업을 넣은 순서대로 하나씩 처리하므로, 도우미 작업은 분석이 끝난 뒤에 돈다.
     """
     has_connection = any(
         [
             await connections.get_connection(db, role=ConnectionRole.EMBEDDING),
-            await connections.get_connection(db, role=ConnectionRole.JEV),
+            await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL),
         ]
     )
     if not has_connection:
@@ -478,18 +478,18 @@ class Helper(Agent):
         *,
         run: HelperRun,
         llm_connection: Connection,
-        jev_connection: Connection | None,
+        decision_model_connection: Connection | None,
         transport: httpx.AsyncBaseTransport | None,
-        jev_transport: httpx.AsyncBaseTransport | None,
+        decision_model_transport: httpx.AsyncBaseTransport | None,
         adds: dict[str, dict[str, int]] | None = None,
     ) -> None:
         super().__init__(
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
         )
         # 이 실행의 작업 번호 (만들기의 진행률을 적는다)
         self.job_id = run.job_id
@@ -1194,12 +1194,13 @@ class Helper(Agent):
         ]
 
     async def _can_measure(self, step: StepDef) -> bool:
-        """분석에 기대는 단계는 채점기 판정이 있어야 잰다(어려운 판정은 Jev 판정)."""
+        """분석에 기대는 단계는 채점기 판정이 있어야 잰다(어려운 판정은 판정 모델 판정)."""
         if step.key == CheckKey.UNLABELED_HARD:
             analysis = await problems.done_analysis(self.db, dataset_id=self.dataset_id)
             return (
                 analysis is not None
-                and (analysis.checks.get("jev") or {}).get("status") == problems.JEV_JUDGED
+                and (analysis.checks.get("decision_model") or {}).get("status")
+                == problems.DECISION_MODEL_JUDGED
             )
         return await problems.judge_source(self.db, dataset_id=self.dataset_id) is not None
 
@@ -1337,7 +1338,7 @@ async def run_helper(
     round_no: int = 0,
     adds: dict[str, dict[str, int]] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """실행 한 번(또는 허락 뒤 이어 돌기 · AI로 고치기 한 번)을 끝까지 돈다. 멈춤 · 상한 · LLM 실패는 실행에 남긴다."""
     run = await helper_service.get_run(db, run_id=run_id)
@@ -1347,14 +1348,16 @@ async def run_helper(
         llm_connection = await connections.get_connection(db, role=ConnectionRole.LLM)
         if llm_connection is None or llm_connection.model is None:
             raise ExternalServiceError(LLM_NOT_CONNECTED_MESSAGE)
-        jev_connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+        decision_model_connection = await connections.get_connection(
+            db, role=ConnectionRole.DECISION_MODEL
+        )
         helper = Helper(
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
             adds=adds,
         )
         await helper.run(resume=resume, approved=approved, fix=fix, round_no=round_no)

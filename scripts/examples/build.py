@@ -5,7 +5,7 @@
 원고는 문제가 없는 깨끗한 글이고, 문제는 이 스크립트만 심는다.
 같은 원고 · 같은 씨앗이면 같은 파일이 나온다(다시 만들어도 정답지가 바뀌지 않는다).
 정답지(<열쇠>.answers.json)의 planted는 화면의 예시 목록에 보이고, checks는 테스트가 진단의 수와 견준다.
-뜻 분석이 있어야 보이는 문제(근접 중복 · 오라벨 · 의미 쏠림 · 거짓 오답 …)는 semantic에 적는다(임베딩 · Jev에 따라 수가 흔들린다).
+뜻 분석이 있어야 보이는 문제(근접 중복 · 오라벨 · 의미 쏠림 · 거짓 오답 …)는 semantic에 적는다(임베딩 · 판정 모델에 따라 수가 흔들린다).
 """
 
 import csv
@@ -750,7 +750,7 @@ GEN_TRUNCATED = 4  # 응답을 문장 가운데서 자른 대화
 GEN_CODE_TRANSLATED = 3  # 코드 안의 이름을 한국어로 바꾼 대화
 GEN_LOOP = 2  # 끝에 같은 조각을 되풀이한 대화
 GEN_REFUSAL = 3  # 멀쩡한 요청을 거절 · 상투구로 답한 대화
-GEN_SHORT = 3  # 분류 과제의 답을 한 낱말로 줄인 대화 (맞는 답이라 Jev가 괜찮다고 볼 수 있다)
+GEN_SHORT = 3  # 분류 과제의 답을 한 낱말로 줄인 대화 (맞는 답이라 판정 모델이 괜찮다고 볼 수 있다)
 GEN_REPEAT = 2  # 한 문장을 네 번 되풀이한 대화
 GEN_LANG_MIX = 2  # 번역 과제를 영어로 답한 대화
 GEN_BROKEN = 2  # 대체 문자(�)가 든 대화
@@ -859,8 +859,8 @@ def build_gen_sft() -> None:
         rows[index] = _with_answer(rows[index], GEN_ENGLISH[len(used) % len(GEN_ENGLISH)])
     for index in take(by_task["classify"], GEN_SHORT):
         rows[index] = _with_answer(rows[index], _answer(items[index]).split(".")[0][:3])
-    # 지시 불일치: 분류 대화와 아이디어 대화의 응답을 서로 바꿔 단다(뜻 분석 · Jev가 잡는다).
-    # 과제가 먼 짝이라야 Jev가 양쪽 모두 '따르지 않음'으로 본다. 바꾼 뒤 다른 검사에 걸리는 짝은 쓰지 않는다
+    # 지시 불일치: 분류 대화와 아이디어 대화의 응답을 서로 바꿔 단다(뜻 분석 · 판정 모델이 잡는다).
+    # 과제가 먼 짝이라야 판정 모델이 양쪽 모두 '따르지 않음'으로 본다. 바꾼 뒤 다른 검사에 걸리는 짝은 쓰지 않는다
     # (다른 검사가 잡은 대화는 지시 불일치로 세지 않는다).
     clean_pairs = [
         (left, right)
@@ -1008,7 +1008,7 @@ GEN_TOOL_WRONG_TYPE = 1  # 정수 인자를 글로 바꾼 호출
 
 GEN_PAIR_SAME = 2  # 고른 응답과 버린 응답이 같은 쌍
 GEN_PAIR_TIE = 2  # 두 점수가 같은 쌍 (동점)
-GEN_PAIR_REVERSED = 3  # 엉뚱한 응답을 고른 쪽에 둔 쌍 (판정 반대, Jev가 잡는다)
+GEN_PAIR_REVERSED = 3  # 엉뚱한 응답을 고른 쪽에 둔 쌍 (판정 반대, 판정 모델이 잡는다)
 
 # 버린 응답으로 쓰는 흐릿한 답 (지시에 답하지 않는다)
 GEN_VAGUE = (
@@ -1142,7 +1142,7 @@ def build_gen_pref() -> None:
     """선호 쌍: SFT 원고의 한 턴 대화로 고른 응답(원고의 답) · 버린 응답(다른 과제의 답 · 흐릿한 답 · 앞부분만)을 만든다.
 
     TRL 선호 모양(chosen · rejected 대화 목록)에 원본 점수(score_chosen · score_rejected)를 함께 둔다.
-    같은 쌍 · 동점 · 판정 반대(엉뚱한 답을 고른 쪽에 둠, 뜻 분석의 Jev가 잡는다)를 심는다.
+    같은 쌍 · 동점 · 판정 반대(엉뚱한 답을 고른 쪽에 둠, 뜻 분석의 판정 모델이 잡는다)를 심는다.
     """
     items = [
         item for item in read_jsonl(CONTENT / "gen_sft" / "sft.jsonl") if len(item["messages"]) == 2

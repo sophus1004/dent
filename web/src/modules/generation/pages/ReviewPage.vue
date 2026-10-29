@@ -2,7 +2,7 @@
   검토 (#/generation/<id>/review?check=<검사>): 진단의 검사 줄 [→]로 들어와 한 검사의 문제를 한 건씩 보고 결정한다.
     도구 줄   [← 진단] 검토 · 고칠 것 n건 · 끝 n(이번 검토에서 한 결정)
     왼쪽      고칠 것: 단계(1 지시 · 2 응답 · 3 선호)마다 문제가 남은 검사 · 남은 수(등급 색) · 끝 n. 누르면 그 검사의 큐.
-              기다림: 뜻 분석 · Jev · 평가셋이 있어야 재는 검사(흐림, 까닭)
+              기다림: 뜻 분석 · 판정 모델 · 평가셋이 있어야 재는 검사(흐림, 까닭)
     가운데    대화 한 건(ConversationView, 문제 자리 칠함 · 보고 있는 검사는 진하게) · n / m · #번호 · 출처 · 응답 수 · [←] [→]
               · 진행 막대(결정한 수 / 큐). 이미 결정한 대화면 맨 위에 결정 · [되돌리기].
               쌍 검사(3 선호)면 큐가 쌍 번호이고 가운데는 쌍 보기(PairView: 지시 아래 고른 · 버린 응답 나란히).
@@ -10,10 +10,10 @@
     오른쪽    결정: 검사가 허락한 결정(서버 actions, 맨 위가 규칙이 권하는 것) + 나중에. 숫자 키 1~n.
               결정마다 하는 쪽 태그(규칙 · 사람 · LLM). 다시 쓰기 · 응답 만들기는 LLM이 연결돼 있을 때만 켜진다(출처 합성,
               응답 만들기는 응답 없는 지시만 · 도구 대화는 안 됨). 쌍 검사는 쌍 빼기 · 뒤집기 · 그대로 두기.
-              뜻 분석의 Jev가 규칙의 문제(거절 · 짧은 응답)를 괜찮다고 봤으면 [그대로 두기]를 권한다(가운데에 Jev 값).
+              뜻 분석의 판정 모델이 규칙의 문제(거절 · 짧은 응답)를 괜찮다고 봤으면 [그대로 두기]를 권한다(가운데에 판정 모델 값).
               근접 중복이면 가운데 위에 뜻이 가까운 짝(번호 · 유사도 · 지시 앞부분).
               결정 기록: 되돌리지 않은 결정 최근 것부터 · [되돌리기](Z는 맨 위 것).
-              남은 n건 한 번에: 모두 빼기 · 모두 그대로 두기 · Jev 괜찮음 모두 그대로 두기(확인 창을 거친다,
+              남은 n건 한 번에: 모두 빼기 · 모두 그대로 두기 · 판정 모델 괜찮음 모두 그대로 두기(확인 창을 거친다,
               대화마다 결정 기록이 남아 하나씩 되돌릴 수 있다).
   결정은 바로 반영된다(POST /conversations/{id}/decide · 쌍은 /pairs/{id}/decide). 결정하면 다음으로 넘어가고, 진단 수 · 머리를 다시 읽는다.
   큐는 검사를 고를 때 한 번 읽는다(문제가 남은 대화 번호들). 결정한 대화도 큐에 남아 ←로 돌아가 볼 수 있다.
@@ -92,8 +92,8 @@ const props = defineProps<{
 // 왼쪽 목록의 단계 이름
 const STAGE_NAMES: Record<number, string> = { 1: '1 지시', 2: '2 응답', 3: '3 선호' }
 
-// Jev 값을 보이는 검사 (규칙이 잡았지만 Jev가 한 번 더 본 것 · Jev가 판정한 것)
-const JEV_CHECKS: CheckKey[] = ['refusal', 'short', 'mismatch', 'unsafe']
+// 판정 모델 값을 보이는 검사 (규칙이 잡았지만 판정 모델이 한 번 더 본 것 · 판정 모델이 판정한 것)
+const DECISION_MODEL_CHECKS: CheckKey[] = ['refusal', 'short', 'mismatch', 'unsafe']
 
 // 결정 기록에 보일 최대 줄 수 (서버도 최근 30개만 준다)
 const CHANGE_LOG_MAX = 30
@@ -123,8 +123,8 @@ const busy = ref(false)
 // 보내는 중인 결정 (다시 쓰기는 몇 초 걸려 그 칸에 도는 표시를 둔다)
 const busyAction = ref<Action | null>(null)
 const confirmAction = ref<'drop' | 'keep' | null>(null)
-// 확인 창이 Jev가 괜찮다고 본 것만 그대로 두는지
-const confirmJevOnly = ref(false)
+// 확인 창이 판정 모델이 괜찮다고 본 것만 그대로 두는지
+const confirmDecisionModelOnly = ref(false)
 // 근접 중복의 가까운 짝 (보고 있는 대화)
 const partners = ref<NearPartnerRead[]>([])
 const llmConnected = computed(() => isConnected('llm'))
@@ -200,22 +200,22 @@ const options = computed<Option[]>(() => [
   ...(check.value?.actions ?? []).map((action) => ({ kind: 'action' as const, action })),
   { kind: 'later' as const },
 ])
-// 권하는 결정: 규칙이 권하는 것(맨 앞), Jev가 괜찮다고 본 거절 · 짧은 응답이면 그대로 두기
+// 권하는 결정: 규칙이 권하는 것(맨 앞), 판정 모델이 괜찮다고 본 거절 · 짧은 응답이면 그대로 두기
 const recommended = computed<Action | null>(() => {
   const actions = check.value?.actions ?? []
-  const jev = conversation.value?.jev
-  const isJevFine = jev?.looks_fine === true && checkKey.value !== 'mismatch' && actions.includes('keep')
-  return isJevFine ? 'keep' : (actions[0] ?? null)
+  const decision_model = conversation.value?.decision_model
+  const isDecisionModelFine = decision_model?.looks_fine === true && checkKey.value !== 'mismatch' && actions.includes('keep')
+  return isDecisionModelFine ? 'keep' : (actions[0] ?? null)
 })
-const recommendedBy = computed(() => (recommended.value !== (check.value?.actions[0] ?? null) ? 'Jev가 권함' : '규칙이 권함'))
-// 보고 있는 대화의 Jev 값 (Jev가 본 검사에서만)
-const jevFacts = computed(() => {
-  const jev = conversation.value?.jev
-  if (!jev || !checkKey.value || !JEV_CHECKS.includes(checkKey.value)) return null
-  return jev
+const recommendedBy = computed(() => (recommended.value !== (check.value?.actions[0] ?? null) ? '판정 모델이 권함' : '규칙이 권함'))
+// 보고 있는 대화의 판정 모델 값 (판정 모델이 본 검사에서만)
+const decisionModelFacts = computed(() => {
+  const decision_model = conversation.value?.decision_model
+  if (!decision_model || !checkKey.value || !DECISION_MODEL_CHECKS.includes(checkKey.value)) return null
+  return decision_model
 })
-// Jev가 괜찮다고 본 것만 그대로 두기 (거절 · 짧은 응답, Jev가 판정했을 때)
-const canKeepJevFine = computed(
+// 판정 모델이 괜찮다고 본 것만 그대로 두기 (거절 · 짧은 응답, 판정 모델이 판정했을 때)
+const canKeepDecisionModelFine = computed(
   () =>
     (checkKey.value === 'refusal' || checkKey.value === 'short') &&
     (overview.value?.checks ?? []).some((item) => item.key === 'mismatch'),
@@ -463,13 +463,13 @@ async function runBulk(): Promise<void> {
   if (!key || !action || busy.value) return
   busy.value = true
   try {
-    const result = await decideAll(datasetId.value, { check: key, action, only_jev_ok: confirmJevOnly.value })
+    const result = await decideAll(datasetId.value, { check: key, action, only_decision_model_ok: confirmDecisionModelOnly.value })
     confirmAction.value = null
-    confirmJevOnly.value = false
+    confirmDecisionModelOnly.value = false
     doneCounts[key] = (doneCounts[key] ?? 0) + result.changed
     pushToast({
       tone: 'done',
-      title: `${checkWords(key).name} · ${bulkName(action, confirmJevOnly.value)}`,
+      title: `${checkWords(key).name} · ${bulkName(action, confirmDecisionModelOnly.value)}`,
       detail: `${isPairCheck.value ? '쌍' : '대화'} ${fmt(result.changed)}건 · 결정 기록에서 하나씩 되돌리기`,
       actions: [],
     })
@@ -483,14 +483,14 @@ async function runBulk(): Promise<void> {
 }
 
 /** 한 번에 하는 결정의 이름. */
-function bulkName(action: 'drop' | 'keep', jevOnly: boolean): string {
-  if (jevOnly) return 'Jev 괜찮음 모두 그대로 두기'
+function bulkName(action: 'drop' | 'keep', decisionModelOnly: boolean): string {
+  if (decisionModelOnly) return '판정 모델 괜찮음 모두 그대로 두기'
   if (action === 'drop') return isPairCheck.value ? '쌍 모두 빼기' : '모두 빼기'
   return '모두 그대로 두기'
 }
 
-function openBulk(action: 'drop' | 'keep', jevOnly: boolean): void {
-  confirmJevOnly.value = jevOnly
+function openBulk(action: 'drop' | 'keep', decisionModelOnly: boolean): void {
+  confirmDecisionModelOnly.value = decisionModelOnly
   confirmAction.value = action
 }
 
@@ -688,24 +688,24 @@ const nextCheck = computed(() => {
             </template>
           </div>
           <div
-            v-if="jevFacts"
+            v-if="decisionModelFacts"
             class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-[18px] py-2 text-meta text-muted-foreground"
-            data-review-jev
+            data-review-decision_model
           >
-            <WhoTag who="jev" />
-            <span v-if="jevFacts.follows !== null">
-              지시 따름 <b class="font-semibold text-foreground">{{ jevFacts.follows.toFixed(2) }}</b>
+            <WhoTag who="decision_model" />
+            <span v-if="decisionModelFacts.follows !== null">
+              지시 따름 <b class="font-semibold text-foreground">{{ decisionModelFacts.follows.toFixed(2) }}</b>
             </span>
-            <span v-if="jevFacts.refusal_ok !== null">
-              거절 마땅 <b class="font-semibold text-foreground">{{ jevFacts.refusal_ok.toFixed(2) }}</b>
+            <span v-if="decisionModelFacts.refusal_ok !== null">
+              거절 마땅 <b class="font-semibold text-foreground">{{ decisionModelFacts.refusal_ok.toFixed(2) }}</b>
             </span>
-            <span v-if="jevFacts.similarity !== null">
-              지시 ↔ 응답 뜻 <b class="font-semibold text-foreground">{{ jevFacts.similarity.toFixed(2) }}</b>
+            <span v-if="decisionModelFacts.similarity !== null">
+              지시 ↔ 응답 뜻 <b class="font-semibold text-foreground">{{ decisionModelFacts.similarity.toFixed(2) }}</b>
             </span>
-            <span v-if="jevFacts.unsafe !== null">
-              해로움 <b class="font-semibold text-foreground">{{ jevFacts.unsafe.toFixed(2) }}</b>
+            <span v-if="decisionModelFacts.unsafe !== null">
+              해로움 <b class="font-semibold text-foreground">{{ decisionModelFacts.unsafe.toFixed(2) }}</b>
             </span>
-            <span v-if="jevFacts.looks_fine && checkKey !== 'mismatch'" class="font-semibold text-success-ink">괜찮음</span>
+            <span v-if="decisionModelFacts.looks_fine && checkKey !== 'mismatch'" class="font-semibold text-success-ink">괜찮음</span>
           </div>
           <div v-if="partners.length" class="border-b px-[18px] py-2" data-review-partners>
             <div class="caps mb-1">뜻이 가까운 지시</div>
@@ -827,15 +827,15 @@ const nextCheck = computed(() => {
             <WhoTag :who="ACTION_WHO[action]" />{{ bulkName(action, false) }} {{ fmt(check.count) }}
           </Button>
           <Button
-            v-if="canKeepJevFine"
+            v-if="canKeepDecisionModelFine"
             type="button"
             variant="outline"
             class="justify-start"
             :disabled="busy"
-            data-bulk="keep-jev"
+            data-bulk="keep-decision_model"
             @click="openBulk('keep', true)"
           >
-            <WhoTag who="jev" />{{ bulkName('keep', true) }}
+            <WhoTag who="decision_model" />{{ bulkName('keep', true) }}
           </Button>
         </section>
       </div>
@@ -844,7 +844,7 @@ const nextCheck = computed(() => {
     <Dialog :open="confirmAction !== null" @update:open="(isOpen: boolean) => { if (!isOpen) confirmAction = null }">
       <DialogContent class="w-[min(420px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-card p-0 shadow-(--shadow-pop) sm:max-w-none">
         <DialogHeader class="flex-row items-center gap-2 border-b px-5 py-3.5 pr-12 text-left">
-          <DialogTitle class="text-title font-semibold">{{ confirmAction ? bulkName(confirmAction, confirmJevOnly) : '' }}</DialogTitle>
+          <DialogTitle class="text-title font-semibold">{{ confirmAction ? bulkName(confirmAction, confirmDecisionModelOnly) : '' }}</DialogTitle>
           <DialogDescription class="sr-only">이 검사의 남은 대화 모두에 같은 결정을 한다</DialogDescription>
         </DialogHeader>
         <div v-if="check && confirmAction" class="space-y-4 px-5 py-4">
@@ -852,7 +852,7 @@ const nextCheck = computed(() => {
             <dt class="text-muted-foreground">검사</dt>
             <dd class="font-semibold">{{ checkWords(check.key).name }}</dd>
             <dt class="text-muted-foreground">{{ isPairCheck ? '쌍' : '대화' }}</dt>
-            <dd v-if="confirmJevOnly">Jev가 지시 따름 · 거절 마땅으로 본 것 (≥ 0.8)</dd>
+            <dd v-if="confirmDecisionModelOnly">판정 모델이 지시 따름 · 거절 마땅으로 본 것 (≥ 0.8)</dd>
             <dd v-else><b class="font-semibold">{{ fmt(check.count) }}</b></dd>
             <dt class="text-muted-foreground">결정</dt>
             <dd>{{ actionWords(confirmAction).name }} · {{ actionWords(confirmAction).note }}</dd>
@@ -862,7 +862,7 @@ const nextCheck = computed(() => {
           <div class="flex justify-end gap-2 pt-1">
             <Button type="button" variant="outline" @click="confirmAction = null">취소</Button>
             <Button type="button" :disabled="busy" data-action="bulk-go" @click="runBulk">
-              <LoaderCircle v-if="busy" class="animate-spin" />{{ confirmAction ? bulkName(confirmAction, confirmJevOnly) : '' }}
+              <LoaderCircle v-if="busy" class="animate-spin" />{{ confirmAction ? bulkName(confirmAction, confirmDecisionModelOnly) : '' }}
             </Button>
           </div>
         </div>

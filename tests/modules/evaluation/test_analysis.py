@@ -1,5 +1,5 @@
-"""평가 분석 테스트: 가짜 임베딩 · Jev · LLM으로 근접 중복 과제 · 학습 데이터 겹침(그대로 · 바꿔 씀) ·
-Jev 두 순서 판정(일치도 · 순서 뒤집힘 · 사람 판정 없는 애매한 실행), Jev가 없거나 실패해도 분석은 끝난다."""
+"""평가 분석 테스트: 가짜 임베딩 · 판정 모델 · LLM으로 근접 중복 과제 · 학습 데이터 겹침(그대로 · 바꿔 씀) ·
+판정 모델 두 순서 판정(일치도 · 순서 뒤집힘 · 사람 판정 없는 애매한 실행), 판정 모델이 없거나 실패해도 분석은 끝난다."""
 
 import json
 import re
@@ -13,10 +13,10 @@ from tests.modules.evaluation.helpers import (
     NO_MARK,
     build_analysis,
     connect_models,
+    decision_model_transport,
     embedding_transport,
     import_references,
     import_rows,
-    jev_transport,
     llm_message,
     lookup_run,
     row,
@@ -103,12 +103,16 @@ async def test_analysis_finds_near_tasks_leaks_and_judge_problems(client, db_ses
     # 준비
     dataset_id = await _dataset(db_session)
     await connect_models(db_session, llm=True)
-    jev = jev_transport()
+    decision_model = decision_model_transport()
     llm = _same_llm()
 
     # 실행
     state = await build_analysis(
-        db_session, dataset_id=dataset_id, transport=embedding_transport(GROUPS), jev=jev, llm=llm
+        db_session,
+        dataset_id=dataset_id,
+        transport=embedding_transport(GROUPS),
+        decision_model=decision_model,
+        llm=llm,
     )
     overview = (await client.get(f"{API}/datasets/{dataset_id}/overview")).json()
     run_ids = await _run_ids(client, dataset_id)
@@ -135,12 +139,12 @@ async def test_analysis_finds_near_tasks_leaks_and_judge_problems(client, db_ses
     )
     assert methods == ["ngram", "paraphrase"]
     assert llm.requests
-    # 채점기는 Jev다. 정답이 있는 셋 가운데 R1만 같다(R2는 Jev가 실패, R3은 사람이 실패).
-    assert overview["judge"] == "jev"
+    # 채점기는 판정 모델이다. 정답이 있는 셋 가운데 R1만 같다(R2는 판정 모델이 실패, R3은 사람이 실패).
+    assert overview["judge"] == "decision_model"
     assert overview["judge_name"] == "laya-test"
     assert (checks["agreement"]["count"], checks["agreement"]["total"]) == (2, 3)
     # 질문마다 두 순서로 묻는다.
-    asked = jev.requests[0]["questions"]
+    asked = decision_model.requests[0]["questions"]
     assert {name.removesuffix("__swapped") for name in asked} == {
         name for name in asked if not name.endswith("__swapped")
     }
@@ -148,14 +152,14 @@ async def test_analysis_finds_near_tasks_leaks_and_judge_problems(client, db_ses
     assert flip_queue["ids"] == sorted(
         [run_ids[f"{FLIP_MARK} D3 주문은요?"], run_ids[f"{FLIP_MARK} D8 상태"]]
     )
-    # 사람 정답이 없고 Jev가 애매한(0.25~0.75) 실행: R8
+    # 사람 정답이 없고 판정 모델이 애매한(0.25~0.75) 실행: R8
     assert hard_queue["ids"] == [run_ids[f"{FLIP_MARK} D8 상태"]]
 
 
 async def test_paraphrase_without_llm_is_similar_only_when_very_close(client, db_session):
     # 준비: LLM이 없으면 코사인 0.9 이상만 겹침(similar)으로 본다
     dataset_id = await _dataset(db_session)
-    await connect_models(db_session, jev=False)
+    await connect_models(db_session, decision_model=False)
 
     # 실행
     await build_analysis(db_session, dataset_id=dataset_id, transport=embedding_transport(GROUPS))
@@ -173,25 +177,25 @@ async def test_paraphrase_without_llm_is_similar_only_when_very_close(client, db
     # 확인
     assert methods == ["ngram", "similar"]
     waiting = {item["key"]: item["reason"] for item in overview["waiting"]}
-    assert waiting["order_flip"] == "Jev 미연결"
+    assert waiting["order_flip"] == "판정 모델 미연결"
     assert overview["judge"] is None
 
 
-async def test_jev_failure_keeps_analysis_and_waits(client, db_session):
+async def test_decision_model_failure_keeps_analysis_and_waits(client, db_session):
     # 준비
     dataset_id = await _dataset(db_session)
     await connect_models(db_session, embedding=False)
     broken = httpx.MockTransport(lambda request: httpx.Response(500, json={"error": "고장"}))
 
     # 실행
-    state = await build_analysis(db_session, dataset_id=dataset_id, jev=broken)
+    state = await build_analysis(db_session, dataset_id=dataset_id, decision_model=broken)
     overview = (await client.get(f"{API}/datasets/{dataset_id}/overview")).json()
 
     # 확인
     assert state.done is not None
     waiting = {item["key"]: item["reason"] for item in overview["waiting"]}
-    assert waiting["order_flip"] == "Jev 실패"
-    assert waiting["agreement"] == "Jev 실패"
+    assert waiting["order_flip"] == "판정 모델 실패"
+    assert waiting["agreement"] == "판정 모델 실패"
 
 
 async def test_start_analysis_returns_422_when_nothing_to_do(client, db_session):

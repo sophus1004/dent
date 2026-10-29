@@ -1,7 +1,7 @@
 <!--
   상태 화면 (#/status): /readyz를 홈의 시스템 · 모델 칸 모양으로 보인다.
   위에는 준비 상태 한 낱말과 개수, 아래에는 시스템 줄(이름 · 상태 · 값, 안 되는 준비 조건은 서버의 설명도)과
-  모델 줄(임베딩 · Jev · LLM).
+  모델 줄(임베딩 · 판정 모델 · LLM).
 -->
 <script setup lang="ts">
 import { Activity, RefreshCw } from '@lucide/vue'

@@ -39,9 +39,9 @@ RunSourceFilter = Literal["original", "synthetic", "all"]
 ProblemFilter = CheckKey | Literal["any", "none"]
 
 # 판정한 쪽 (채점기 검증이 재는 채점기)
-JudgeName = Literal["jev", "import"]
+JudgeName = Literal["decision_model", "import"]
 
-# 내보낼 파일 모양: 평가셋 · 단계 판정(Jev 모양) · 실행 판정 + 까닭(생성형 판정기 SFT) · 에이전트 SFT · 단계 쌍 DPO · 신뢰도 보고
+# 내보낼 파일 모양: 평가셋 · 단계 판정(판정 모델 모양) · 실행 판정 + 까닭(생성형 판정기 SFT) · 에이전트 SFT · 단계 쌍 DPO · 신뢰도 보고
 ExportFormat = Literal[
     "eval_jsonl",
     "steps_jsonl",
@@ -285,7 +285,7 @@ class WaitingRead(BaseModel):
     key: CheckKey
     stage: int
 
-    # 까닭 (분석 전 · Jev 미연결 · 학습 데이터 없음 · 사람 판정 없음 · 평가자 한 명 …)
+    # 까닭 (분석 전 · 판정 모델 미연결 · 학습 데이터 없음 · 사람 판정 없음 · 평가자 한 명 …)
     reason: str
 
 
@@ -302,7 +302,7 @@ class OverviewRead(BaseModel):
     references: int
     trashed: int
 
-    # 지표를 잰 채점기: jev(분석의 Jev 판정) · import(가져온 점수) · null(없음)과 그 이름
+    # 지표를 잰 채점기: decision_model(분석의 판정 모델 판정) · import(가져온 점수) · null(없음)과 그 이름
     judge: JudgeName | None
     judge_name: str | None
 
@@ -379,7 +379,7 @@ class SuggestRead(BaseModel):
     step: int | None
     failure: str | None
 
-    # 판정한 쪽 (jev · import · llm)
+    # 판정한 쪽 (decision_model · import · llm)
     judge: str | None
 
 

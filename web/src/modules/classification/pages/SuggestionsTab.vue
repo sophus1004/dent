@@ -1,11 +1,11 @@
 <!--
   제안 탭 (#/classification/<id>/suggestions): 고칠 거리를 사람이 수락하는 곳.
   지금 있는 제안은 뜻 분석의 오라벨 의심(라벨 변경)뿐이다. LLM 제안(새 문장 · 문장 다듬기)은 잠겨 있다.
-    머리   상태(대기 · 수락 · 유지) · 출처(전체 · Jev 확인) 거르기, [Jev 확인 모두 수락 n] (확인 창)
-    표     대상 문장 · 지금 → 제안 · 분류기(지금 라벨 확률 → 제안 확률) · Jev(고른 라벨 · 확신도) · 동작
+    머리   상태(대기 · 수락 · 유지) · 출처(전체 · 판정 모델 확인) 거르기, [판정 모델 확인 모두 수락 n] (확인 창)
+    표     대상 문장 · 지금 → 제안 · 분류기(지금 라벨 확률 → 제안 확률) · 판정 모델(고른 라벨 · 확신도) · 동작
     동작   [수락](제안 라벨로) · [유지](그대로, 다음 뜻 분석에서도 다시 묻지 않음) · ▾ 다른 라벨로 수락
   수락은 같은 문장 · 같은 라벨인 휴지통 밖 문장을 모두 바꾼다(×n). 수락 전에는 데이터가 바뀌지 않는다.
-  목록은 GET …/suspects(Jev 확인 → 지금 라벨 확률 낮은 순), 수는 뜻 분석 상태(useSemanticMap)의 checks에서 읽는다.
+  목록은 GET …/suspects(판정 모델 확인 → 지금 라벨 확률 낮은 순), 수는 뜻 분석 상태(useSemanticMap)의 checks에서 읽는다.
   뜻 분석이 없으면 '뜻 분석 없음'과 [진단 열기]만 보인다.
 -->
 <script setup lang="ts">
@@ -86,8 +86,8 @@ const datasetId = computed(() => Number(route.params.datasetId))
 const semantic = useSemanticMap(datasetId)
 const { state, checks } = semantic
 
-// Jev가 연결됐는지 (/readyz)
-const jevConnected = computed(() => isConnected('jev'))
+// 판정 모델이 연결됐는지 (/readyz)
+const decisionModelConnected = computed(() => isConnected('decision_model'))
 
 const decision = ref<DecisionView>('open')
 const confirmedOnly = ref(false)
@@ -102,7 +102,7 @@ let controller: AbortController | null = null
 const busyHash = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
-// Jev 확인 모두 수락 확인 창
+// 판정 모델 확인 모두 수락 확인 창
 const acceptAllOpen = ref(false)
 const acceptingAll = ref(false)
 const acceptAllError = ref<string | null>(null)
@@ -213,14 +213,14 @@ function openAcceptAll(): void {
   acceptAllOpen.value = true
 }
 
-/** Jev도 확인한 의심을 모두 제안 라벨로 수락한다. */
+/** 판정 모델도 확인한 의심을 모두 제안 라벨로 수락한다. */
 async function acceptAll(): Promise<void> {
   acceptingAll.value = true
   acceptAllError.value = null
   try {
     const { changed } = await acceptConfirmedSuspects(datasetId.value)
     acceptAllOpen.value = false
-    pushToast({ tone: 'done', title: '수락 · Jev 확인', detail: `라벨 변경 ${fmt(changed)}`, actions: [] })
+    pushToast({ tone: 'done', title: '수락 · 판정 모델 확인', detail: `라벨 변경 ${fmt(changed)}`, actions: [] })
     await afterDecision()
   } catch (error) {
     acceptAllError.value = errorMessage(error)
@@ -278,10 +278,10 @@ function probabilityText(value: number | null): string {
             :aria-pressed="confirmedOnly"
             :disabled="!hasAnalysis"
             :class="SEGMENT_BUTTON_CLASS"
-            data-source="jev"
+            data-source="decision_model"
             @click="confirmedOnly = true"
           >
-            Jev 확인<span class="font-medium text-muted-foreground">{{ fmt(counts.confirmed) }}</span>
+            판정 모델 확인<span class="font-medium text-muted-foreground">{{ fmt(counts.confirmed) }}</span>
           </button>
         </span>
       </span>
@@ -294,7 +294,7 @@ function probabilityText(value: number | null): string {
         data-action="open-accept-confirmed"
         @click="openAcceptAll"
       >
-        <CheckCheck />Jev 확인 모두 수락<span class="count-pill">{{ fmt(counts.confirmed) }}</span>
+        <CheckCheck />판정 모델 확인 모두 수락<span class="count-pill">{{ fmt(counts.confirmed) }}</span>
       </Button>
     </div>
 
@@ -314,7 +314,7 @@ function probabilityText(value: number | null): string {
             <span class="text-border-strong">/</span>
           </template>
           <span>
-            출처 · 분류기 · Jev <b class="font-semibold text-foreground">{{ jevConnected ? '연결됨' : '미연결' }}</b>
+            출처 · 분류기 · 판정 모델 <b class="font-semibold text-foreground">{{ decisionModelConnected ? '연결됨' : '미연결' }}</b>
           </span>
           <span class="text-border-strong">/</span>
           <span class="inline-flex items-center gap-1">LLM 제안 <Lock class="size-3" /><b class="font-semibold text-foreground">잠김</b></span>
@@ -335,7 +335,7 @@ function probabilityText(value: number | null): string {
           <dt class="text-muted-foreground">만드는 곳</dt>
           <dd>진단 · 뜻 분석</dd>
           <dt class="text-muted-foreground">필요</dt>
-          <dd>임베딩 · Jev(선택)</dd>
+          <dd>임베딩 · 판정 모델(선택)</dd>
         </dl>
         <div class="mt-4">
           <Button as-child variant="outline" size="sm">
@@ -377,7 +377,7 @@ function probabilityText(value: number | null): string {
             <th :class="TH_CLASS" class="pl-4">대상 문장</th>
             <th :class="TH_CLASS">지금 → 제안</th>
             <th :class="TH_CLASS" class="text-right">분류기</th>
-            <th :class="TH_CLASS">Jev</th>
+            <th :class="TH_CLASS">판정 모델</th>
             <th :class="TH_CLASS" class="pr-4 text-right">동작</th>
           </tr>
         </thead>
@@ -411,12 +411,12 @@ function probabilityText(value: number | null): string {
               <b class="font-semibold">{{ probabilityText(item.suggested_probability) }}</b>
             </td>
             <td :class="TD_CLASS">
-              <span v-if="item.jev_label" class="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+              <span v-if="item.decision_model_label" class="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
                 <span v-if="item.is_confirmed" :class="TAG_CLASS" class="text-success-ink">
                   <ShieldCheck class="text-success" />확인
                 </span>
-                <span class="min-w-0 truncate" :title="item.jev_label.name">{{ item.jev_label.name }}</span>
-                <span class="text-meta text-muted-foreground tabular-nums">{{ probabilityText(item.jev_confidence) }}</span>
+                <span class="min-w-0 truncate" :title="item.decision_model_label.name">{{ item.decision_model_label.name }}</span>
+                <span class="text-meta text-muted-foreground tabular-nums">{{ probabilityText(item.decision_model_confidence) }}</span>
               </span>
               <span v-else class="text-subtle-foreground">—</span>
             </td>
@@ -480,7 +480,7 @@ function probabilityText(value: number | null): string {
       >
         <span v-if="rows?.length">{{ fmt(firstNumber) }}–{{ fmt(lastNumber) }} / {{ fmt(total) }}건</span>
         <span class="text-border-strong">·</span>
-        <span>정렬 · Jev 확인 → 지금 라벨 확률</span>
+        <span>정렬 · 판정 모델 확인 → 지금 라벨 확률</span>
         <span class="ml-auto inline-flex items-center gap-1.5">
           <ShieldCheck class="size-3.5" />수락 전 데이터 변경 없음
         </span>
@@ -503,17 +503,17 @@ function probabilityText(value: number | null): string {
       >
         <DialogHeader class="flex-row items-center gap-2 border-b px-5 py-3.5 pr-12 text-left">
           <CheckCheck class="size-4 text-primary" />
-          <DialogTitle class="text-title font-semibold">Jev 확인 모두 수락</DialogTitle>
-          <DialogDescription class="sr-only">Jev도 확인한 오라벨 의심을 모두 제안 라벨로 바꾼다</DialogDescription>
+          <DialogTitle class="text-title font-semibold">판정 모델 확인 모두 수락</DialogTitle>
+          <DialogDescription class="sr-only">판정 모델도 확인한 오라벨 의심을 모두 제안 라벨로 바꾼다</DialogDescription>
         </DialogHeader>
         <div class="space-y-4 px-5 py-4">
           <dl class="grid grid-cols-[84px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5 text-ui">
             <dt class="text-muted-foreground">의심</dt>
-            <dd><b class="font-semibold">{{ fmt(counts.confirmed) }}</b> · 대기 중 Jev 확인 전부</dd>
+            <dd><b class="font-semibold">{{ fmt(counts.confirmed) }}</b> · 대기 중 판정 모델 확인 전부</dd>
             <dt class="text-muted-foreground">바뀜</dt>
             <dd>라벨 → 제안 라벨 (같은 문장 모두)</dd>
             <dt class="text-muted-foreground">그대로</dt>
-            <dd>Jev 미확인 의심 {{ fmt(counts.open - counts.confirmed) }}</dd>
+            <dd>판정 모델 미확인 의심 {{ fmt(counts.open - counts.confirmed) }}</dd>
           </dl>
           <div v-if="acceptAllError" class="flex items-start gap-2 text-ui" role="alert">
             <TriangleAlert class="mt-0.5 size-4 shrink-0 text-danger" />

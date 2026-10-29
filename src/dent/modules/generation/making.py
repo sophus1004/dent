@@ -2,12 +2,12 @@
 
 - 응답 만들기: 응답이 없는 지시(problems.answer_targets)마다 LLM이 응답을 쓴다. 모양이 걸리면 한 번 더 쓰고,
   그래도 걸리면 넣지 않는다(모자람으로 센다).
-- 비교 만들기: 주 응답이 있고 쌍이 없는 지시(problems.pair_targets)마다 LLM이 다른 응답을 쓰고, Jev가 두 응답이
+- 비교 만들기: 주 응답이 있고 쌍이 없는 지시(problems.pair_targets)마다 LLM이 다른 응답을 쓰고, 판정 모델이 두 응답이
   지시를 따르는지 따로 본 점수로 고른 응답을 정한다. 두 점수 차이가 작아도 쌍은 더하고 진단의 '작은 마진'이 알린다.
   학습할 모델이 연결돼 있으면 그 모델이 대화에 그대로 답한 응답을 쓴다(as_policy, 학습할 모델이 낸 응답으로 만든 쌍이
   다른 모델의 응답으로 만든 쌍보다 낫다는 연구를 따른다).
 여기서는 만들기만 하고 넣지 않는다. 넣기(결정 기록과 함께)는 부른 쪽이 conversations로 한다.
-LLM · Jev 요청은 MAKE_CONCURRENCY건씩 함께 보낸다(DB에 쓰는 일은 부른 쪽이 한 세션으로 차례로 한다).
+LLM · 판정 모델 요청은 MAKE_CONCURRENCY건씩 함께 보낸다(DB에 쓰는 일은 부른 쪽이 한 세션으로 차례로 한다).
 허락 전 시험은 앞 TRIAL_PROMPTS건으로 만들어 통과 수와 쓴 토큰을 보이고, 남은 수에 곱해 비용을 어림한다.
 """
 
@@ -31,15 +31,15 @@ TRIAL_PROMPTS = 5
 # 한 번 실행에 만드는 최대 지시 수 (넘으면 다음 실행 · AI로 고치기에서 이어 한다)
 MAX_PROMPTS_PER_RUN = 1_000
 
-# 함께 보내는 LLM · Jev 요청 수 (공급자의 요청 한도를 넘지 않게 작게)
+# 함께 보내는 LLM · 판정 모델 요청 수 (공급자의 요청 한도를 넘지 않게 작게)
 MAKE_CONCURRENCY = 4
 
 # 응답 하나의 어림 토큰 (시험이 없을 때: 지시 · 시스템 말 입력 + 응답 출력)
 TOKENS_EACH_ESTIMATE = 900
 
-# 넣지 않은 까닭: 두 번 다 모양이 걸림 · Jev가 답하지 않음
+# 넣지 않은 까닭: 두 번 다 모양이 걸림 · 판정 모델이 답하지 않음
 SHAPE_FAILED = "모양"
-JEV_FAILED = "Jev 실패"
+DECISION_MODEL_FAILED = "판정 모델 실패"
 
 
 @dataclass(frozen=True)
@@ -55,10 +55,10 @@ class Made:
     # 쓴 LLM 토큰
     tokens: int
 
-    # 넣지 않은 까닭 (모양 · Jev 실패). 넣으면 빈 글
+    # 넣지 않은 까닭 (모양 · 판정 모델 실패). 넣으면 빈 글
     reason: str = ""
 
-    # 비교 만들기: Jev가 본 주 응답 · 만든 응답의 '지시를 따른다' 확률
+    # 비교 만들기: 판정 모델이 본 주 응답 · 만든 응답의 '지시를 따른다' 확률
     main_follows: float | None = None
     other_follows: float | None = None
 
@@ -67,14 +67,14 @@ class Made:
 class Outcome:
     """만든 결과의 수와 보기."""
 
-    # 넣은 수 · 모양이 걸려 넣지 않은 수 · Jev가 답하지 않아 넣지 않은 수
+    # 넣은 수 · 모양이 걸려 넣지 않은 수 · 판정 모델이 답하지 않아 넣지 않은 수
     made: int = 0
     short: int = 0
     failed: int = 0
 
-    # 쓴 LLM 토큰 · Jev 요청 수
+    # 쓴 LLM 토큰 · 판정 모델 요청 수
     tokens: int = 0
-    jev_calls: int = 0
+    decision_model_calls: int = 0
 
     # 비교 만들기: 만든 응답이 고른 응답이 된 수 · 두 점수 차이가 작은 쌍 수
     other_won: int = 0
@@ -136,9 +136,9 @@ async def judge_pairs(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[Made]:
-    """(맥락, 주 응답, 만든 결과)마다 Jev가 두 응답이 지시를 따르는지 따로 본 점수를 붙인다.
+    """(맥락, 주 응답, 만든 결과)마다 판정 모델이 두 응답이 지시를 따르는지 따로 본 점수를 붙인다.
 
-    받지 못한 건은 넣지 않는다(까닭 'Jev 실패'). MAKE_CONCURRENCY건씩 함께 보낸다.
+    받지 못한 건은 넣지 않는다(까닭 '판정 모델 실패'). MAKE_CONCURRENCY건씩 함께 보낸다.
     """
     gate = asyncio.Semaphore(MAKE_CONCURRENCY)
 
@@ -155,9 +155,9 @@ async def judge_pairs(
                     transport=transport,
                 )
             except ExternalServiceError:
-                return Made(made.prompt_id, None, made.tokens, reason=JEV_FAILED)
+                return Made(made.prompt_id, None, made.tokens, reason=DECISION_MODEL_FAILED)
         if main_follows is None or other_follows is None:
-            return Made(made.prompt_id, None, made.tokens, reason=JEV_FAILED)
+            return Made(made.prompt_id, None, made.tokens, reason=DECISION_MODEL_FAILED)
         return Made(
             made.prompt_id,
             made.text,

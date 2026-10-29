@@ -264,9 +264,9 @@ export interface WorkersRead {
 
 // ---------- 외부 모델 연결 ----------
 
-// 연결 역할: 임베딩 서버 · Jev 판정 서버 · LLM
+// 연결 역할: 임베딩 서버 · 판정 모델 서버 · LLM
 // target: 학습할 모델 (선택, LLM과 같은 방식으로 붙고 비교 만들기의 응답을 쓴다)
-export type ConnectionRole = 'embedding' | 'jev' | 'llm' | 'target'
+export type ConnectionRole = 'embedding' | 'decision_model' | 'llm' | 'target'
 
 // PUT /api/v1/connections/{role}, POST /api/v1/connections/{role}/check 의 요청
 // LLM 공급자. 부르는 방식(키 헤더 · 주소)이 공급자마다 다르다.
@@ -275,7 +275,7 @@ export type LlmProvider = 'openai' | 'vllm' | 'anthropic' | 'google' | 'xai'
 export interface ConnectionUpdate {
   // http:// 또는 https://로 시작한다. 끝의 /는 서버가 뗀다.
   base_url: string
-  // 비우면 서버가 고른다(Jev는 자동). 임베딩은 꼭, LLM은 저장할 때 꼭 있어야 한다.
+  // 비우면 서버가 고른다(판정 모델은 자동). 임베딩은 꼭, LLM은 저장할 때 꼭 있어야 한다.
   model: string | null
   // LLM이면 꼭 준다. 다른 역할이면 서버가 버린다.
   provider?: LlmProvider | null
@@ -291,14 +291,14 @@ export interface ConnectionCheckRead {
   ok: boolean
   // 되면 사실(예: '1024차원 · 42ms'), 안 되면 까닭(예: '연결 거부'). 앞에 '연결됨' · '실패'를 붙여 보인다.
   detail: string
-  // 임베딩: dim · latency_ms, Jev: device · loaded · latency_ms · model
+  // 임베딩: dim · latency_ms, 판정 모델: device · loaded · latency_ms · model
   facts: Record<string, ConnectionFact>
 }
 
 // GET /api/v1/connections 의 한 줄, PUT의 답
 export interface ConnectionRead {
   role: ConnectionRole
-  // 실행할 때 올린 내장 모델 이름(bge-m3 · laya). 내장이면 화면에서 바꿀 수 없다. 아니면 null
+  // 실행할 때 올린 내장 모델 이름(bge-m3 · laya · d1-2B). 내장이면 화면에서 바꿀 수 없다. 아니면 null
   embedded: string | null
   // 저장하지 않았으면 null(미연결)
   base_url: string | null
@@ -318,7 +318,7 @@ export interface ConnectionRead {
 export type HelperRunStatus = 'running' | 'asking' | 'done' | 'stopped' | 'failed'
 
 // 도우미 사건의 종류 (도우미 창이 종류마다 다른 카드로 그린다)
-export type HelperEventKind = 'say' | 'jev' | 'llm' | 'change' | 'result' | 'hold' | 'permission' | 'notice' | 'report'
+export type HelperEventKind = 'say' | 'decision_model' | 'llm' | 'change' | 'result' | 'hold' | 'permission' | 'notice' | 'report'
 
 // 단계 줄 하나 (모듈이 채운다)
 export interface HelperStep {
@@ -327,7 +327,7 @@ export interface HelperStep {
   title: string
   // todo · running · done · skipped · ask · locked · blocked(문에 걸림: 앞 단계에 심각이 남음)
   status: string
-  // 바꿈 · 보류 · 유지 · rule · jev · llm · time
+  // 바꿈 · 보류 · 유지 · rule · decision_model · llm · time
   facts?: Record<string, number | string>
   // [처음 값, 지금 값, 등급]
   delta?: [string, string, string]
@@ -358,7 +358,7 @@ export interface HelperRunRead {
   step_now: number
   model: string | null
   llm_tokens: number
-  jev_calls: number
+  decision_model_calls: number
   changed: number
   held: number
   stop_requested: boolean
@@ -411,7 +411,7 @@ export interface HelperLeftItem {
   // AI로 고치면 하는 일 · 어림 비용
   how: string
   tokens: number
-  jev: number
+  decision_model: number
   // AI로 못 고칠 때 할 일
   action: string
   // → 로 갈 곳을 모듈이 정하는 대상 · 문제 거르기 (없으면 빈 글)
@@ -458,7 +458,7 @@ export interface ExportRead {
 // 모델을 쓰는 곳 하나. module이 null이면 모든 모듈이 같이 쓰는 연결
 export interface ModelUseRead {
   module: string | null
-  // 쓰는 모델 · 학습한 판 · 임베딩 연결 · Jev 연결 · 학습 베이스 · 길이 세기
+  // 쓰는 모델 · 학습한 판 · 임베딩 연결 · 판정 모델 연결 · 학습 베이스 · 길이 세기
   role: string
 }
 

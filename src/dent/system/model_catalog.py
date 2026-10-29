@@ -62,7 +62,10 @@ STATE_FOLDER = "folder"
 STATE_MISSING = "missing"
 
 # 내장 모델 역할마다 쓰는 곳
-ROLE_USES = {ConnectionRole.EMBEDDING: "임베딩 연결", ConnectionRole.JEV: "Jev 연결"}
+ROLE_USES = {
+    ConnectionRole.EMBEDDING: "임베딩 연결",
+    ConnectionRole.DECISION_MODEL: "판정 모델 연결",
+}
 BASE_USE = "학습 베이스"
 TOKENIZER_USE = "길이 세기"
 
@@ -485,7 +488,7 @@ async def delete_builtin(db: AsyncSession, *, settings: Settings, key: str) -> i
     model = embedded_models.CATALOG.get(key)
     if model is None:
         raise NotFoundError(BUILTIN_NOT_FOUND_MESSAGE)
-    if embedded_models.chosen_choice(model.role) is not None:
+    if embedded_models.is_running(model):
         raise ConflictError(BUILTIN_RUNNING_MESSAGE)
     is_base_model = key == training_service.BASE_MODEL_KEY
     if is_base_model and await training_active(db):
@@ -630,7 +633,7 @@ def _builtin_entries(settings: Settings) -> list[ModelEntry]:
                 # 이 PC 폴더에 있는 모델은 storage를 차지하지 않는다
                 size_bytes=model.total_bytes if state == STATE_READY else 0,
                 last_at=None,
-                running=embedded_models.chosen_model(model.role) is not None,
+                running=embedded_models.is_running(model),
                 state=state,
                 repo=model.repo,
                 revision=model.revision,
@@ -673,7 +676,8 @@ def _tokenizer_entries(settings: Settings) -> list[ModelEntry]:
 def _builtin_state(settings: Settings, model: embedded_models.EmbeddedModel) -> tuple[str, Path]:
     """내장 모델의 상태와 폴더: 지난번에 고른 이 PC 폴더가 있으면 그것, 아니면 storage/models/<이름>."""
     choice = embedded_models.load_last_choices(settings).get(model.role)
-    if choice is not None and choice.folder is not None:
+    is_this_model = choice is not None and choice.model.key == model.key
+    if choice is not None and is_this_model and choice.folder is not None:
         folder = embedded_models.model_folder(settings, choice)
         if embedded_models.layout_of(folder, model) is not None:
             return STATE_FOLDER, folder

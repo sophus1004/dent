@@ -1,7 +1,7 @@
 // /readyz의 답을 화면 줄로 바꾼다. 홈의 시스템 · 모델 칸, 상태 화면, 사이드바 상태 줄이 같이 쓴다.
 // 시스템 줄(DB · 스키마 · 저장 공간 · 작업 실행기): "이름 · 상태 · 값". 서버의 detail은 문장일 때가 있어
 // 그대로 보이지 않고, 필요한 값(버전, 여유 공간 …)만 뽑아 쓴다.
-// 모델 줄(임베딩 · Jev · LLM): /readyz의 models에서 모델 이름 · 출처(내장 · 공급자 · 주소) · 상태 · 값 · 내려받기 진행.
+// 모델 줄(임베딩 · 판정 모델 · LLM): /readyz의 models에서 모델 이름 · 출처(내장 · 공급자 · 주소) · 상태 · 값 · 내려받기 진행.
 import {
   Bot,
   Cpu,
@@ -50,12 +50,12 @@ export interface SystemRowAction {
 export type ModelTone = SystemTone | 'run'
 
 export interface ModelRow {
-  // 역할: embedding · jev · llm
+  // 역할: embedding · decision_model · llm
   key: ModelInfoRead['role']
   icon: LucideIcon
   // 예: '임베딩'
   name: string
-  // 모델 이름. 예: 'BAAI/bge-m3'. 미연결이거나 Jev 자동 고르기면 ''
+  // 모델 이름. 예: 'BAAI/bge-m3'. 미연결이거나 판정 모델 자동 고르기면 ''
   model: string
   // 출처 태그: 내장이면 '내장', LLM이면 공급자 이름, 그 밖의 외부 서버는 ''
   source: string
@@ -76,7 +76,7 @@ const MISSING: CheckRead = { ok: false, detail: '' }
 // 모델 줄의 역할마다 아이콘과 이름
 const MODEL_ROLES: Record<ModelInfoRead['role'], { icon: LucideIcon; name: string }> = {
   embedding: { icon: Waypoints, name: '임베딩' },
-  jev: { icon: Gavel, name: 'Jev' },
+  decision_model: { icon: Gavel, name: '판정 모델' },
   llm: { icon: Bot, name: 'LLM' },
   target: { icon: GraduationCap, name: '학습할 모델' },
 }
@@ -112,7 +112,7 @@ export function systemRows(readiness: ReadinessRead): SystemRow[] {
   ]
 }
 
-/** /readyz의 models를 모델 줄 세 개(임베딩 · Jev · LLM)로. */
+/** /readyz의 models를 모델 줄 세 개(임베딩 · 판정 모델 · LLM)로. */
 export function modelRows(readiness: ReadinessRead): ModelRow[] {
   return (readiness.models ?? []).map(modelRow)
 }
@@ -125,7 +125,7 @@ function modelRow(info: ModelInfoRead): ModelRow {
     key: info.role,
     icon: role.icon,
     name: role.name,
-    // Jev는 연결에 모델 이름이 없어(서버가 고름) 내장 모델 이름을 보인다
+    // 판정 모델은 연결에 모델 이름이 없어(서버가 고름) 내장 모델 이름을 보인다
     model: info.model ?? info.embedded ?? '',
     source: sourceOf(info),
     embedded,
@@ -133,7 +133,7 @@ function modelRow(info: ModelInfoRead): ModelRow {
   }
   if (info.state === 'ok') {
     if (embedded) return { ...base, tone: 'good', word: '실행 중', value: withDevice(info) }
-    // 외부 서버: 모델 이름이 없으면(Jev 자동 고르기) 첫 줄에 주소를 둔다. LLM의 값은 모델 이름으로 시작해 뺀다.
+    // 외부 서버: 모델 이름이 없으면(판정 모델 자동 고르기) 첫 줄에 주소를 둔다. LLM의 값은 모델 이름으로 시작해 뺀다.
     const host = hostOf(info.base_url) ?? ''
     const detail = withoutPrefix(info.detail, info.model)
     const model = base.model || host
@@ -167,7 +167,7 @@ function hostOf(address: string | null): string | null {
   }
 }
 
-// 내장 모델의 값: 장치를 앞에 둔다(Jev처럼 확인 결과가 이미 장치로 시작하면 그대로)
+// 내장 모델의 값: 장치를 앞에 둔다(판정 모델처럼 확인 결과가 이미 장치로 시작하면 그대로)
 function withDevice(info: ModelInfoRead): string {
   const hasDevice = info.device !== null && info.detail.startsWith(info.device)
   return hasDevice ? info.detail : joined([info.device, info.detail])

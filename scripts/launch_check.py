@@ -59,7 +59,7 @@ def main() -> int:
         _install_model_packages()
         choice = ModelChoice(ConnectionRole.EMBEDDING, device="cpu")
         embedded_models.save_choices(
-            settings, {ConnectionRole.EMBEDDING: choice, ConnectionRole.JEV: None}
+            settings, {ConnectionRole.EMBEDDING: choice, ConnectionRole.DECISION_MODEL: None}
         )
 
     started = _dent("--no-browser", "-y", timeout=READY_TIMEOUT_S)

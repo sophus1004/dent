@@ -210,7 +210,7 @@ class RankedItem:
     rank: int | None
     similarity: float | None
     flag: str | None
-    jev_probability: float | None
+    decision_model_probability: float | None
 
 
 @dataclass(frozen=True)
@@ -248,7 +248,7 @@ async def get_query_detail(db: AsyncSession, *, query_id: int) -> QueryDetail:
                 )
             )
         ).all():
-            flags[suggestion.document_id] = (suggestion.kind, suggestion.jev_probability)
+            flags[suggestion.document_id] = (suggestion.kind, suggestion.decision_model_probability)
 
     def item(document: Document, rank: int | None, similarity: float | None) -> RankedItem:
         judgment = judged.get(document.id)
@@ -260,7 +260,7 @@ async def get_query_detail(db: AsyncSession, *, query_id: int) -> QueryDetail:
             rank=rank,
             similarity=similarity,
             flag=flag[0] if flag else None,
-            jev_probability=flag[1] if flag else None,
+            decision_model_probability=flag[1] if flag else None,
         )
 
     if analysis_id is None:
@@ -501,7 +501,7 @@ class JudgedQuery:
     grade: int | None
     rank: int | None
     similarity: float | None
-    jev_probability: float | None
+    decision_model_probability: float | None
 
 
 @dataclass(frozen=True)
@@ -539,7 +539,7 @@ async def get_document_detail(db: AsyncSession, *, document_id: int) -> Document
         flags = dict(
             (
                 await db.execute(
-                    select(Suggestion.query_id, Suggestion.jev_probability).where(
+                    select(Suggestion.query_id, Suggestion.decision_model_probability).where(
                         Suggestion.analysis_id == analysis_id,
                         Suggestion.document_id == document_id,
                         Suggestion.decision.is_(None),
@@ -555,7 +555,7 @@ async def get_document_detail(db: AsyncSession, *, document_id: int) -> Document
             grade=grade,
             rank=ranks.get(query.id, (None, None))[0],
             similarity=ranks.get(query.id, (None, None))[1],
-            jev_probability=flags.get(query.id),
+            decision_model_probability=flags.get(query.id),
         )
         for query, grade in (
             await db.execute(
@@ -585,7 +585,7 @@ async def get_document_detail(db: AsyncSession, *, document_id: int) -> Document
             grade=None,
             rank=ranks[query_id][0],
             similarity=ranks[query_id][1],
-            jev_probability=flags.get(query_id),
+            decision_model_probability=flags.get(query_id),
         )
         for query_id in nearby_ids
         if query_id in nearby_queries
@@ -596,7 +596,7 @@ async def get_document_detail(db: AsyncSession, *, document_id: int) -> Document
             grade=None,
             rank=ranks.get(query.id, (None, None))[0],
             similarity=None,
-            jev_probability=None,
+            decision_model_probability=None,
         )
         for query in (
             await db.scalars(

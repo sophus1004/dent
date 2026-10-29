@@ -128,7 +128,7 @@ async def _check(client, db_session, *, llm: httpx.MockTransport | None = None) 
 
 async def test_paraphrased_eval_item_is_found_when_llm_judges_it_the_same(client, db_session):
     # 준비: 임베딩 · LLM 연결
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
     judge = _judge()
 
     # 실행
@@ -156,7 +156,7 @@ async def test_paraphrased_eval_item_is_found_when_llm_judges_it_the_same(client
 
 async def test_without_llm_only_near_copies_count_by_embedding(client, db_session):
     # 준비: 임베딩만 연결
-    await connect_models(db_session, jev=False, llm=False)
+    await connect_models(db_session, decision_model=False, llm=False)
 
     # 실행
     checked = await _check(client, db_session)
@@ -169,7 +169,7 @@ async def test_without_llm_only_near_copies_count_by_embedding(client, db_sessio
 
 async def test_llm_failure_falls_back_to_embedding_without_failing_the_job(client, db_session):
     # 준비: LLM이 늘 500
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
 
     # 실행
     checked = await _check(client, db_session, llm=_judge(fail=True))

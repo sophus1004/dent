@@ -24,7 +24,7 @@ export type Grade = 'good' | 'warn' | 'bad'
 export type GradeKind = 'any' | 'warn_any' | 'rate' | 'share' | 'floor'
 
 // 고치는 쪽
-export type Who = 'rule' | 'jev' | 'llm' | 'human'
+export type Who = 'rule' | 'decision_model' | 'llm' | 'human'
 
 // 단계 질문 (backend models.Question). outcome은 과제 성공
 export type Question =
@@ -43,8 +43,8 @@ export type Unit = 'task' | 'run' | 'type'
 // 가져올 것: 실행 기록 · 대조할 학습 데이터
 export type ImportKind = 'runs' | 'reference'
 
-// 지표를 잰 채점기: 분석의 Jev 판정 · 가져온 점수
-export type JudgeName = 'jev' | 'import'
+// 지표를 잰 채점기: 분석의 판정 모델 판정 · 가져온 점수
+export type JudgeName = 'decision_model' | 'import'
 
 export interface DatasetSummaryRead {
   id: number
@@ -177,14 +177,14 @@ export interface MessageRead {
 
 export interface VerdictRead {
   id: number
-  // human · rule · import · jev · llm
+  // human · rule · import · decision_model · llm
   judge: string
   rater: string | null
   question: Question
   // 메시지 자리 (0부터). 과제 성공이면 실패한 단계(없으면 null)
   step: number | null
   choice: string
-  // 순서를 바꿔 물은 답 (Jev · LLM)
+  // 순서를 바꿔 물은 답 (판정 모델 · LLM)
   flipped: string | null
   probability: number | null
   reason: string | null
@@ -366,7 +366,7 @@ export interface AnalysisChecks {
   embedding?: { status: 'done' | 'not_connected' | 'failed'; model?: string; detail?: string }
   near?: { pairs: number }
   contamination?: { done: boolean; by?: 'ngram' | 'embedding' | 'llm'; ngram?: number; semantic?: number }
-  jev?: { status: 'judged' | 'not_connected' | 'failed'; model?: string; detail?: string; sampled?: boolean }
+  decision_model?: { status: 'judged' | 'not_connected' | 'failed'; model?: string; detail?: string; sampled?: boolean }
 }
 
 export interface AnalysisRead {

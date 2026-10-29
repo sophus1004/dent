@@ -1,13 +1,13 @@
 <!--
   분석 만들기 칸: 진단 탭의 검사 카드 머리와 채점기 검증 탭이 같이 쓴다. 상태마다 보이는 것이 다르다(생성과 같은 모양).
-  분석 한 번이 같은 과제(임베딩) · 학습 데이터 대조(8-gram · 임베딩 · LLM) · Jev 두 순서 판정을 함께 만든다.
+  분석 한 번이 같은 과제(임베딩) · 학습 데이터 대조(8-gram · 임베딩 · LLM) · 판정 모델 두 순서 판정을 함께 만든다.
     없음             [분석 만들기]
-    만드는 중        Jev 판정 1,234 / 9,107 · 진행 막대 · 남은 약 3분 · [취소]
-    다 만듦          과제 n · 임베딩 · Jev · 대조 · 만든 시각   (facts를 주면)
+    만드는 중        판정 모델 판정 1,234 / 9,107 · 진행 막대 · 남은 약 3분 · [취소]
+    다 만듦          과제 n · 임베딩 · 판정 모델 · 대조 · 만든 시각   (facts를 주면)
     분석 이후 변경   태그 '분석 이후 변경' · [다시 만들기]
     실패             태그 '실패'(올리면 까닭) · [다시 만들기]
     최신             rebuild를 주면 흐린 [다시 만들기]
-  할 수 있는 일(임베딩 · Jev 연결 · 학습 데이터)이 없으면 만들기 버튼을 그리지 않는다(부모가 [연결 설정]을 둔다).
+  할 수 있는 일(임베딩 · 판정 모델 연결 · 학습 데이터)이 없으면 만들기 버튼을 그리지 않는다(부모가 [연결 설정]을 둔다).
 -->
 <script setup lang="ts">
 import { LoaderCircle, RefreshCw, Sparkles, X } from '@lucide/vue'
@@ -26,7 +26,7 @@ const props = defineProps<{
   progress: AnalysisProgress | null
   sending: boolean
   actionError: string | null
-  // 분석으로 할 수 있는 일이 있는지 (임베딩 · Jev 연결 또는 학습 데이터)
+  // 분석으로 할 수 있는 일이 있는지 (임베딩 · 판정 모델 연결 또는 학습 데이터)
   connected: boolean
   // 다 만든 분석의 사실을 보일지
   facts?: boolean
@@ -57,7 +57,7 @@ const failed = computed(() => (props.state?.run?.status === 'failed' ? props.sta
 const outdated = computed(() => done.value !== null && props.state?.outdated === true)
 const canBuild = computed(() => props.connected && props.state !== null)
 const needsRebuild = computed(() => outdated.value || failed.value !== null)
-const jev = computed(() => done.value?.checks.jev ?? null)
+const decision_model = computed(() => done.value?.checks.decision_model ?? null)
 const embedding = computed(() => done.value?.checks.embedding ?? null)
 const contamination = computed(() => done.value?.checks.contamination ?? null)
 </script>
@@ -87,8 +87,8 @@ const contamination = computed(() => done.value?.checks.contamination ?? null)
         <span v-if="embedding" class="max-w-[220px] truncate text-ui whitespace-nowrap text-muted-foreground" :title="embedding.detail ?? embedding.model ?? ''">
           임베딩 <b class="font-semibold" :class="embedding.status === 'done' ? 'text-foreground' : 'text-warning-ink'">{{ STATUS_WORDS[embedding.status] }}</b>
         </span>
-        <span v-if="jev" class="text-ui whitespace-nowrap text-muted-foreground" :title="jev.detail ?? jev.model ?? ''" data-analysis-jev>
-          Jev <b class="font-semibold" :class="jev.status === 'judged' ? 'text-foreground' : 'text-warning-ink'">{{ STATUS_WORDS[jev.status] }}</b>
+        <span v-if="decision_model" class="text-ui whitespace-nowrap text-muted-foreground" :title="decision_model.detail ?? decision_model.model ?? ''" data-analysis-decision_model>
+          판정 모델 <b class="font-semibold" :class="decision_model.status === 'judged' ? 'text-foreground' : 'text-warning-ink'">{{ STATUS_WORDS[decision_model.status] }}</b>
         </span>
         <span v-if="contamination?.done && contamination.by" class="text-ui whitespace-nowrap text-muted-foreground">
           대조 <b class="font-semibold text-foreground">{{ BY_WORDS[contamination.by] }}</b>

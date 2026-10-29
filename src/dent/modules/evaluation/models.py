@@ -4,12 +4,12 @@
   '평가에서 빼기'는 과제를 휴지통에 넣는 것이다(그 과제의 실행도 평가셋 · 지표에서 빠진다).
 - 실행: 과제 하나를 에이전트가 푼 기록 전체(사용자 말 · 도구 호출 · 도구 결과 · 답). 글을 넣을 때 한 번 잰 규칙 표시(marks).
   출처가 synthetic인 실행은 맞는 실행의 한 곳만 바꿔 만든 틀린 실행이다(채점기 학습에만 쓰고 평가셋 · 지표에서 뺀다).
-- 판정: 실행 하나 또는 단계(메시지 자리) 하나에 누가(사람 · Jev · LLM · 가져온 점수 · 규칙) 무엇을(질문) 어떻게 봤는지.
-  사람의 정답은 '과제 성공' 판정(성공 · 실패, 실패면 틀린 단계 · 실패 유형)이다. Jev · LLM은 선택지 순서를
+- 판정: 실행 하나 또는 단계(메시지 자리) 하나에 누가(사람 · 판정 모델 · LLM · 가져온 점수 · 규칙) 무엇을(질문) 어떻게 봤는지.
+  사람의 정답은 '과제 성공' 판정(성공 · 실패, 실패면 틀린 단계 · 실패 유형)이다. 판정 모델 · LLM은 선택지 순서를
   바꿔 두 번 묻고 두 답을 함께 적는다(순서 뒤집힘). 되돌린 판정은 undone_at을 적고 남긴다.
 - 대조할 학습 데이터: 에이전트가 배운(배울) 데이터의 글. 과제가 그 글과 겹치면 시험지가 오염된 것이다.
 - 결정 기록: 과제 빼기 · 합치기 · 사람 판정 · 실패 표시 · 만든 실패의 전 · 후. 되돌리기에 쓴다.
-- 분석: 근접 중복 과제 · 학습 데이터 대조 · Jev 판정을 만든 한 번. 데이터셋마다 다 만든 것은 하나다.
+- 분석: 근접 중복 과제 · 학습 데이터 대조 · 판정 모델 판정을 만든 한 번. 데이터셋마다 다 만든 것은 하나다.
 train · valid · test는 나누지 않는다(평가셋이라 학습에 쓰지 않는다는 표시를 내보내는 파일에 싣는다).
 
 데이터셋(system_datasets)과 가져오기 기록(system_imports)은 시스템 층의 것이고, 평가 테이블이 참조한다.
@@ -79,7 +79,7 @@ class Judge(StrEnum):
     # 사람 (가져온 정답 · 검토 결정)
     HUMAN = "human"
     # 내장 판정 모델 (분석이 묻는다)
-    JEV = "jev"
+    DECISION_MODEL = "decision_model"
     # LLM (도우미가 두 순서로 묻는다)
     LLM = "llm"
     # 가져온 채점기 점수 (사용자의 채점기)
@@ -314,10 +314,10 @@ class Verdict(Base):
         ForeignKey("system_imports.id", ondelete="SET NULL"), index=True
     )
 
-    # 판정한 쪽: human · jev · llm · import · rule
+    # 판정한 쪽: human · decision_model · llm · import · rule
     judge: Mapped[str] = mapped_column(String(ENUM_MAX_LENGTH))
 
-    # 평가자 이름 (사람) · 모델 이름 (Jev · LLM). 모르면 비어 있다.
+    # 평가자 이름 (사람) · 모델 이름 (판정 모델 · LLM). 모르면 비어 있다.
     rater: Mapped[str | None] = mapped_column(String(EXTERNAL_KEY_MAX_LENGTH))
 
     # 질문 (과제 성공 · 단계 질문 · 실패 유형)
@@ -332,16 +332,16 @@ class Verdict(Base):
     # 과제 성공이 실패면 실패 유형 (질문 이름). 단계 판정 · 성공이면 비어 있다.
     failure: Mapped[str | None] = mapped_column(String(KEY_MAX_LENGTH))
 
-    # 선택지 순서를 바꿔 물은 답 (Jev · LLM). 다르면 순서에 따라 뒤집힌 판정이다. 묻지 않았으면 비어 있다.
+    # 선택지 순서를 바꿔 물은 답 (판정 모델 · LLM). 다르면 순서에 따라 뒤집힌 판정이다. 묻지 않았으면 비어 있다.
     flipped: Mapped[str | None] = mapped_column(String(ENUM_MAX_LENGTH))
 
-    # '예 · 성공'의 확률 (Jev · 가져온 점수). 없으면 비어 있다.
+    # '예 · 성공'의 확률 (판정 모델 · 가져온 점수). 없으면 비어 있다.
     probability: Mapped[float | None] = mapped_column(REAL)
 
     # 까닭 (사람 · LLM이 쓴 한 줄)
     reason: Mapped[str | None] = mapped_column(Text)
 
-    # Jev 판정을 만든 분석 번호. 분석을 지우면(새 분석이 다 되면) 그 Jev 판정도 지운다.
+    # 판정 모델 판정을 만든 분석 번호. 분석을 지우면(새 분석이 다 되면) 그 판정 모델 판정도 지운다.
     analysis_id: Mapped[int | None] = mapped_column(
         ForeignKey("evaluation_analyses.id", ondelete="CASCADE"), index=True
     )
@@ -438,7 +438,7 @@ class Change(Base):
 
 
 class Analysis(Base):
-    """분석 한 번: 근접 중복 과제 · 학습 데이터 대조 · Jev 판정을 만든다. 다 만든 것은 데이터셋마다 하나다."""
+    """분석 한 번: 근접 중복 과제 · 학습 데이터 대조 · 판정 모델 판정을 만든다. 다 만든 것은 데이터셋마다 하나다."""
 
     __tablename__ = "evaluation_analyses"
     __table_args__ = (
@@ -469,7 +469,7 @@ class Analysis(Base):
         String(ENUM_MAX_LENGTH), server_default=AnalysisStatus.QUEUED.value
     )
 
-    # 분석 결과 요약: Jev 상태 · 판정 수 · 표본 · 대조에 쓴 방법 (analysis.py가 만든다)
+    # 분석 결과 요약: 판정 모델 상태 · 판정 수 · 표본 · 대조에 쓴 방법 (analysis.py가 만든다)
     checks: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
     # 분석한 과제 · 실행 수 (휴지통 밖 원본)

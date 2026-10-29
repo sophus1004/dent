@@ -27,8 +27,8 @@ TRAINABLE_FAILURES = tuple(
 
 # 기다림의 까닭
 NOT_ANALYZED = "분석 전"
-NO_JEV = "Jev 미연결"
-JEV_FAILED = "Jev 실패"
+NO_DECISION_MODEL = "판정 모델 미연결"
+DECISION_MODEL_FAILED = "판정 모델 실패"
 NO_REFERENCE = "학습 데이터 없음"
 NO_GOLD = "사람 판정 없음"
 NO_JUDGE = "채점기 판정 없음"
@@ -86,7 +86,9 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
         waiting.append(WaitingRead(key=key, stage=CHECKS[key].stage, reason=reason))
 
     # ----- 1 시험지 -----
-    jev_status = (analysis.checks.get("jev") or {}).get("status") if analysis else None
+    decision_model_status = (
+        (analysis.checks.get("decision_model") or {}).get("status") if analysis else None
+    )
     contamination_done = bool(analysis and (analysis.checks.get("contamination") or {}).get("done"))
     if references == 0:
         wait(CheckKey.CONTAMINATED, NO_REFERENCE)
@@ -165,7 +167,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
             wait(CheckKey.TOO_EASY, FEW_RUNS)
 
     # ----- 2 채점 -----
-    judge_reason = _judge_reason(analysis, jev_status)
+    judge_reason = _judge_reason(analysis, decision_model_status)
     if judge is None:
         wait(CheckKey.AGREEMENT, judge_reason if judge_reason != NOT_ANALYZED else NO_JUDGE)
         wait(CheckKey.LENGTH_BIAS, judge_reason if judge_reason != NOT_ANALYZED else NO_JUDGE)
@@ -210,12 +212,12 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
                 rate=gap,
             )
 
-    if analysis_id is None or jev_status != problems.JEV_JUDGED:
+    if analysis_id is None or decision_model_status != problems.DECISION_MODEL_JUDGED:
         reason = judge_reason
         wait(CheckKey.ORDER_FLIP, reason)
         wait(CheckKey.UNLABELED_HARD, reason)
     else:
-        found = problems.jev_verdicts(dataset_id, analysis_id).subquery()
+        found = problems.decision_model_verdicts(dataset_id, analysis_id).subquery()
         asked, flipped = (
             await db.execute(
                 select(
@@ -282,8 +284,8 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
     judge_name = None
     if judge is not None:
         judge_name = (
-            (analysis.checks.get("jev") or {}).get("model") or "Jev"
-            if judge[0] == Judge.JEV.value and analysis is not None
+            (analysis.checks.get("decision_model") or {}).get("model") or "판정 모델"
+            if judge[0] == Judge.DECISION_MODEL.value and analysis is not None
             else IMPORT_JUDGE_NAME
         )
     return OverviewRead(
@@ -327,13 +329,13 @@ async def _kept_tasks(db: AsyncSession, dataset_id: int, key: CheckKey) -> int:
     )
 
 
-def _judge_reason(analysis: Any, jev_status: str | None) -> str:
+def _judge_reason(analysis: Any, decision_model_status: str | None) -> str:
     if analysis is None:
         return NOT_ANALYZED
-    if jev_status == "not_connected":
-        return NO_JEV
-    if jev_status == "failed":
-        return JEV_FAILED
+    if decision_model_status == "not_connected":
+        return NO_DECISION_MODEL
+    if decision_model_status == "failed":
+        return DECISION_MODEL_FAILED
     return NOT_ANALYZED
 
 

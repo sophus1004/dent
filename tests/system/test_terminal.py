@@ -79,8 +79,8 @@ def test_child_line_turns_label_and_level_into_columns():
     raw = term.child_line("Traceback (most recent call last):")
 
     # 확인: 시각 뒤에 짧은 이름 · 수준 · 내용, 모양이 다른 줄은 그대로
-    assert warned.plain[10:] == "작업    경고  임베딩 요청 다시 보냄"
-    assert info.plain[10:] == "API     확인을 마쳤습니다."
+    assert warned.plain[10:] == "작업      경고  임베딩 요청 다시 보냄"
+    assert info.plain[10:] == "API       확인을 마쳤습니다."
     assert raw.plain.endswith("Traceback (most recent call last):")
     assert Terminal.child_level("[API] 오류: 멈춤") == "오류"
     assert Terminal.child_level("[API] 실행 중") is None

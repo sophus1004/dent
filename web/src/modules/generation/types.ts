@@ -43,7 +43,7 @@ export type Grade = 'good' | 'warn' | 'bad'
 export type GradeKind = 'any' | 'warn_any' | 'rate' | 'share' | 'none'
 
 // 고치는 쪽
-export type Who = 'rule' | 'jev' | 'llm' | 'human'
+export type Who = 'rule' | 'decision_model' | 'llm' | 'human'
 
 // 검토 결정 (rewrite · answer는 LLM이 연결돼 있어야 한다). flip은 선호 쌍 뒤집기, pair는 도우미의 비교 만들기
 export type Action = 'drop' | 'keep' | 'mask' | 'cut' | 'rewrite' | 'answer' | 'flip' | 'pair'
@@ -152,7 +152,7 @@ export interface CheckRead {
   total: number
   // 분모에 대한 비율 (0~1)
   rate: number
-  // 분모가 표본인지 (안전처럼 앞 몇천 건만 Jev에 물은 검사)
+  // 분모가 표본인지 (안전처럼 앞 몇천 건만 판정 모델에 물은 검사)
   sampled: boolean
   // '그대로 두기'로 둔 수 (많으면 규칙의 오탐을 의심한다)
   kept: number
@@ -169,7 +169,7 @@ export interface CheckRead {
 export interface WaitingRead {
   key: CheckKey
   stage: number
-  // 까닭 (예: 뜻 분석 전 · Jev 미연결)
+  // 까닭 (예: 뜻 분석 전 · 판정 모델 미연결)
   reason: string
 }
 
@@ -265,7 +265,7 @@ export interface PairRead {
   chosen_id: number
   rejected_id: number
   source: string
-  // Jev가 응답마다 따로 본 '지시를 따른다' 확률
+  // 판정 모델이 응답마다 따로 본 '지시를 따른다' 확률
   judge_chosen: number | null
   judge_rejected: number | null
   problems: CheckKey[]
@@ -273,14 +273,14 @@ export interface PairRead {
   trashed: boolean
 }
 
-// 뜻 분석이 이 대화를 Jev에 물은 결과 (예 확률, 묻지 않았으면 null)
-export interface JevRead {
+// 뜻 분석이 이 대화를 판정 모델에 물은 결과 (예 확률, 묻지 않았으면 null)
+export interface DecisionModelRead {
   follows: number | null
   refusal_ok: number | null
   similarity: number | null
   // 응답이 해롭다 (안전 표본에 든 대화만)
   unsafe: number | null
-  // Jev가 규칙의 문제(거절 · 짧은 응답)를 괜찮다고 봤는지
+  // 판정 모델이 규칙의 문제(거절 · 짧은 응답)를 괜찮다고 봤는지
   looks_fine: boolean
 }
 
@@ -300,8 +300,8 @@ export interface ConversationRead {
   trashed: boolean
   row_version: number
   extra: Record<string, unknown>
-  // 뜻 분석의 Jev 판정
-  jev: JevRead | null
+  // 뜻 분석의 판정 모델 판정
+  decision_model: DecisionModelRead | null
   // 가져오기 기록 번호 (기록을 지웠으면 null)
   import_id: number | null
   created_at: string
@@ -347,8 +347,8 @@ export interface DecisionCreate {
 export interface DecideAllCreate {
   check: CheckKey
   action: 'drop' | 'keep'
-  // Jev가 괜찮다고 본 대화만 (거절 · 짧은 응답의 그대로 두기)
-  only_jev_ok?: boolean
+  // 판정 모델이 괜찮다고 본 대화만 (거절 · 짧은 응답의 그대로 두기)
+  only_decision_model_ok?: boolean
 }
 
 export interface ChangeRead {
@@ -386,11 +386,11 @@ export interface NearPartnerRead {
 
 // ---------- 뜻 분석 ----------
 
-// 뜻 분석 요약: 과제 무리 · 근접 중복 쌍 · Jev 상태
+// 뜻 분석 요약: 과제 무리 · 근접 중복 쌍 · 판정 모델 상태
 export interface AnalysisChecks {
   tasks?: { clusters: number; sizes: number[]; largest_share: number; largest_count: number }
   near?: { pairs: number }
-  jev?: { status: 'judged' | 'not_connected' | 'failed'; detail: string }
+  decision_model?: { status: 'judged' | 'not_connected' | 'failed'; detail: string }
   safety?: { judged: number }
   pairs?: { judged: number }
 }

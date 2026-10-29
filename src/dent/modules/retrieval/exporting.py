@@ -17,10 +17,10 @@ train · valid · test로 나누지 않는다. 학습에 쓰는 질의(학습 �
 정답 문서가 같은 원문(같은 본문 · 근접 중복 묶음 · 나누기 전 원문)에서 나왔거나 근접 중복인 질의들의 대표 번호
 (가장 작은 질의 번호)다. 받은 쪽이 묶음 단위로 나누면 같은 원문으로 만든 질의가 학습 · 평가 양쪽에 들어가지 않는다.
 넣을 출처(원본 · 찾기 · 합성 · 도우미 · 사람)의 판정만 쓴다. 오답은 기준 검색에서 가까운 것(하드)부터.
-교사 점수(기본 켬)는 판정의 Jev 확률을 로짓(log p/(1-p))으로 넣고, 없는 것은 Jev에 물어 채운다(Jev가 없으면 실패).
+교사 점수(기본 켬)는 판정의 판정 모델 확률을 로짓(log p/(1-p))으로 넣고, 없는 것은 판정 모델에 물어 채운다(판정 모델이 없으면 실패).
 FlagEmbedding은 교사 점수에 온도 없이 softmax를 씌우므로 0~1 확률을 그대로 넣으면 목표가 거의 평평해진다.
 심각한 검사가 남았으면 학습 · 평가 파일은 내보내지 않는다(흐름의 내보내기 칸이 잠김). 코퍼스는 언제든 낸다.
-작업 실행기는 같은 데이터셋의 작업을 하나씩 처리하므로, 교사 점수를 채울 학습 파일(Jev에 한 판정씩 묻는다)은 다른 파일 뒤에 넣는다
+작업 실행기는 같은 데이터셋의 작업을 하나씩 처리하므로, 교사 점수를 채울 학습 파일(판정 모델에 한 판정씩 묻는다)은 다른 파일 뒤에 넣는다
 (빠른 평가 · 코퍼스 파일이 그 뒤에서 기다리지 않게). 미리 보기는 가장 최근에 잰 교사 점수 속도로 걸릴 시간을 어림한다.
 """
 
@@ -88,7 +88,7 @@ SHARED_POSITIVE_WARN_BELOW = 10_000
 PREVIEW_TEXT_LENGTH = 60
 PREVIEW_NEGATIVES = 2
 
-# 교사 점수: Jev에 물을 때 진행률을 적는 간격
+# 교사 점수: 판정 모델에 물을 때 진행률을 적는 간격
 TEACHER_PROGRESS_EVERY = 50
 
 # 교사 점수 시간을 어림할 때 거슬러 볼 최근 내보내기 작업 수 (교사 점수 단계가 있던 것을 찾는다)
@@ -99,9 +99,9 @@ PHASE_TEACHER = "teacher"
 PHASE_WRITING = "writing"
 
 EXPORT_LOCKED_MESSAGE = "심각한 검사가 남아 내보낼 수 없습니다({names}). 먼저 고쳐 주세요."
-NO_JEV_WARNING = "teacher_no_jev"
+NO_DECISION_MODEL_WARNING = "teacher_no_decision_model"
 SHARED_POSITIVE_WARNING = "shared_positive"
-NO_JEV_MESSAGE = "교사 점수를 넣으려면 Jev를 연결하세요."
+NO_DECISION_MODEL_MESSAGE = "교사 점수를 넣으려면 판정 모델을 연결하세요."
 NO_TRAIN_MESSAGE = "내보낼 질의가 없습니다."
 # 출처 칸 이름 (학습 jsonl · 학습 표 · BEIR queries의 metadata)
 SOURCE_COLUMN = "source"
@@ -168,9 +168,11 @@ async def preview(db: AsyncSession, *, dataset_id: int, data: ExportCreate) -> E
         warnings[SHARED_POSITIVE_WARNING] = shared
     teacher_missing = len(_teacher_missing(pack)) if data.teacher_scores else 0
     per_pair = await _teacher_seconds_per_pair(db) if teacher_missing else None
-    has_jev = await connections.get_connection(db, role=ConnectionRole.JEV) is not None
-    if teacher_missing and not has_jev:
-        warnings[NO_JEV_WARNING] = teacher_missing
+    has_decision_model = (
+        await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL) is not None
+    )
+    if teacher_missing and not has_decision_model:
+        warnings[NO_DECISION_MODEL_WARNING] = teacher_missing
     blocked = [check.key for check in overview.checks if check.grade == "bad"]
     return ExportPreviewRead(
         line=_preview_line(pack, data=data),
@@ -189,7 +191,7 @@ async def create_exports(db: AsyncSession, *, dataset_id: int, data: ExportCreat
     """고른 파일 모양마다 내보내기 기록과 작업을 넣는다.
 
     학습 파일 · BEIR은 심각이 남았으면 ConflictError(코퍼스만 고르면 막지 않는다).
-    교사 점수를 고르고 학습 파일을 내는데 Jev가 없으면 InvalidInputError.
+    교사 점수를 고르고 학습 파일을 내는데 판정 모델이 없으면 InvalidInputError.
     """
     dataset = await retrieval_service.get_dataset(db, dataset_id=dataset_id)
     is_corpus_only = set(data.formats) == {"corpus"}
@@ -206,9 +208,9 @@ async def create_exports(db: AsyncSession, *, dataset_id: int, data: ExportCreat
     if (
         data.teacher_scores
         and has_train
-        and await connections.get_connection(db, role=ConnectionRole.JEV) is None
+        and await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL) is None
     ):
-        raise InvalidInputError(NO_JEV_MESSAGE)
+        raise InvalidInputError(NO_DECISION_MODEL_MESSAGE)
     # 교사 점수를 채울 학습 파일은 뒤로(같은 무리 안에서는 고른 순서 그대로).
     fills_teacher = {fmt: data.teacher_scores and fmt in TRAIN_FORMATS for fmt in data.formats}
     made = []
@@ -231,7 +233,7 @@ async def build_export(
     *,
     export_id: int,
     job_id: int,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """내보낼 파일 하나를 만든다(작업 실행기). 실패하면 도메인 예외를 낸다(부른 쪽이 fail_export)."""
     export = await exports_service.get_export(db, export_id=export_id)
@@ -251,7 +253,7 @@ async def build_export(
     if is_train and not pack.query_ids():
         raise InvalidInputError(NO_TRAIN_MESSAGE)
     if data.teacher_scores and is_train:
-        await _fill_teacher_scores(db, pack=pack, job_id=job_id, transport=jev_transport)
+        await _fill_teacher_scores(db, pack=pack, job_id=job_id, transport=decision_model_transport)
     await jobs.start_phase(db, job_id=job_id, phase=PHASE_WRITING, total=None)
     await db.commit()
     if export.format == "train_jsonl":
@@ -364,10 +366,10 @@ async def _query_groups(db: AsyncSession, *, dataset_id: int, pack: Pack) -> dic
 async def _fill_teacher_scores(
     db: AsyncSession, *, pack: Pack, job_id: int, transport: httpx.AsyncBaseTransport | None
 ) -> None:
-    """학습 질의의 판정(정답 · 오답 풀 전체) 가운데 교사 점수가 없는 것을 Jev로 채우고 판정에도 적는다."""
-    connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+    """학습 질의의 판정(정답 · 오답 풀 전체) 가운데 교사 점수가 없는 것을 판정 모델로 채우고 판정에도 적는다."""
+    connection = await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL)
     if connection is None:
-        raise InvalidInputError(NO_JEV_MESSAGE)
+        raise InvalidInputError(NO_DECISION_MODEL_MESSAGE)
     missing = _teacher_missing(pack)
     await jobs.start_phase(db, job_id=job_id, phase=PHASE_TEACHER, total=len(missing))
     await db.commit()
@@ -454,7 +456,7 @@ def _shared_positive_queries(pack: Pack) -> int:
 
 
 def teacher_logit(probability: float) -> float:
-    """Jev 확률 → 교사 점수(로짓). FlagEmbedding이 온도 없이 softmax를 씌우므로 로짓으로 넣는다."""
+    """판정 모델 확률 → 교사 점수(로짓). FlagEmbedding이 온도 없이 softmax를 씌우므로 로짓으로 넣는다."""
     clipped = min(max(probability, TEACHER_EPSILON), 1 - TEACHER_EPSILON)
     return math.log(clipped / (1 - clipped))
 

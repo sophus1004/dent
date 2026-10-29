@@ -17,9 +17,9 @@ from dent.modules.retrieval.models import (
 )
 from tests.modules.retrieval.helpers import (
     build_analysis,
+    connect_decision_model,
     connect_embedding,
-    connect_jev,
-    contains_jev,
+    contains_decision_model,
     import_csv,
 )
 from tests.system.helpers import vector_transport
@@ -208,26 +208,26 @@ async def test_cancel_queued_analysis(client, db_session):
     assert response.json()["run"]["status"] == "canceled"
 
 
-async def test_jev_confirms_suggestions(db_session):
+async def test_decision_model_confirms_suggestions(db_session):
     # 준비
     dataset_id = await _dataset(db_session)
     await connect_embedding(db_session)
-    await connect_jev(db_session)
+    await connect_decision_model(db_session)
 
     # 실행
     state = await build_analysis(
         db_session,
         dataset_id=dataset_id,
         transport=vector_transport(dim=16),
-        jev_transport=contains_jev(0.95),
+        decision_model_transport=contains_decision_model(0.95),
     )
 
     # 확인
     assert state.done is not None
-    assert state.done.checks["jev"]["status"] == "judged"
+    assert state.done.checks["decision_model"]["status"] == "judged"
     suggestions = list(await db_session.scalars(select(Suggestion)))
     kinds = {suggestion.kind for suggestion in suggestions}
-    # Jev가 늘 '예'라서 정답 의심은 확인되지 않고, 거짓 오답 · 빠진 정답만 확인된다.
+    # 판정 모델이 늘 '예'라서 정답 의심은 확인되지 않고, 거짓 오답 · 빠진 정답만 확인된다.
     for suggestion in suggestions:
         expected = suggestion.kind != SuggestionKind.SUSPECT_POSITIVE.value
         assert suggestion.is_confirmed is expected
@@ -253,7 +253,7 @@ async def _suggestion(
         document_id=judgment.document_id,
         rank=2,
         similarity=0.9,
-        jev_probability=0.93,
+        decision_model_probability=0.93,
         is_confirmed=confirmed,
     )
     db_session.add(suggestion)

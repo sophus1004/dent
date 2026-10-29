@@ -118,7 +118,7 @@ async def test_decide_answer_writes_synthetic_answer_and_undo_removes_it(
 ):
     # 준비
     dataset_id = await _prompts_dataset(db_session)
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
     monkeypatch.setattr(conversations, "REWRITE_TRANSPORT", fake_llm())
     conversation_id = await _first_id(client, dataset_id)
 
@@ -253,7 +253,7 @@ async def test_review_queue_of_pair_check_lists_pair_ids(client, db_session):
 
 
 async def test_flip_pair_swaps_chosen_and_main_answer_and_undo_restores(client, db_session):
-    # 준비: Jev가 버린 응답을 더 낫게 본 쌍(판정 반대)
+    # 준비: 판정 모델이 버린 응답을 더 낫게 본 쌍(판정 반대)
     dataset_id = await _pair_dataset(db_session)
     pair = await db_session.scalar(select(Pair))
     pair.judge_chosen, pair.judge_rejected = 0.1, 0.9

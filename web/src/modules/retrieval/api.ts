@@ -250,7 +250,7 @@ export function keepSuggestion(suggestionId: number): Promise<ChangedRead> {
   return request('POST', `${BASE}/suggestions/${suggestionId}/keep`)
 }
 
-/** Jev가 확인한 제안을 모두 수락. */
+/** 판정 모델이 확인한 제안을 모두 수락. */
 export function acceptConfirmedSuggestions(datasetId: number): Promise<ChangedRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/suggestions/accept-confirmed`)
 }
@@ -318,7 +318,7 @@ export function remine(datasetId: number): Promise<{ job_id: number }> {
   return request('POST', `${BASE}/datasets/${datasetId}/remine`)
 }
 
-/** 오답 훑기: 순위 묶음 × 문턱의 거짓 오답 비율을 재는 작업. 결과는 설정의 negative_scan. Jev 미연결이면 422. */
+/** 오답 훑기: 순위 묶음 × 문턱의 거짓 오답 비율을 재는 작업. 결과는 설정의 negative_scan. 판정 모델 미연결이면 422. */
 export function scanNegatives(datasetId: number): Promise<{ job_id: number }> {
   return request('POST', `${BASE}/datasets/${datasetId}/negative-scan`)
 }

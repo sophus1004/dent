@@ -5,14 +5,14 @@
   - 오라벨 의심: 임베딩으로 라벨을 맞히는 분류기(로지스틱 회귀)를 5폴드 교차 검증으로 돌려,
     자기 자신은 빼고 학습한 모델이 매긴 지금 라벨 확률이 낮고 다른 라벨이 높은 문장
   - 의미 쏠림: 라벨마다 문장을 무리로 나눠(KMeans) 가장 큰 무리의 비율 · 고르기와 대표 문장
-Jev 판정 (semantic_map이 묻는다): 오라벨 의심을 Jev에 한 번 더 묻고, Jev도 다른 라벨을 고르고 지금 라벨 확률이
+판정 모델 판정 (semantic_map이 묻는다): 오라벨 의심을 판정 모델에 한 번 더 묻고, 판정 모델도 다른 라벨을 고르고 지금 라벨 확률이
   기준 아래면 '확인'으로 적는다. 결과는 제안이고 사람이 받아들여야 반영한다.
 저장과 읽기: 쌍 · 의심을 표에 적고 요약을 지도의 checks에 둔다. 제안 탭이 의심을 수락(라벨 바꾸기) · 유지한다.
 유지한 의심은 다음 뜻 분석으로 이어 간다(같은 문장 · 같은 라벨이면 다시 묻지 않는다).
 
 기준값은 아래 상수이고, 분석마다 checks.thresholds에 남긴다(임베딩 모델마다 알맞은 값이 다를 수 있어서).
 2026-09-25 bge-m3 · 한국어 뉴스 제목 971개로 정했다: 진짜 근접 중복 0.985, 그다음 쌍 0.76 /
-분류기 기준에 22건이 걸리고, laya(Jev)가 그 가운데 16건을 같은 판정으로 확인했다.
+분류기 기준에 22건이 걸리고, laya(판정 모델)가 그 가운데 16건을 같은 판정으로 확인했다.
 """
 
 import math
@@ -42,8 +42,8 @@ from dent.modules.classification.models import (
 from dent.modules.classification.schemas import Grade
 from dent.system import datasets as datasets_service
 from dent.system import neighbors
+from dent.system.decision_model import DecisionModelResult
 from dent.system.exceptions import ConflictError, NotFoundError
-from dent.system.jev import JevDecision
 
 # 근접 중복으로 보는 최소 코사인 유사도
 NEAR_DUPLICATE_MIN_SIMILARITY = 0.92
@@ -54,17 +54,17 @@ NEIGHBOR_COUNT = 10
 # 오라벨 의심: 분류기가 매긴 지금 라벨 확률이 이보다 낮고
 # 가장 높은 다른 라벨의 확률이 이 이상이면 의심으로 본다(둘 다 애매하면 빼려고).
 # 라벨당 수십 문장인 작은 데이터에서는 교차 검증 확률이 덜 뾰족해서 0.1 · 0.6이면 심은 뒤집기의 절반만 잡혔다
-# (검증: 문의 의도 15 → 27/30, 백과 문장 주제 20 → 23/25). 더 잡힌 오탐은 Jev가 지금 라벨을 고르면 유지한다.
+# (검증: 문의 의도 15 → 27/30, 백과 문장 주제 20 → 23/25). 더 잡힌 오탐은 판정 모델이 지금 라벨을 고르면 유지한다.
 # 라벨마다 문턱(Confident Learning: 그 라벨 문장들의 평균 확률, 0.59~0.82)도 견줘 봤으나 의심을 덜 잡아
-# (백과 문장 주제 21 → 13/25, 문의 의도 + 뒤집기 27 → 18/30) 쓰지 않는다. 오탐은 뒤의 Jev · LLM이 거른다.
+# (백과 문장 주제 21 → 13/25, 문의 의도 + 뒤집기 27 → 18/30) 쓰지 않는다. 오탐은 뒤의 판정 모델 · LLM이 거른다.
 SUSPECT_MAX_LABEL_PROBABILITY = 0.20
 SUSPECT_MIN_SUGGESTED_PROBABILITY = 0.50
 
-# Jev도 다른 라벨을 고르고 지금 라벨 확률이 이보다 낮으면 '확인'으로 본다.
-JEV_CONFIRM_MAX_LABEL_PROBABILITY = 0.20
+# 판정 모델도 다른 라벨을 고르고 지금 라벨 확률이 이보다 낮으면 '확인'으로 본다.
+DECISION_MODEL_CONFIRM_MAX_LABEL_PROBABILITY = 0.20
 
-# Jev에 묻는 의심의 최대 수. laya는 1건에 30~60ms라서 2,000건이면 2분쯤이다(가장 의심스러운 것부터 묻는다).
-MAX_JEV_JUDGMENTS = 2_000
+# 판정 모델에 묻는 의심의 최대 수. laya는 1건에 30~60ms라서 2,000건이면 2분쯤이다(가장 의심스러운 것부터 묻는다).
+MAX_DECISION_MODEL_JUDGMENTS = 2_000
 
 # 의미 쏠림: 가장 큰 무리가 라벨 문장의 이 비율 이상이면 쏠림으로 본다(무리 8개면 고르게는 12.5%).
 SKEW_MIN_LARGEST_SHARE = 0.40
@@ -99,15 +99,15 @@ SAVE_CHUNK = 5_000
 MAX_SUSPECT_PAGE_SIZE = 200
 NEAR_DUPLICATE_LIST_LIMIT = 20
 
-# Jev에 묻는 질문 이름과 지시
-JEV_QUESTION = "label"
-JEV_INSTRUCTIONS = "문장에 맞는 라벨"
+# 판정 모델에 묻는 질문 이름과 지시
+DECISION_MODEL_QUESTION = "label"
+DECISION_MODEL_INSTRUCTIONS = "문장에 맞는 라벨"
 
-# Jev 판정 상태 (checks.jev.status)
-JEV_JUDGED = "judged"
-JEV_NOT_CONNECTED = "not_connected"
-JEV_FAILED = "failed"
-JEV_CANCELED = "canceled"
+# 판정 모델 판정 상태 (checks.decision_model.status)
+DECISION_MODEL_JUDGED = "judged"
+DECISION_MODEL_NOT_CONNECTED = "not_connected"
+DECISION_MODEL_FAILED = "failed"
+DECISION_MODEL_CANCELED = "canceled"
 
 NO_ANALYSIS_MESSAGE = "뜻 분석이 없습니다. 먼저 만들어 주세요."
 SUSPECT_NOT_FOUND_MESSAGE = "오라벨 의심을 찾을 수 없습니다."
@@ -324,41 +324,47 @@ def normalized(vectors: np.ndarray) -> np.ndarray:
     return unit / np.where(norms == 0, 1, norms)
 
 
-# ---------- Jev 판정 ----------
+# ---------- 판정 모델 판정 ----------
 
 
 @dataclass(frozen=True)
-class JevVerdict:
-    """오라벨 의심 하나에 대한 Jev 판정."""
+class DecisionModelVerdict:
+    """오라벨 의심 하나에 대한 판정 모델 판정."""
 
-    # Jev가 고른 라벨. 고른 이름이 라벨 목록에 없으면 None
+    # 판정 모델이 고른 라벨. 고른 이름이 라벨 목록에 없으면 None
     label_id: int | None
 
-    # Jev가 매긴 지금 라벨의 확률
+    # 판정 모델이 매긴 지금 라벨의 확률
     label_probability: float | None
 
-    # Jev의 확신도
+    # 판정 모델의 확신도
     confidence: float | None
 
-    # Jev도 지금 라벨이 아니라고 봤는지
+    # 판정 모델도 지금 라벨이 아니라고 봤는지
     is_confirmed: bool
 
 
-def jev_questions(labels: Sequence[Label]) -> dict[str, Any]:
-    """오라벨 의심을 묻는 Jev 질문: 라벨 이름을 선택지로, 라벨 설명(없으면 이름)을 기준으로 준다."""
+def decision_model_questions(labels: Sequence[Label]) -> dict[str, Any]:
+    """오라벨 의심을 묻는 판정 모델 질문: 라벨 이름을 선택지로, 라벨 설명(없으면 이름)을 기준으로 준다."""
     criteria = {label.name: label.description or label.name for label in labels}
     return {
-        JEV_QUESTION: {"type": "choice", "instructions": JEV_INSTRUCTIONS, "criteria": criteria}
+        DECISION_MODEL_QUESTION: {
+            "type": "choice",
+            "instructions": DECISION_MODEL_INSTRUCTIONS,
+            "criteria": criteria,
+        }
     }
 
 
-def read_verdict(decision: JevDecision, *, labels: Sequence[Label], label_id: int) -> JevVerdict:
-    """Jev 판정을 라벨 번호로 바꾸고, 지금 라벨(label_id)이 아니라고 확인했는지 본다."""
-    answer = decision.answers.get(JEV_QUESTION)
+def read_verdict(
+    decision: DecisionModelResult, *, labels: Sequence[Label], label_id: int
+) -> DecisionModelVerdict:
+    """판정 모델 판정을 라벨 번호로 바꾸고, 지금 라벨(label_id)이 아니라고 확인했는지 본다."""
+    answer = decision.answers.get(DECISION_MODEL_QUESTION)
     id_by_name = {label.name: label.id for label in labels}
     name_by_id = {label.id: label.name for label in labels}
     if answer is None:
-        return JevVerdict(
+        return DecisionModelVerdict(
             label_id=None, label_probability=None, confidence=None, is_confirmed=False
         )
     chosen = id_by_name.get(answer.choice or "")
@@ -367,9 +373,9 @@ def read_verdict(decision: JevDecision, *, labels: Sequence[Label], label_id: in
         chosen is not None
         and chosen != label_id
         and given_probability is not None
-        and given_probability < JEV_CONFIRM_MAX_LABEL_PROBABILITY
+        and given_probability < DECISION_MODEL_CONFIRM_MAX_LABEL_PROBABILITY
     )
-    return JevVerdict(
+    return DecisionModelVerdict(
         label_id=chosen,
         label_probability=given_probability,
         confidence=answer.confidence,
@@ -387,8 +393,8 @@ async def save_findings(
     text_hashes: Sequence[str],
     facts: Sequence[TextFacts],
     findings: Findings,
-    verdicts: dict[int, JevVerdict],
-    jev_state: dict[str, Any],
+    verdicts: dict[int, DecisionModelVerdict],
+    decision_model_state: dict[str, Any],
     example_texts: dict[str, str],
 ) -> None:
     """쌍 · 의심을 표에 적고 요약을 지도의 checks에 둔다. 커밋은 부른 쪽이 한다.
@@ -422,9 +428,9 @@ async def save_findings(
                 "suggested_label_id": suspect.suggested_label_id,
                 "label_probability": suspect.label_probability,
                 "suggested_probability": suspect.suggested_probability,
-                "jev_label_id": verdict.label_id if verdict else None,
-                "jev_label_probability": verdict.label_probability if verdict else None,
-                "jev_confidence": verdict.confidence if verdict else None,
+                "decision_model_label_id": verdict.label_id if verdict else None,
+                "decision_model_label_probability": verdict.label_probability if verdict else None,
+                "decision_model_confidence": verdict.confidence if verdict else None,
                 "is_confirmed": verdict.is_confirmed if verdict else False,
                 "decision": SuspectDecision.KEPT if kept_at else None,
                 "decided_at": kept_at,
@@ -438,7 +444,7 @@ async def save_findings(
         facts=facts,
         findings=findings,
         verdicts=verdicts,
-        jev_state=jev_state,
+        decision_model_state=decision_model_state,
         example_texts=example_texts,
     )
 
@@ -448,11 +454,11 @@ def _summary(
     text_hashes: Sequence[str],
     facts: Sequence[TextFacts],
     findings: Findings,
-    verdicts: dict[int, JevVerdict],
-    jev_state: dict[str, Any],
+    verdicts: dict[int, DecisionModelVerdict],
+    decision_model_state: dict[str, Any],
     example_texts: dict[str, str],
 ) -> dict[str, Any]:
-    """지도의 checks에 둘 요약. 쌍 · 의심의 수, 라벨마다 쏠림, 기준값, Jev 상태."""
+    """지도의 checks에 둘 요약. 쌍 · 의심의 수, 라벨마다 쏠림, 기준값, 판정 모델 상태."""
     label_mismatch = sum(
         1
         for pair in findings.pairs
@@ -465,7 +471,7 @@ def _summary(
             "near_duplicate_similarity": NEAR_DUPLICATE_MIN_SIMILARITY,
             "suspect_label_probability": SUSPECT_MAX_LABEL_PROBABILITY,
             "suspect_suggested_probability": SUSPECT_MIN_SUGGESTED_PROBABILITY,
-            "jev_confirm_label_probability": JEV_CONFIRM_MAX_LABEL_PROBABILITY,
+            "decision_model_confirm_label_probability": DECISION_MODEL_CONFIRM_MAX_LABEL_PROBABILITY,
             "skew_largest_share": SKEW_MIN_LARGEST_SHARE,
         },
         "near_duplicates": {
@@ -479,7 +485,7 @@ def _summary(
             "confirmed": sum(1 for verdict in verdicts.values() if verdict.is_confirmed),
             "unjudged_label_ids": findings.unjudged_label_ids,
         },
-        "jev": jev_state,
+        "decision_model": decision_model_state,
         "skews": [
             {
                 "label_id": skew.label_id,
@@ -541,14 +547,14 @@ class SuspectCounts:
     # 아직 판단하지 않은 수
     open: int
 
-    # 그 가운데 Jev도 확인한 수
+    # 그 가운데 판정 모델도 확인한 수
     confirmed_open: int
 
     # 수락 · 유지한 수
     accepted: int
     kept: int
 
-    # Jev에 물은 수
+    # 판정 모델에 물은 수
     judged: int
 
     # 문장이 적어 재지 못한 라벨 수
@@ -572,8 +578,8 @@ class Checks:
 
     suspects: SuspectCounts
 
-    # Jev 판정 상태: status(judged · not_connected · failed · canceled)와 detail
-    jev: dict[str, Any]
+    # 판정 모델 판정 상태: status(judged · not_connected · failed · canceled)와 detail
+    decision_model: dict[str, Any]
 
     # 쏠림을 잰 라벨들 (이름 순)
     skews: list[SkewLabel]
@@ -663,7 +669,7 @@ async def read_checks(db: AsyncSession, *, map_row: Map) -> Checks | None:
             open_rate=open_rate,
             open_by_label=open_by_label,
         ),
-        jev=summary["jev"],
+        decision_model=summary["decision_model"],
         skews=skews,
         unmeasured_labels=max(len(labels) - len(skews), 0),
         grades=_grades(
@@ -707,8 +713,8 @@ class SuspectItem:
     label_name: str
     suggested_label_name: str
 
-    # Jev가 고른 라벨 이름. 묻지 않았으면 None
-    jev_label_name: str | None
+    # 판정 모델이 고른 라벨 이름. 묻지 않았으면 None
+    decision_model_label_name: str | None
 
 
 async def list_suspects(
@@ -720,7 +726,7 @@ async def list_suspects(
     limit: int,
     offset: int,
 ) -> tuple[list[SuspectItem], int]:
-    """다 만든 뜻 분석의 오라벨 의심 한 쪽과 전체 수. Jev가 확인한 것 · 지금 라벨 확률이 낮은 것부터.
+    """다 만든 뜻 분석의 오라벨 의심 한 쪽과 전체 수. 판정 모델이 확인한 것 · 지금 라벨 확률이 낮은 것부터.
 
     decision: open(아직) · accepted · kept · all. 데이터셋이 없으면 NotFoundError, 뜻 분석이 없으면 빈 목록.
     """
@@ -752,7 +758,7 @@ async def list_suspects(
         select(LabelSuspect, first_text, record_count, current.name, suggested.name, judged.name)
         .join(current, current.id == LabelSuspect.label_id)
         .join(suggested, suggested.id == LabelSuspect.suggested_label_id)
-        .outerjoin(judged, judged.id == LabelSuspect.jev_label_id)
+        .outerjoin(judged, judged.id == LabelSuspect.decision_model_label_id)
         .where(*conditions)
         .order_by(
             LabelSuspect.is_confirmed.desc(),
@@ -769,9 +775,11 @@ async def list_suspects(
             record_count=int(count or 0),
             label_name=label_name,
             suggested_label_name=suggested_name,
-            jev_label_name=jev_name,
+            decision_model_label_name=decision_model_name,
         )
-        for suspect, text, count, label_name, suggested_name, jev_name in await db.execute(query)
+        for suspect, text, count, label_name, suggested_name, decision_model_name in await db.execute(
+            query
+        )
     ]
     return items, int(total or 0)
 
@@ -854,7 +862,7 @@ async def keep_suspect(db: AsyncSession, *, dataset_id: int, text_hash: str) -> 
 
 
 async def accept_confirmed_suspects(db: AsyncSession, *, dataset_id: int) -> int:
-    """Jev도 확인한 오라벨 의심을 모두 수락하고(추천 라벨로) 수락한 수를 돌려준다. 데이터셋이 없으면 NotFoundError."""
+    """판정 모델도 확인한 오라벨 의심을 모두 수락하고(추천 라벨로) 수락한 수를 돌려준다. 데이터셋이 없으면 NotFoundError."""
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     suspects = list(
         await db.scalars(

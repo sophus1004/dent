@@ -8,7 +8,7 @@
 - uv run dent --foreground: 뒤로 보내지 않고 이 터미널에서 돈다(개발용, Ctrl+C로 종료한다).
 
 실행 화면은 왼쪽 세로 줄에 단계가 하나씩 쌓이는 모양이다(system/terminal.py).
-- 내장 모델: 역할(임베딩 · Jev)마다 올릴 곳(이 PC의 GPU 번호 · Apple GPU · CPU · 올리지 않음)과 파일(받기 · 받아 둠 ·
+- 내장 모델: 역할(임베딩 · 판정 모델)마다 올릴 곳(이 PC의 GPU 번호 · Apple GPU · CPU · 올리지 않음)과 파일(받기 · 받아 둠 ·
   이 PC의 폴더)을 묻는다. 처음에는 '올리지 않음'에 둔다. Enter는 지난번 그대로, Esc는 남은 것 모두 지난번대로.
   -y이거나 터미널이 아니면 묻지 않고 지난번대로 실행한다(고른 적이 없으면 올리지 않음). 고른 것은 storage/models/choices.json에
   적고(다음 기본값), 환경 변수(embedded_models.RUN_ENV)로 관리 프로세스에 넘긴다. .env는 쓰지 않는다.
@@ -38,7 +38,14 @@ from dent import supervisor
 from dent.system import devices, embedded_db, embedded_models
 from dent.system.config import APP_VERSION, LOOPBACK_HOST, PROJECT_ROOT, Settings, get_settings
 from dent.system.devices import Device
-from dent.system.embedded_models import MODEL_OF_ROLE, ROLE_LABELS, ModelChoice, ServerState
+from dent.system.embedded_models import (
+    CATALOG,
+    MODELS_OF_ROLE,
+    ROLE_LABELS,
+    EmbeddedModel,
+    ModelChoice,
+    ServerState,
+)
 from dent.system.exceptions import ExternalServiceError, StartupError
 from dent.system.models import ConnectionRole
 from dent.system.terminal import Option, Terminal, bytes_text, elapsed_text
@@ -84,6 +91,7 @@ LOG_LINE = re.compile(
 # 고르기 줄 아래의 도움말
 DEVICE_HINT = "↑↓ 고르기 · Enter 확인 · Esc 남은 것 모두 지난번대로 실행"
 FILES_HINT = "↑↓ 고르기 · Enter 확인 · Esc 지난번대로"
+MODEL_HINT = "↑↓ 고르기 · Enter 확인 · Esc 지난번대로"
 PATH_HINT = "Tab 자동 완성 · Enter 확인 · Esc 뒤로"
 INSTALL_HINT = "↑↓ 고르기 · Enter 확인"
 RUNNING_HINT = "↑↓ 고르기 · Enter 확인 · Esc 그대로 두기"
@@ -93,7 +101,7 @@ STOP_HINT = "종료: uv run dent stop"
 BACKGROUND_HINT = "뒤에서 돌고 있습니다 · 상태 uv run dent status · 로그 uv run dent logs"
 
 # 모델 줄의 역할 이름 (/readyz models의 role)
-ROLE_NAMES = {"embedding": "임베딩", "jev": "Jev", "llm": "LLM"}
+ROLE_NAMES = {"embedding": "임베딩", "decision_model": "판정 모델", "llm": "LLM"}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -450,7 +458,7 @@ def _slot_status(slot: dict[str, Any]) -> str:
 
 
 def _model_status(item: dict[str, Any]) -> tuple[str, str]:
-    """/readyz models 한 줄을 (이름, 값)으로: ('임베딩 · 내장', 'mps · 준비됨'), ('Jev', '연결됨 · …')."""
+    """/readyz models 한 줄을 (이름, 값)으로: ('임베딩 · 내장', 'mps · 준비됨'), ('판정 모델', '연결됨 · …')."""
     name = ROLE_NAMES.get(str(item.get("role")), str(item.get("role")))
     embedded = item.get("embedded") is not None
     state = item.get("state")
@@ -559,7 +567,7 @@ def _choose_models(
     last = embedded_models.load_last_choices(settings)
     decided: dict[ConnectionRole, ModelChoice | None] = {}
     use_last = not ask
-    for role in MODEL_OF_ROLE:
+    for role in MODELS_OF_ROLE:
         if not use_last:
             try:
                 decided[role] = _ask_role(settings, term, role, last=last, found=found)
@@ -580,8 +588,8 @@ def _ask_role(
     last: dict[ConnectionRole, ModelChoice | None],
     found: list[Device],
 ) -> ModelChoice | None:
-    """역할 하나의 올릴 곳과 파일을 묻는다. 올리지 않으면 None, Esc면 UseLastChoices."""
-    model = supervisor.model_of(role)
+    """역할 하나의 올릴 곳 · 모델(고를 것이 둘 이상일 때) · 파일을 묻는다. 올리지 않으면 None, Esc면 UseLastChoices."""
+    keys = MODELS_OF_ROLE[role]
     title = _role_title(role)
     off_index = len(found)
     default = _default_device_index(role, last=last, found=found)
@@ -593,12 +601,8 @@ def _ask_role(
     options.append(
         Option("올리지 않음", "연결 설정의 서버를 씀", _last_note(was_chosen, default == off_index))
     )
-    index = term.select(
-        f"{title} · {bytes_text(model.total_bytes)} · 올릴 곳",
-        options,
-        default=default,
-        hint=DEVICE_HINT,
-    )
+    size = f" · {bytes_text(CATALOG[keys[0]].total_bytes)}" if len(keys) == 1 else ""
+    index = term.select(f"{title}{size} · 올릴 곳", options, default=default, hint=DEVICE_HINT)
     if index is None:
         raise UseLastChoices
     if index == off_index:
@@ -606,8 +610,37 @@ def _ask_role(
         return None
     device = found[index]
     term.chosen(title, device.label, device.name)
-    folder = _ask_files(settings, term, role, previous=last.get(role))
-    return ModelChoice(role=role, device=device.key, folder=folder)
+    previous = last.get(role)
+    key = _ask_model(term, role, previous=previous) if len(keys) > 1 else keys[0]
+    same_model = previous is not None and previous.model.key == key
+    folder = _ask_files(
+        settings, term, role, CATALOG[key], previous=previous if same_model else None
+    )
+    return ModelChoice(role=role, device=device.key, folder=folder, key=key)
+
+
+def _ask_model(term: Terminal, role: ConnectionRole, *, previous: ModelChoice | None) -> str:
+    """역할에 고를 모델이 둘 이상이면 묻는다(판정 모델: laya · d1-2B). 라이선스의 제한도 함께 보인다."""
+    keys = MODELS_OF_ROLE[role]
+    models = [CATALOG[key] for key in keys]
+    default = keys.index(previous.model.key) if previous is not None else 0
+    options = [
+        Option(
+            model.label, _model_detail(model), _last_note(previous is not None, index == default)
+        )
+        for index, model in enumerate(models)
+    ]
+    title = f"{ROLE_LABELS[role]} · 모델"
+    index = term.select(title, options, default=default, hint=MODEL_HINT)
+    model = models[default if index is None else index]
+    term.chosen(title, model.label, _model_detail(model))
+    return model.key
+
+
+def _model_detail(model: EmbeddedModel) -> str:
+    """'LFM Open License v1.0(연매출 1천만 달러 이상 기업은 상업 사용 불가) · 3.9GB'"""
+    license_text = f"{model.license}({model.license_note})" if model.license_note else model.license
+    return " · ".join(part for part in (license_text, bytes_text(model.total_bytes)) if part)
 
 
 def _default_device_index(
@@ -632,10 +665,14 @@ def _last_note(was_chosen: bool, is_default: bool) -> str:
 
 
 def _ask_files(
-    settings: Settings, term: Terminal, role: ConnectionRole, *, previous: ModelChoice | None
+    settings: Settings,
+    term: Terminal,
+    role: ConnectionRole,
+    model: EmbeddedModel,
+    *,
+    previous: ModelChoice | None,
 ) -> str | None:
     """파일을 묻는다: storage/models에 받기(받아 둠) 또는 이 PC의 폴더. 이 PC의 폴더면 그 경로, 아니면 None."""
-    model = supervisor.model_of(role)
     label = ROLE_LABELS[role]
     own = settings.embedded_models_path / model.key
     has_own = embedded_models.layout_of(own, model) is not None
@@ -662,13 +699,14 @@ def _ask_files(
         if not answer:
             continue
         folder = Path(answer).expanduser().resolve()
-        if _check_folder(settings, term, role, folder):
+        if _check_folder(settings, term, role, model, folder):
             return str(folder)
 
 
-def _check_folder(settings: Settings, term: Terminal, role: ConnectionRole, folder: Path) -> bool:
+def _check_folder(
+    settings: Settings, term: Terminal, role: ConnectionRole, model: EmbeddedModel, folder: Path
+) -> bool:
     """이 PC의 폴더가 같은 모델인지 확인한다(처음이면 sha256, 확인한 적 있으면 크기 · 시각). 되면 True."""
-    model = supervisor.model_of(role)
     label = ROLE_LABELS[role]
     title = f"{label} · 파일"
     if not folder.is_dir():
@@ -719,7 +757,8 @@ def _last_choice(
         term.warn(f"{title} · 지난번 폴더에 모델 파일이 없어 올리지 않습니다 · {folder}")
         return None
     files = _files_text(choice, has_files=has_files)
-    detail = " · ".join(part for part in (device.name, files, "지난번") if part)
+    named = choice.model.label if len(MODELS_OF_ROLE[role]) > 1 else ""
+    detail = " · ".join(part for part in (named, device.name, files, "지난번") if part)
     term.chosen(title, device.label, detail)
     return choice
 
@@ -745,7 +784,7 @@ def _ensure_packages(
         Option("이번에는 올리지 않음", "연결 설정의 서버를 씀"),
     ]
     index = term.select(
-        "모델 패키지가 없습니다 · PyTorch · transformers · laya",
+        f"모델 패키지가 없거나 판이 다릅니다 · {', '.join(missing)}",
         options,
         default=0,
         hint=INSTALL_HINT,
@@ -889,5 +928,6 @@ def _stop_pid(pid: int) -> None:
 
 
 def _role_title(role: ConnectionRole) -> str:
-    """'임베딩 · bge-m3'"""
-    return f"{ROLE_LABELS[role]} · {supervisor.model_of(role).key}"
+    """'임베딩 · bge-m3', 고를 모델이 둘 이상이면 '판정 모델'"""
+    keys = MODELS_OF_ROLE[role]
+    return ROLE_LABELS[role] if len(keys) > 1 else f"{ROLE_LABELS[role]} · {CATALOG[keys[0]].label}"

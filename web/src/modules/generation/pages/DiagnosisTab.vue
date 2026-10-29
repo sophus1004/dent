@@ -106,7 +106,7 @@ const semanticChecks = computed(() =>
 )
 const stageWaiting = computed(() => (overview.value?.waiting ?? []).filter((item) => item.stage === selected.value))
 const pending = computed(() => stageWaiting.value.map((item) => item.key))
-// 뜻 분석 전이 아닌 까닭(Jev 미연결 · 평가셋 없음 등)은 카드 머리에 한 줄로
+// 뜻 분석 전이 아닌 까닭(판정 모델 미연결 · 평가셋 없음 등)은 카드 머리에 한 줄로
 const waitingNotes = computed(() => stageWaiting.value.filter((item) => item.reason !== '뜻 분석 전'))
 const needsEvalSet = computed(() => stageWaiting.value.some((item) => item.reason === NO_EVAL_REASON))
 
@@ -251,7 +251,7 @@ async function loadOverview(): Promise<void> {
           <StageNo :no="selected" size="xs" />
           <span>{{ semanticChecks.length + pending.length }}종</span>
           <span class="text-border-strong">·</span>
-          <span>임베딩 · Jev</span>
+          <span>임베딩 · 판정 모델</span>
           <template v-for="item in waitingNotes" :key="item.key">
             <span class="text-border-strong">·</span>
             <span class="font-semibold text-warning-ink">{{ checkWords(item.key).name }} {{ item.reason }}</span>

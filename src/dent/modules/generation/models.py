@@ -7,11 +7,11 @@
   문제 표시는 대화 전체(맥락 + 응답)를 잰 것이라 대화 단위로 지시 줄에 둔다(진단이 요청마다 글을 읽지 않게).
 - 응답: 지시에 대한 마지막 응답 글. 지시 하나에 응답이 여럿일 수 있고(선호 쌍 · 비교 만들기), SFT에 쓰는 것은 주 응답(is_main)
   하나다. 응답이 없는 지시(지시만)도 있다(응답 만들기로 채운다). 생각 과정(reasoning)은 따로 둔다(다음 판).
-- 선호 쌍: 지시 하나에 고른 응답 · 버린 응답 한 쌍(DPO · KTO). Jev가 응답마다 본 판정을 함께 둔다.
+- 선호 쌍: 지시 하나에 고른 응답 · 버린 응답 한 쌍(DPO · KTO). 판정 모델이 응답마다 본 판정을 함께 둔다.
 - 데이터셋 설정: 만들 데이터(SFT · 선호) · 평가셋 표시(오염 대조) · 학습할 모델의 토크나이저와 최대 길이.
 - 오염: 평가셋과 겹치는 지시와 찾은 방법(8-gram 겹친 몫 · 임베딩 유사도와 LLM 판정).
 - 결정 기록: 검토에서 한 결정(빼기 · 그대로 두기 · 가리기 · 자르기 · 다시 쓰기)의 전 · 후. 되돌리기에 쓴다.
-- 뜻 분석: 지시 · 응답을 임베딩해 만든 한 번의 분석(지도 점 · 근접 중복 쌍 · Jev 판정). 데이터셋마다 다 만든 것은 하나다.
+- 뜻 분석: 지시 · 응답을 임베딩해 만든 한 번의 분석(지도 점 · 근접 중복 쌍 · 판정 모델 판정). 데이터셋마다 다 만든 것은 하나다.
 train · valid · test는 나누지 않는다(한 덩어리).
 
 데이터셋(system_datasets)과 가져오기 기록(system_imports)은 시스템 층의 것이고, 생성 테이블이 참조한다.
@@ -129,7 +129,7 @@ class Action(StrEnum):
     FLIP = "flip"
     # 응답이 없는 지시에 LLM이 응답을 만든다 (출처는 synthetic)
     ANSWER = "answer"
-    # 응답을 하나 더 만들어 Jev가 견준 선호 쌍을 더한다 (비교 만들기)
+    # 응답을 하나 더 만들어 판정 모델이 견준 선호 쌍을 더한다 (비교 만들기)
     PAIR = "pair"
 
 
@@ -267,7 +267,7 @@ class Response(Base):
     # 응답이 부른 도구들 [{"id", "type": "function", "function": {"name", "arguments"}}]. 부르지 않았으면 비어 있다.
     tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
 
-    # SFT에 쓰는 주 응답인지 (원본 → 사람이 고른 것 → Jev 품질 순으로 고른다)
+    # SFT에 쓰는 주 응답인지 (원본 → 사람이 고른 것 → 판정 모델 품질 순으로 고른다)
     is_main: Mapped[bool] = mapped_column(server_default=sql_text("true"))
 
     # 원본의 점수 (선호 데이터의 응답 점수 · 등급). 없으면 비어 있다.
@@ -343,7 +343,7 @@ class Change(Base):
 
 
 class Analysis(Base):
-    """뜻 분석 한 번: 지시 · 응답을 임베딩해 지도 · 근접 중복 · 과제 무리 · Jev 판정을 만든다.
+    """뜻 분석 한 번: 지시 · 응답을 임베딩해 지도 · 근접 중복 · 과제 무리 · 판정 모델 판정을 만든다.
 
     데이터셋마다 다 만든 분석은 가장 최근 것 하나만 남긴다. 만드는 중인 것도 하나뿐이다(부분 UNIQUE).
     """
@@ -380,7 +380,7 @@ class Analysis(Base):
     # 좌표를 만든 방법과 값
     params: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
-    # 분석 결과 요약: 과제 무리 · 근접 중복 · Jev 판정 상태 (semantic.py가 만든다)
+    # 분석 결과 요약: 과제 무리 · 근접 중복 · 판정 모델 판정 상태 (semantic.py가 만든다)
     checks: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
     # 분석한 대화 수 (휴지통 밖)
@@ -454,7 +454,7 @@ class NearDuplicate(Base):
 
 
 class Judgment(Base):
-    """Jev 판정 한 건: 뜻 분석이 한 대화를 Jev에 물은 결과. 글이 바뀌면 지운다(옛 글의 판정이라서)."""
+    """판정 모델 판정 한 건: 뜻 분석이 한 대화를 판정 모델에 물은 결과. 글이 바뀌면 지운다(옛 글의 판정이라서)."""
 
     __tablename__ = "generation_judgments"
 
@@ -482,7 +482,7 @@ class Judgment(Base):
 
 
 class Pair(Base):
-    """선호 쌍 한 건: 지시 하나의 고른 응답 · 버린 응답. Jev가 응답마다 본 판정과 쌍 단위의 검토 상태를 둔다."""
+    """선호 쌍 한 건: 지시 하나의 고른 응답 · 버린 응답. 판정 모델이 응답마다 본 판정과 쌍 단위의 검토 상태를 둔다."""
 
     __tablename__ = "generation_pairs"
     __table_args__ = (
@@ -522,7 +522,7 @@ class Pair(Base):
     # 사람이 '그대로 두기'로 둔 쌍 검사들
     kept: Mapped[list[str]] = mapped_column(JSONB, server_default=EMPTY_JSON_LIST)
 
-    # Jev가 응답마다 따로 본 '지시를 따른다'의 확률 (고른 응답 · 버린 응답). 묻지 못했으면 비운다.
+    # 판정 모델이 응답마다 따로 본 '지시를 따른다'의 확률 (고른 응답 · 버린 응답). 묻지 못했으면 비운다.
     # 두 응답을 한 번에 보이고 고르게 하면 laya가 늘 뒤의 응답을 골라(위치 편향) 따로 묻는다.
     judge_chosen: Mapped[float | None] = mapped_column(REAL)
     judge_rejected: Mapped[float | None] = mapped_column(REAL)

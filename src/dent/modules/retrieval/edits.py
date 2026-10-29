@@ -462,7 +462,7 @@ async def accept_suggestions(
                 query_id=suggestion.query_id,
                 document_id=suggestion.document_id,
                 grade=POSITIVE_MIN_GRADE,
-                teacher_score=suggestion.jev_probability,
+                teacher_score=suggestion.decision_model_probability,
                 log=log,
             )
         suggestion.decision = SuggestionDecision.ACCEPTED.value

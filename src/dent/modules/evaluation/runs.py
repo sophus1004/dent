@@ -122,7 +122,7 @@ def rater_verdicts(verdicts: list[Verdict]) -> list[Verdict]:
 def suggest_of(
     verdicts: list[Verdict], *, judge: tuple[str, int | None] | None, messages: list[dict[str, Any]]
 ) -> SuggestRead | None:
-    """채점기의 제안: 과제 성공 판정과 처음으로 '아니오'인 단계 (Jev면 단계 판정까지, 가져온 점수면 과제 성공만)."""
+    """채점기의 제안: 과제 성공 판정과 처음으로 '아니오'인 단계 (판정 모델이면 단계 판정까지, 가져온 점수면 과제 성공만)."""
     if judge is None:
         return None
     name, analysis_id = judge
@@ -131,7 +131,7 @@ def suggest_of(
         for v in verdicts
         if v.undone_at is None
         and v.judge == name
-        and (name != Judge.JEV.value or v.analysis_id == analysis_id)
+        and (name != Judge.DECISION_MODEL.value or v.analysis_id == analysis_id)
     ]
     if not mine:
         return None

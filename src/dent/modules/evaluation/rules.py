@@ -3,10 +3,10 @@
 검사는 두 갈래다.
 - 1 시험지: 과제 · 실행 · 사람 정답이 평가셋으로 쓸 만한지(겹친 과제 · 같은 과제 · 도구 호출 형식 · 사람 판정 의심 ·
   판정 전 실행 · 실패 유형 쏠림 · 너무 쉬운 과제). 심각이 남으면 내보내기를 막는다.
-- 2 채점: 채점기(Jev · 가져온 점수)를 믿어도 되는지 재는 지표(사람과 일치 · 순서 뒤집힘 · 긴 답 편향 · 사람끼리 일치)와,
+- 2 채점: 채점기(판정 모델 · 가져온 점수)를 믿어도 되는지 재는 지표(사람과 일치 · 순서 뒤집힘 · 긴 답 편향 · 사람끼리 일치)와,
   채점기 학습 데이터의 빈 곳(정답 없는 어려운 판정 · 실패 예 부족). 지표는 채점기를 다시 학습해야 바뀌므로
   흐름의 '지금 단계'를 붙잡지 않고 내보내기를 막지 않는다(종합 상태에는 든다).
-규칙은 모양만 본다(분야를 가정하지 않는다). 뜻을 봐야 하는 판정은 Jev · LLM · 사람이 한다(CHECKS의 who).
+규칙은 모양만 본다(분야를 가정하지 않는다). 뜻을 봐야 하는 판정은 판정 모델 · LLM · 사람이 한다(CHECKS의 who).
 """
 
 from dataclasses import dataclass
@@ -41,12 +41,12 @@ class CheckKey(StrEnum):
 # share = 몫이 good_max 이상이면 주의(심각 없음), floor = 높을수록 좋은 비율(good_max 이상 통과 · warn_max 이상 주의 · 그 아래 심각)
 GradeKind = Literal["any", "warn_any", "rate", "share", "floor"]
 
-# 고치는 쪽: rule(규칙) · jev · llm · human(사람). 화면이 '찾기 → 고치기'로 보인다.
-Who = Literal["rule", "jev", "llm", "human"]
+# 고치는 쪽: rule(규칙) · decision_model · llm · human(사람). 화면이 '찾기 → 고치기'로 보인다.
+Who = Literal["rule", "decision_model", "llm", "human"]
 
-# 재는 데 필요한 것: rule(가져올 때 잼) · analysis(분석) · reference(분석 + 대조할 학습 데이터) · jev(분석의 Jev 판정)
-# · judge(채점기 판정: Jev 또는 가져온 점수) · gold(사람 정답) · llm(도우미의 LLM 판정)
-Needs = Literal["rule", "analysis", "reference", "jev", "judge", "gold", "llm"]
+# 재는 데 필요한 것: rule(가져올 때 잼) · analysis(분석) · reference(분석 + 대조할 학습 데이터) · decision_model(분석의 판정 모델 판정)
+# · judge(채점기 판정: 판정 모델 또는 가져온 점수) · gold(사람 정답) · llm(도우미의 LLM 판정)
+Needs = Literal["rule", "analysis", "reference", "decision_model", "judge", "gold", "llm"]
 
 # 검사의 단위: task(과제) · run(실행) · type(실패 유형)
 Unit = Literal["task", "run", "type"]
@@ -108,16 +108,27 @@ CHECKS: dict[CheckKey, CheckSpec] = {
         kind="floor",
         good_max=0.85,
         warn_max=0.70,
-        who=("jev", "human"),
+        who=("decision_model", "human"),
         needs="judge",
         metric=True,
     ),
     CheckKey.ORDER_FLIP: CheckSpec(
-        stage=2, kind="rate", good_max=0.05, warn_max=0.10, who=("jev",), needs="jev", metric=True
+        stage=2,
+        kind="rate",
+        good_max=0.05,
+        warn_max=0.10,
+        who=("decision_model",),
+        needs="decision_model",
+        metric=True,
     ),
     # 긴 답에서 채점기의 성공률이 사람보다 이만큼(%p) 높으면 길이에 끌린 것이다.
     CheckKey.LENGTH_BIAS: CheckSpec(
-        stage=2, kind="share", good_max=0.15, who=("jev", "human"), needs="judge", metric=True
+        stage=2,
+        kind="share",
+        good_max=0.15,
+        who=("decision_model", "human"),
+        needs="judge",
+        metric=True,
     ),
     CheckKey.RATER_AGREEMENT: CheckSpec(
         stage=2,
@@ -129,7 +140,9 @@ CHECKS: dict[CheckKey, CheckSpec] = {
         metric=True,
     ),
     # 2 채점 (채점기 학습 데이터)
-    CheckKey.UNLABELED_HARD: CheckSpec(stage=2, kind="warn_any", who=("jev", "llm"), needs="jev"),
+    CheckKey.UNLABELED_HARD: CheckSpec(
+        stage=2, kind="warn_any", who=("decision_model", "llm"), needs="decision_model"
+    ),
     CheckKey.FAILURE_EXAMPLES: CheckSpec(
         stage=2, kind="warn_any", who=("rule", "llm"), needs="gold", unit="type"
     ),

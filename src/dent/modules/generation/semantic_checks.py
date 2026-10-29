@@ -8,7 +8,7 @@
 - 근접 중복: 지시 벡터의 이웃 NEAR_NEIGHBORS개 가운데 코사인 ≥ NEAR_DUPLICATE_SIMILARITY인 쌍.
   맥락이 글자까지 같은 쌍(같은 지시)은 뺀다. 같은 지시 검사가 이미 센다.
 - 지시 불일치 후보: 지시와 응답의 코사인이 가장 낮은 MISMATCH_CANDIDATE_SHARE(적어도 MISMATCH_MIN_CANDIDATES)를
-  낮은 것부터 고른다. 뜻이 멀다는 것만으로는 틀렸다고 할 수 없어, 후보는 Jev가 확인한 것만 문제로 센다.
+  낮은 것부터 고른다. 뜻이 멀다는 것만으로는 틀렸다고 할 수 없어, 후보는 판정 모델이 확인한 것만 문제로 센다.
 """
 
 from collections.abc import Sequence

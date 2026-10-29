@@ -46,14 +46,14 @@ const retrieval: DentModule = {
     helper: { name: '도우미' },
     mine: {
       name: '오답 찾기',
-      phases: { embedding: '임베딩', ranking: '순위', judging: 'Jev 확인', saving: '저장' },
+      phases: { embedding: '임베딩', ranking: '순위', judging: '판정 모델 확인', saving: '저장' },
       retry: async (job) => {
         if (job.dataset_id !== null) await mine(job.dataset_id)
       },
     },
     negative_scan: {
       name: '오답 훑기',
-      phases: { embedding: '임베딩', judging: 'Jev 확인' },
+      phases: { embedding: '임베딩', judging: '판정 모델 확인' },
       retry: async (job) => {
         if (job.dataset_id !== null) await scanNegatives(job.dataset_id)
       },

@@ -1,4 +1,4 @@
-"""평가 모듈 테스트 도우미: 실행 기록 줄 만들기, 올려서 가져오기를 끝까지 돌리기, 가짜 임베딩 · Jev · LLM 서버.
+"""평가 모듈 테스트 도우미: 실행 기록 줄 만들기, 올려서 가져오기를 끝까지 돌리기, 가짜 임베딩 · 판정 모델 · LLM 서버.
 
 파일 올리기는 시스템 도우미(tests.system.helpers)를 쓴다.
 """
@@ -18,7 +18,14 @@ from dent.system import connections as connections_service
 from dent.system import imports as imports_service
 from dent.system import jobs
 from dent.system.models import ConnectionRole, Import, LlmProvider
-from tests.system.helpers import EMBEDDING_MODEL, EMBEDDING_URL, JEV_URL, LLM_KEY, LLM_URL, upload
+from tests.system.helpers import (
+    DECISION_MODEL_URL,
+    EMBEDDING_MODEL,
+    EMBEDDING_URL,
+    LLM_KEY,
+    LLM_URL,
+    upload,
+)
 
 API = "/api/v1/evaluation"
 
@@ -226,13 +233,13 @@ def embedding_transport(groups: dict[str, int] | None = None) -> httpx.MockTrans
     return httpx.MockTransport(reply)
 
 
-# 가짜 Jev가 '아니오 · 실패'로 보는 표시 · 순서에 따라 답이 뒤집히는 표시
+# 가짜 판정 모델이 '아니오 · 실패'로 보는 표시 · 순서에 따라 답이 뒤집히는 표시
 NO_MARK = "D9"
 FLIP_MARK = "흔들림"
 
 
-def jev_transport() -> httpx.MockTransport:
-    """가짜 Jev: 상태에 NO_MARK가 있으면 아니오 · 실패, 아니면 예 · 성공. FLIP_MARK가 있으면 늘 첫 선택지를 고른다
+def decision_model_transport() -> httpx.MockTransport:
+    """가짜 판정 모델: 상태에 NO_MARK가 있으면 아니오 · 실패, 아니면 예 · 성공. FLIP_MARK가 있으면 늘 첫 선택지를 고른다
     (선택지 순서를 바꾸면 답이 바뀐다). 확신은 0.9, 뒤집히는 판정은 0.55. 받은 요청은 .requests에."""
     requests: list[dict[str, Any]] = []
 
@@ -285,16 +292,20 @@ def llm_message(content: str, tool_calls: list[dict[str, Any]] | None = None) ->
 
 
 async def connect_models(
-    db_session: AsyncSession, *, embedding: bool = True, jev: bool = True, llm: bool = False
+    db_session: AsyncSession,
+    *,
+    embedding: bool = True,
+    decision_model: bool = True,
+    llm: bool = False,
 ) -> None:
-    """가짜 임베딩 · Jev · LLM 서버를 연결한 것처럼 저장한다."""
+    """가짜 임베딩 · 판정 모델 · LLM 서버를 연결한 것처럼 저장한다."""
     if embedding:
         await connections_service.save_connection(
             db_session, role=ConnectionRole.EMBEDDING, base_url=EMBEDDING_URL, model=EMBEDDING_MODEL
         )
-    if jev:
+    if decision_model:
         await connections_service.save_connection(
-            db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+            db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
         )
     if llm:
         await connections_service.save_connection(
@@ -312,12 +323,14 @@ async def build_analysis(
     *,
     dataset_id: int,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev: httpx.AsyncBaseTransport | None = None,
+    decision_model: httpx.AsyncBaseTransport | None = None,
     llm: httpx.AsyncBaseTransport | None = None,
 ) -> analysis.AnalysisState:
     """[분석 만들기]를 누르고 작업 실행기처럼 끝까지 돌린 뒤 상태를 돌려준다."""
     state = await analysis.start_analysis(db_session, dataset_id=dataset_id)
     assert state.run is not None and state.run.job_id is not None
     job = await jobs.get_job(db_session, job_id=state.run.job_id)
-    await run_analysis_job(job, transport=transport, jev_transport=jev, llm_transport=llm)
+    await run_analysis_job(
+        job, transport=transport, decision_model_transport=decision_model, llm_transport=llm
+    )
     return await analysis.get_analysis_state(db_session, dataset_id=dataset_id)

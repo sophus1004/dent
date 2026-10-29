@@ -1,8 +1,8 @@
-// 평가 분석(임베딩 · 같은 과제 · 학습 데이터 대조 · Jev 두 순서 판정) 상태를 읽고, 만들기 · 멈추기를 보내고,
+// 평가 분석(임베딩 · 같은 과제 · 학습 데이터 대조 · 판정 모델 두 순서 판정) 상태를 읽고, 만들기 · 멈추기를 보내고,
 // 만드는 동안 작업 진행률을 1초마다 본다. 진단 탭 · 채점기 검증 탭이 같이 쓴다. 화면을 떠나면 묻기를 멈춘다(useJob).
 //   단계     작업 result의 phase: embedding(임베딩 n / m) → contamination(학습 데이터 대조 · LLM 판정 n / m)
-//            → judging(Jev n / m) → saving(저장)
-//   남은 시간 임베딩 · Jev 단계에서만, 그 단계가 시작한 뒤 처리한 속도로 어림한다.
+//            → judging(판정 모델 n / m) → saving(저장)
+//   남은 시간 임베딩 · 판정 모델 단계에서만, 그 단계가 시작한 뒤 처리한 속도로 어림한다.
 import { computed, onBeforeUnmount, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
 
 import { errorMessage, isAbortError } from '@/system/http'
@@ -19,7 +19,7 @@ export const ANALYSIS_PHASE_NAMES: Record<AnalysisPhase, string> = {
   queued: '대기',
   embedding: '임베딩',
   contamination: '학습 데이터 대조',
-  judging: 'Jev 판정',
+  judging: '판정 모델',
   saving: '저장',
 }
 

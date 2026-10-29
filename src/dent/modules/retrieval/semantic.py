@@ -7,8 +7,8 @@
    학습할 모델(설정)이 있으면 연결된 임베딩 서버에 그 모델 이름으로 묻는다(없으면 연결의 모델).
 2. 좌표: 질의 · 문서 벡터를 한 지도에 UMAP으로 놓는다(스레드에서).
 3. 분석: 주제 무리 · 근접 중복 · 기준 검색 순위 · 기준 검색 점수 · 제안 후보(semantic_checks.analyze, 스레드에서).
-4. Jev 확인: 제안 후보를 Jev에 묻는다(최대 MAX_JEV_JUDGMENTS건). 없거나 실패해도 분석은 끝난다.
-   빠진 정답은 Jev가 예라고 한 것만 제안으로 남긴다.
+4. 판정 모델 확인: 제안 후보를 판정 모델에 묻는다(최대 MAX_DECISION_MODEL_JUDGMENTS건). 없거나 실패해도 분석은 끝난다.
+   빠진 정답은 판정 모델이 예라고 한 것만 제안으로 남긴다.
 5. 저장: 점 · 순위 · 근접 중복 · 제안과 요약(checks). 앞 분석에서 사람이 '유지'한 제안은 이어 간다.
    첫 분석이면 기준 검색 점수를 설정의 baseline으로 적는다(정제 전 → 후를 견준다).
 끝나면 이 데이터셋의 다른 분석(앞의 것, 실패 · 취소한 시도)을 지운다. 실패하면 앞의 분석은 그대로 남는다.
@@ -93,9 +93,9 @@ PHASE_SAVING = "saving"
 # 임베딩 단계에서 한 번에 계산하고 저장하는 글 수 (요청 묶음 × 동시 요청)
 EMBED_CHUNK = embedding.EMBEDDING_BATCH_SIZE * embedding.EMBEDDING_MAX_CONCURRENCY
 
-# Jev 확인: 이만큼 할 때마다 진행률을 적고 멈추라고 했는지 본다. 묻는 최대 수(laya 1건 30~60ms면 2분쯤).
-JEV_PROGRESS_EVERY = 20
-MAX_JEV_JUDGMENTS = 2_000
+# 판정 모델 확인: 이만큼 할 때마다 진행률을 적고 멈추라고 했는지 본다. 묻는 최대 수(laya 1건 30~60ms면 2분쯤).
+DECISION_MODEL_PROGRESS_EVERY = 20
+MAX_DECISION_MODEL_JUDGMENTS = 2_000
 
 # 저장 단계에서 쿼리 하나로 적는 줄 수
 SAVE_CHUNK = 20_000
@@ -355,7 +355,7 @@ async def build_analysis(
     analysis_id: int,
     job_id: int,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """뜻 분석 하나를 처음부터 끝까지 만든다. 멈추라고 하면 멈춘 것으로 끝낸다.
 
@@ -448,14 +448,19 @@ async def build_analysis(
     if await _stop_if_canceled(db, analysis=analysis, job_id=job_id):
         return
 
-    # 4. Jev 확인
+    # 4. 판정 모델 확인
     started = time.perf_counter()
     judged = await _judge_candidates(
-        db, analysis=analysis, job_id=job_id, rows=rows, findings=findings, transport=jev_transport
+        db,
+        analysis=analysis,
+        job_id=job_id,
+        rows=rows,
+        findings=findings,
+        transport=decision_model_transport,
     )
     if judged is None:
         return
-    probabilities, jev_state = judged
+    probabilities, decision_model_state = judged
     timings["judge_seconds"] = time.perf_counter() - started
 
     # 5. 저장
@@ -482,7 +487,7 @@ async def build_analysis(
         },
         "near": {"queries": len(findings.query_pairs), "documents": len(findings.document_pairs)},
         "suggestions": suggestion_counts,
-        "jev": jev_state,
+        "decision_model": decision_model_state,
     }
     if settings is not None and findings.kpi and not settings.baseline:
         settings.baseline = {
@@ -756,21 +761,21 @@ async def _judge_candidates(
     findings: semantic_checks.Findings,
     transport: httpx.AsyncBaseTransport | None,
 ) -> tuple[dict[int, float], dict[str, str]] | None:
-    """제안 후보를 Jev에 묻고 (후보 자리 → 예 확률, Jev 상태)를 돌려준다. 멈추라고 했으면 None.
+    """제안 후보를 판정 모델에 묻고 (후보 자리 → 예 확률, 판정 모델 상태)를 돌려준다. 멈추라고 했으면 None.
 
-    Jev가 없거나 실패하면 거기까지의 판정과 그 상태를 돌려준다(뜻 분석은 이어 간다).
+    판정 모델이 없거나 실패하면 거기까지의 판정과 그 상태를 돌려준다(뜻 분석은 이어 간다).
     """
-    candidates = findings.candidates[:MAX_JEV_JUDGMENTS]
+    candidates = findings.candidates[:MAX_DECISION_MODEL_JUDGMENTS]
     if not candidates:
-        return {}, {"status": judging.JEV_JUDGED, "detail": "후보 없음"}
-    connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+        return {}, {"status": judging.DECISION_MODEL_JUDGED, "detail": "후보 없음"}
+    connection = await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL)
     if connection is None:
-        return {}, {"status": judging.JEV_NOT_CONNECTED, "detail": "미연결"}
+        return {}, {"status": judging.DECISION_MODEL_NOT_CONNECTED, "detail": "미연결"}
     await jobs.add_event(
         db,
         job_id=job_id,
         event_type=jobs.EVENT_CONNECTION,
-        role=ConnectionRole.JEV.value,
+        role=ConnectionRole.DECISION_MODEL.value,
         base_url=connection.base_url,
         model=connection.model,
     )
@@ -790,24 +795,26 @@ async def _judge_candidates(
                 transport=transport,
             )
         except ExternalServiceError as error:
-            return probabilities, {"status": judging.JEV_FAILED, "detail": error.message}
+            return probabilities, {"status": judging.DECISION_MODEL_FAILED, "detail": error.message}
         if probability is not None:
             probabilities[done - 1] = probability
-        is_checkpoint = done % JEV_PROGRESS_EVERY == 0 or done == len(candidates)
+        is_checkpoint = done % DECISION_MODEL_PROGRESS_EVERY == 0 or done == len(candidates)
         if is_checkpoint:
             await jobs.set_progress(db, job_id=job_id, done=done, total=len(candidates))
             await db.commit()
             if await _stop_if_canceled(db, analysis=analysis, job_id=job_id):
                 return None
     is_capped = len(findings.candidates) > len(candidates)
-    detail = f"{len(probabilities)}건" + (f" · 상한 {MAX_JEV_JUDGMENTS}" if is_capped else "")
-    return probabilities, {"status": judging.JEV_JUDGED, "detail": detail}
+    detail = f"{len(probabilities)}건" + (
+        f" · 상한 {MAX_DECISION_MODEL_JUDGMENTS}" if is_capped else ""
+    )
+    return probabilities, {"status": judging.DECISION_MODEL_JUDGED, "detail": detail}
 
 
 async def _texts_by_id(
     db: AsyncSession, model: type[Query] | type[Document], ids: set[int]
 ) -> dict[int, str]:
-    """번호마다 Jev에 보일 글: 질의 글, 문서는 학습 글."""
+    """번호마다 판정 모델에 보일 글: 질의 글, 문서는 학습 글."""
     column = DOCUMENT_INPUT if model is Document else Query.text
     texts: dict[int, str] = {}
     for chunk in itertools.batched(sorted(ids), SAVE_CHUNK):
@@ -932,7 +939,7 @@ async def _save_suggestions(
 ) -> dict[str, int]:
     """제안을 적고 종류별 대기 수를 돌려준다. 앞 분석에서 '유지'한 (종류, 질의, 문서)는 유지로 이어 간다.
 
-    빠진 정답은 Jev가 예라고 확인한 것만 남긴다. 물어본 판정 쌍의 Jev 확률은 교사 점수로 적는다.
+    빠진 정답은 판정 모델이 예라고 확인한 것만 남긴다. 물어본 판정 쌍의 판정 모델 확률은 교사 점수로 적는다.
     """
     kept = {
         (kind, query_id, document_id): decided_at
@@ -971,7 +978,7 @@ async def _save_suggestions(
                 "document_id": document_id,
                 "rank": candidate.rank,
                 "similarity": candidate.similarity,
-                "jev_probability": probability,
+                "decision_model_probability": probability,
                 "is_confirmed": is_confirmed,
                 "decision": SuggestionDecision.KEPT.value if is_kept else None,
                 "decided_at": kept.get(key),

@@ -1,4 +1,4 @@
-"""채점기 검증 테스트: 가져온 점수로 일치도 · 혼동 표 · 보정 · 넘길 범위, Jev 판정으로 질문마다 성적 · 순서 뒤집힘,
+"""채점기 검증 테스트: 가져온 점수로 일치도 · 혼동 표 · 보정 · 넘길 범위, 판정 모델 판정으로 질문마다 성적 · 순서 뒤집힘,
 채점기가 없으면 빈 값."""
 
 from fastapi import status
@@ -8,8 +8,8 @@ from tests.modules.evaluation.helpers import (
     FLIP_MARK,
     build_analysis,
     connect_models,
+    decision_model_transport,
     import_rows,
-    jev_transport,
     lookup_run,
     row,
 )
@@ -53,8 +53,8 @@ async def test_validation_with_imported_scores(client, db_session):
     assert found["curve"][0] == {"handoff": 0.0, "error": 0.1}
 
 
-async def test_validation_with_jev_has_question_stats_and_flips(client, db_session):
-    # 준비: 실패한 실행(4번 단계 · 결과 읽기)과 Jev가 순서에 흔들리는 실행
+async def test_validation_with_decision_model_has_question_stats_and_flips(client, db_session):
+    # 준비: 실패한 실행(4번 단계 · 결과 읽기)과 판정 모델이 순서에 흔들리는 실행
     rows = [
         _scored(1, "성공", ""),
         _scored(2, "실패", ""),
@@ -68,13 +68,15 @@ async def test_validation_with_jev_has_question_stats_and_flips(client, db_sessi
     ]
     finished = await import_rows(db_session, rows)
     await connect_models(db_session, embedding=False)
-    await build_analysis(db_session, dataset_id=finished.dataset_id, jev=jev_transport())
+    await build_analysis(
+        db_session, dataset_id=finished.dataset_id, decision_model=decision_model_transport()
+    )
 
     # 실행
     found = (await client.get(f"{API}/datasets/{finished.dataset_id}/validation")).json()
 
     # 확인
-    assert found["judge"] == "jev"
+    assert found["judge"] == "decision_model"
     assert found["compared"] == 3
     assert found["flip_rate"] > 0
     stats = {item["question"]: item for item in found["questions"]}

@@ -1,12 +1,12 @@
-"""검색 도우미가 끝난 뒤: 남은 것(지금 진단으로 센 줄)과 AI로 고치기(사람이 고른 검사마다 규칙 · Jev · LLM).
+"""검색 도우미가 끝난 뒤: 남은 것(지금 진단으로 센 줄)과 AI로 고치기(사람이 고른 검사마다 규칙 · 판정 모델 · LLM).
 
 남은 것은 저장하지 않는다. 진단의 검사 가운데 통과하지 못한 것을 셋으로 나눠 그때마다 센다
 (사람이 직접 고치면 줄이 줄거나 사라진다):
   ai       AI로 고칠 수 있음. 규칙으로 되는 것(학습에서 빼기 · 합치기 · 나누기 …)과
-           Jev · LLM으로 판정할 것(판정 충돌 · 정답 없음 · 빠진 정답 · 정답 의심 · 거짓 오답 · 문맥 의존)
+           판정 모델 · LLM으로 판정할 것(판정 충돌 · 정답 없음 · 빠진 정답 · 정답 의심 · 거짓 오답 · 문맥 의존)
   direct   직접 권장. 뜻 판단(반복 구간). 고를 수는 있다
   blocked  AI로 못 고침. 할 일(문서 더하기 · 오답 다시 찾기)만
-고치기는 규칙 → Jev → LLM 순서다. LLM은 규칙 · Jev로 정하지 못한 것만 묶음(JUDGE_BATCH)으로 본다.
+고치기는 규칙 → 판정 모델 → LLM 순서다. LLM은 규칙 · 판정 모델로 정하지 못한 것만 묶음(JUDGE_BATCH)으로 본다.
 애매하면: 판정 충돌은 판정을 떼고(모름), 정답 없음은 질의를 학습에서 빼고, 나머지는 그대로 둔다(유지).
 바꾼 것은 모두 변경 기록(helper_changes)에 남아 카드 · 실행 단위로 되돌린다. 반복 구간 결정만 반복 구간 창에서 바꾼다.
 """
@@ -96,9 +96,9 @@ class FixSpec:
     # AI로 고치면 하는 일
     how: str = ""
 
-    # 항목 하나에 드는 LLM 토큰 · Jev 호출 (어림)
+    # 항목 하나에 드는 LLM 토큰 · 판정 모델 호출 (어림)
     tokens_per_item: int = 0
-    jev_per_item: int = 0
+    decision_model_per_item: int = 0
 
     # AI로 못 고칠 때 할 일
     action: str = ""
@@ -113,13 +113,16 @@ FIX_SPECS = {
     "short_long": FixSpec(LEFT_AI, "학습에서 빼기 · 규칙"),
     "duplicate_query": FixSpec(LEFT_AI, "여분 빼기 · 규칙"),
     "same_negative": FixSpec(LEFT_AI, "오답 떼기 · 규칙"),
-    "conflict": FixSpec(LEFT_AI, "Jev + LLM · 엇갈리거나 애매하면 판정 떼기", 220, 1),
+    "conflict": FixSpec(LEFT_AI, "판정 모델 + LLM · 엇갈리거나 애매하면 판정 떼기", 220, 1),
     "no_positive": FixSpec(
-        LEFT_AI, "Jev · LLM이 기준 검색 상위 3 문서 봄 · 못 찾으면 빼기", 600, FIND_POSITIVE_TOP
+        LEFT_AI,
+        "판정 모델 · LLM이 기준 검색 상위 3 문서 봄 · 못 찾으면 빼기",
+        600,
+        FIND_POSITIVE_TOP,
     ),
-    "missing": FixSpec(LEFT_AI, "Jev 확인은 받기 · 나머지 LLM 판정 · 예면 정답으로", 220),
-    "suspect": FixSpec(LEFT_AI, "Jev 확인은 받기 · 나머지 LLM 판정 · 아니면 정답 떼기", 220),
-    "false_negative": FixSpec(LEFT_AI, "Jev 기준대로 · 나머지 LLM 판정 · 예면 정답으로", 220),
+    "missing": FixSpec(LEFT_AI, "판정 모델 확인은 받기 · 나머지 LLM 판정 · 예면 정답으로", 220),
+    "suspect": FixSpec(LEFT_AI, "판정 모델 확인은 받기 · 나머지 LLM 판정 · 아니면 정답 떼기", 220),
+    "false_negative": FixSpec(LEFT_AI, "판정 모델 기준대로 · 나머지 LLM 판정 · 예면 정답으로", 220),
     "context": FixSpec(LEFT_AI, "LLM 고쳐 쓰기 · 안 되면 빼기", 200),
     "no_queries": FixSpec(LEFT_AI, "질의 만들기 · 거르기 다섯"),
     "repeat": FixSpec(LEFT_DIRECT, "제안대로 떼기 · 남김 확정"),
@@ -159,7 +162,9 @@ NEEDS_ANALYSIS = frozenset({"no_positive", "missing", "suspect", "false_negative
 async def left_items(db: AsyncSession, *, dataset_id: int) -> list[LeftItem]:
     """지금 진단에서 통과하지 못한 검사마다 한 줄 (묶음 · 방법 · 어림 비용). 데이터셋이 없으면 NotFoundError."""
     overview = await overview_service.get_overview(db, dataset_id=dataset_id)
-    has_jev = await connections.get_connection(db, role=ConnectionRole.JEV) is not None
+    has_decision_model = (
+        await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL) is not None
+    )
     items = []
     for check in overview.checks:
         if check.grade == "good":
@@ -182,7 +187,7 @@ async def left_items(db: AsyncSession, *, dataset_id: int) -> list[LeftItem]:
                 group=spec.group,
                 how=spec.how,
                 tokens=tokens,
-                jev=count * spec.jev_per_item if has_jev else 0,
+                decision_model=count * spec.decision_model_per_item if has_decision_model else 0,
                 action=spec.action,
                 view_target=check.view_target or "",
                 view_problem=check.view_problem or "",
@@ -201,13 +206,13 @@ class Fixing:
     # 도우미 실행 (LLM 묻기 · 말 · 사건 · 지금 단계 번호)
     agent: Agent
 
-    # LLM · Jev 연결 (Jev가 없으면 None)
+    # LLM · 판정 모델 연결 (판정 모델이 없으면 None)
     llm_connection: Connection
-    jev_connection: Connection | None
+    decision_model_connection: Connection | None
 
     # 가짜 서버 (테스트만)
     transport: httpx.AsyncBaseTransport | None
-    jev_transport: httpx.AsyncBaseTransport | None
+    decision_model_transport: httpx.AsyncBaseTransport | None
     embedding_transport: httpx.AsyncBaseTransport | None
 
     # 처리하는 작업 번호 (질의 만들기 진행률)
@@ -237,19 +242,22 @@ class Fixing:
             samples=samples,
         )
 
-    async def ask_jev(self, query: str, document: str) -> float | None:
-        """Jev에 '예' 확률을 묻는다. Jev가 없거나 실패하면 None(실패는 한 번 알리고 Jev 없이 이어 간다)."""
-        if self.jev_connection is None:
+    async def ask_decision_model(self, query: str, document: str) -> float | None:
+        """판정 모델에 '예' 확률을 묻는다. 판정 모델이 없거나 실패하면 None(실패는 한 번 알리고 판정 모델 없이 이어 간다)."""
+        if self.decision_model_connection is None:
             return None
         try:
             probability = await judging.ask_contains(
-                self.jev_connection, query=query, document=document, transport=self.jev_transport
+                self.decision_model_connection,
+                query=query,
+                document=document,
+                transport=self.decision_model_transport,
             )
         except ExternalServiceError as error:
             await self.agent.notice(error.message, tone="warn")
-            self.jev_connection = None
+            self.decision_model_connection = None
             return None
-        await helper_service.add_usage(self.db, run_id=self.agent.run_id, jev_calls=1)
+        await helper_service.add_usage(self.db, run_id=self.agent.run_id, decision_model_calls=1)
         return probability
 
     async def judge(
@@ -295,8 +303,8 @@ async def judge_pairs(
     return answers
 
 
-def jev_answer(probability: float | None) -> str | None:
-    """Jev 확률을 확신한 답으로: 예 ≥ 기준이면 yes, 예 ≤ 1 - 기준이면 no, 그 밖은 None."""
+def decision_model_answer(probability: float | None) -> str | None:
+    """판정 모델 확률을 확신한 답으로: 예 ≥ 기준이면 yes, 예 ≤ 1 - 기준이면 no, 그 밖은 None."""
     if probability is None:
         return None
     if probability >= judging.CONFIRM_PROBABILITY:
@@ -408,8 +416,8 @@ async def fix_same_negative(fixing: Fixing) -> dict[str, Any]:
 
 
 async def fix_conflict(fixing: Fixing) -> dict[str, Any]:
-    """판정 충돌: Jev와 LLM이 함께 본다. 같은 답이거나 Jev가 애매하고 LLM이 답하면 그대로, 엇갈리거나 LLM도
-    애매하면 판정을 뗀다(모름). Jev 하나만으로 정답을 바꾸지 않는다(검증: 답이 분명한 정답에 Jev가 예 0.16을 줘
+    """판정 충돌: 판정 모델과 LLM이 함께 본다. 같은 답이거나 판정 모델이 애매하고 LLM이 답하면 그대로, 엇갈리거나 LLM도
+    애매하면 판정을 뗀다(모름). 판정 모델 하나만으로 정답을 바꾸지 않는다(검증: 답이 분명한 정답에 판정 모델이 예 0.16을 줘
     참 정답이 오답이 됐다)."""
     rows = (
         await fixing.db.execute(
@@ -428,25 +436,25 @@ async def fix_conflict(fixing: Fixing) -> dict[str, Any]:
     pending: list[tuple[int, str, str]] = []
     judgments: dict[int, tuple[Judgment, float | None]] = {}
     log = edits.ChangeLog()
-    jev_calls = 0
+    decision_model_calls = 0
     for index, (judgment, query_text, document_text) in enumerate(rows):
-        probability = await fixing.ask_jev(query_text, document_text)
-        jev_calls += probability is not None
+        probability = await fixing.ask_decision_model(query_text, document_text)
+        decision_model_calls += probability is not None
         judgments[index] = (judgment, probability)
         pending.append((index, query_text, document_text))
     answers = await fixing.judge(pending) if pending else {}
     for index, _query, _document in pending:
         judgment, probability = judgments[index]
         answer = answers.get(index, UNSURE)
-        jev = jev_answer(probability)
-        is_split = jev is not None and answer != UNSURE and answer != jev
+        decision_model = decision_model_answer(probability)
+        is_split = decision_model is not None and answer != UNSURE and answer != decision_model
         if answer == UNSURE or is_split:
             await edits.remove_judgment(fixing.db, judgment, log=log)
         else:
             grade = POSITIVE_MIN_GRADE if answer == YES else 0
-            await _set(fixing, judgment, grade, probability if jev else None, log)
-    changed = await fixing.record(log, action="판정 바꾸기", tool="Jev + LLM")
-    return {"changed": changed, "jev": jev_calls, "llm": len(pending)}
+            await _set(fixing, judgment, grade, probability if decision_model else None, log)
+    changed = await fixing.record(log, action="판정 바꾸기", tool="판정 모델 + LLM")
+    return {"changed": changed, "decision_model": decision_model_calls, "llm": len(pending)}
 
 
 async def _set(
@@ -464,7 +472,7 @@ async def _set(
 
 
 async def fix_no_positive(fixing: Fixing) -> dict[str, Any]:
-    """정답 없는 질의: 기준 검색 상위 3 문서를 Jev · LLM에 묻고, LLM이 예이고 Jev가 아니라고 확신하지 않는
+    """정답 없는 질의: 기준 검색 상위 3 문서를 판정 모델 · LLM에 묻고, LLM이 예이고 판정 모델이 아니라고 확신하지 않는
     첫 문서를 정답으로. 못 찾으면 학습에서 뺀다."""
     analysis_id = await _analysis_id(fixing)
     queries = list(
@@ -508,17 +516,17 @@ async def fix_no_positive(fixing: Fixing) -> dict[str, Any]:
             candidates[key] = (
                 query_id,
                 document_id,
-                await fixing.ask_jev(query_text, document_text),
+                await fixing.ask_decision_model(query_text, document_text),
             )
             pending.append((key, query_text, document_text))
-    # 정답을 새로 붙이는 판단은 Jev 하나로 하지 않는다: LLM이 예이고 Jev가 아니라고 확신하지 않는 첫 문서.
+    # 정답을 새로 붙이는 판단은 판정 모델 하나로 하지 않는다: LLM이 예이고 판정 모델이 아니라고 확신하지 않는 첫 문서.
     answers = await fixing.judge(pending) if pending else {}
     for key, (query_id, document_id, probability) in candidates.items():
-        is_agreed = answers.get(key) == YES and jev_answer(probability) != NO
+        is_agreed = answers.get(key) == YES and decision_model_answer(probability) != NO
         if query_id not in found and is_agreed:
             await _positive(fixing, query_id, document_id, probability, log)
             found.add(query_id)
-    changed = await fixing.record(log, action="정답 붙이기", tool="Jev → LLM")
+    changed = await fixing.record(log, action="정답 붙이기", tool="판정 모델 → LLM")
     missing = [query_id for query_id, _ in queries if query_id not in found]
     if missing:
         exclude_log = edits.ChangeLog()
@@ -571,8 +579,8 @@ async def _suggestions(
 async def _fix_suggestions(
     fixing: Fixing, kind: SuggestionKind, *, action: str, accept_on: str
 ) -> dict[str, Any]:
-    """제안: LLM이 모두 본다(Jev가 확인한 것도). LLM이 accept_on이고 Jev가 반대로 확신하지 않으면 받고, 아니면
-    유지(다시 묻지 않음). 정답을 바꾸는 판단을 Jev 하나로 하지 않는다(Jev는 이름이 비슷한 함정 문서에도 '예'를 줬다)."""
+    """제안: LLM이 모두 본다(판정 모델이 확인한 것도). LLM이 accept_on이고 판정 모델이 반대로 확신하지 않으면 받고, 아니면
+    유지(다시 묻지 않음). 정답을 바꾸는 판단을 판정 모델 하나로 하지 않는다(판정 모델은 이름이 비슷한 함정 문서에도 '예'를 줬다)."""
     analysis_id = await _analysis_id(fixing)
     if analysis_id is None:
         return {}
@@ -585,7 +593,7 @@ async def _fix_suggestions(
     now = datetime.now(UTC)
     for suggestion, _query, _document in rows:
         is_agreed = answers.get(suggestion.id) == accept_on
-        if is_agreed and jev_answer(suggestion.jev_probability) != opposite:
+        if is_agreed and decision_model_answer(suggestion.decision_model_probability) != opposite:
             if kind == SuggestionKind.SUSPECT_POSITIVE:
                 judgment = await fixing.db.get(
                     Judgment, (suggestion.query_id, suggestion.document_id)
@@ -598,7 +606,7 @@ async def _fix_suggestions(
         else:
             suggestion.decision = SuggestionDecision.KEPT.value
         suggestion.decided_at = now
-    changed = await fixing.record(log, action=action, tool="Jev → LLM")
+    changed = await fixing.record(log, action=action, tool="판정 모델 → LLM")
     return {"changed": changed, "llm": len(rows)}
 
 
@@ -687,13 +695,13 @@ async def fix_no_queries(fixing: Fixing) -> dict[str, Any]:
         log=log,
         transport=fixing.transport,
         embedding_transport=fixing.embedding_transport,
-        jev_transport=fixing.jev_transport,
+        decision_model_transport=fixing.decision_model_transport,
     )
     await helper_service.add_usage(
         fixing.db,
         run_id=fixing.agent.run_id,
         llm_tokens=outcome.tokens,
-        jev_calls=outcome.jev_calls,
+        decision_model_calls=outcome.decision_model_calls,
     )
     fixing.agent.tokens += outcome.tokens
     changed = await fixing.record(
@@ -702,7 +710,11 @@ async def fix_no_queries(fixing: Fixing) -> dict[str, Any]:
         tool=f"청크 {len(documents):,}",
         samples=[text for text, _source, passed, _reason in outcome.samples if passed],
     )
-    return {"changed": changed, "llm": outcome.tokens, "jev": outcome.jev_calls}
+    return {
+        "changed": changed,
+        "llm": outcome.tokens,
+        "decision_model": outcome.decision_model_calls,
+    }
 
 
 async def fix_repeat(fixing: Fixing) -> dict[str, Any]:

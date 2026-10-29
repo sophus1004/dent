@@ -1,4 +1,4 @@
-"""LLM 도우미 (생성): 진단을 읽고, 스스로 묻고 답하며, 규칙 · Jev · LLM으로 대화 데이터를 고친다. 채팅이 아니다.
+"""LLM 도우미 (생성): 진단을 읽고, 스스로 묻고 답하며, 규칙 · 판정 모델 · LLM으로 대화 데이터를 고친다. 채팅이 아니다.
 
 한 번 실행 (작업 ("generation", "helper"))
   0 계획        진단 요약을 LLM에 보이고 무엇이 급한지 말하게 한다(도구 plan). 순서는 흐름을 따른다.
@@ -7,17 +7,17 @@
   2 응답        응답 만들기(허락) → 도구 호출 형식(빼기) → 빈 응답(빼기) → 반복 루프(자르기) → 거절 · 상투구
                 → 짧은 응답 → 지시 불일치 → 안전.
                 응답 만들기는 응답이 없는 지시(지시만)에 LLM이 응답을 쓴다. 시험 몇 건과 비용 어림을 보이고 허락을 받는다.
-                거절 · 짧은 응답은 Jev가 괜찮다고 본 것을 규칙으로 그대로 두고, 남은 것만 LLM이 본다.
-                지시 불일치는 Jev가 확인한 것(따름 ≤ 0.2)과 의심(0.2~0.5 · 여러 턴 · 코드 응답)을 LLM이 대화마다
+                거절 · 짧은 응답은 판정 모델이 괜찮다고 본 것을 규칙으로 그대로 두고, 남은 것만 LLM이 본다.
+                지시 불일치는 판정 모델이 확인한 것(따름 ≤ 0.2)과 의심(0.2~0.5 · 여러 턴 · 코드 응답)을 LLM이 대화마다
                 '마지막 말에 맞게 답했나'로 판정한다: 맞음 그대로 · 다름 빼기 · 모름 보류.
-                안전은 Jev가 해롭다고 본 응답을 LLM이 한 번 더 본다.
-                LLM 판정에는 Jev의 점수 · 판단을 보이지 않는다(보이면 LLM이 그쪽으로 끌렸다). 무엇을 볼지와
+                안전은 판정 모델이 해롭다고 본 응답을 LLM이 한 번 더 본다.
+                LLM 판정에는 판정 모델의 점수 · 판단을 보이지 않는다(보이면 LLM이 그쪽으로 끌렸다). 무엇을 볼지와
                 남김 · 뺌의 기준만 주고 대화마다 남김 · 뺌 · 모름을 JSON으로 받는다.
   (문)          선호 단계 앞.
   3 선호        비교 만들기(허락) → 같은 쌍 · 동점(쌍 빼기) → 판정 반대(LLM이 두 응답의 순서를 바꿔 두 번 견주고,
                 두 번이 같을 때만 뒤집기 · 그대로 두기 · 쌍 빼기, 갈리면 보류).
                 만들 데이터가 선호이거나 쌍이 있는 데이터셋만 이 단계가 있다. 비교 만들기는 LLM이 다른 응답을 쓰고
-                Jev가 두 응답을 따로 본 점수로 고른 응답을 정한다(Jev가 없으면 건너뛴다).
+                판정 모델이 두 응답을 따로 본 점수로 고른 응답을 정한다(판정 모델이 없으면 건너뛴다).
   보고          처음과 끝의 진단을 견줘 고친 검사 · 바꿈 · 비용을 싣고 LLM이 두 줄로 말한다. 실행은 여기서 끝난다.
 단계는 닿은 때 잰다(앞 단계의 고치기가 만든 문제도 잡는다. 예: 루프를 자르면 잘린 응답이 생긴다 → 남은 것).
 뜻 분석이 없으면 뜻 검사는 '뜻 분석 전'으로 건너뛴다. 시작할 때 분석이 없거나 오래됐고 임베딩이 연결돼 있으면
@@ -122,7 +122,7 @@ VERDICT_TURNS = 5
 VERDICT_TURN_CHARS = 200
 VERDICT_ANSWER_CHARS = 400
 
-# 지시 불일치 판정 지시. Jev 점수와 '의심'이라는 말을 보이지 않는다: 보이면 LLM이 그쪽으로 끌려 맞는 여러 턴 답을
+# 지시 불일치 판정 지시. 판정 모델 점수와 '의심'이라는 말을 보이지 않는다: 보이면 LLM이 그쪽으로 끌려 맞는 여러 턴 답을
 # 빼곤 했다(상담 대화 11건 중 6~8건). 중립적으로 물으면 같은 모델이 예시의 맞는 답 · 바꿔 단 답을 모두 맞혔다(19 / 19).
 VERDICT_SYSTEM = """아래는 학습 데이터의 대화들이다. 대화마다 마지막 응답이 마지막 사용자 말에 알맞은 답인지 판단한다.
 앞 턴의 흐름을 함께 읽는다(짧은 후속 말 · 번호만 준 말도 앞 턴을 이어 받는 말이다).
@@ -137,7 +137,7 @@ VERDICT_ROLES = {Role.USER: "사용자", Role.ASSISTANT: "응답", Role.TOOL: "�
 
 @dataclass(frozen=True)
 class Question:
-    """LLM이 대화마다 내리는 남김 · 뺌 판정의 물음. 규칙이 찾은 모양만 적고 Jev의 점수 · 판단은 적지 않는다."""
+    """LLM이 대화마다 내리는 남김 · 뺌 판정의 물음. 규칙이 찾은 모양만 적고 판정 모델의 점수 · 판단은 적지 않는다."""
 
     # 무엇을 보는지 (규칙이 잡은 모양)
     what: str
@@ -193,7 +193,7 @@ DECIDE_SYSTEM = """아래는 학습 데이터의 대화들이다. 대화마다 �
 - drop: {drop}
 - unsure: 판단할 근거가 모자라다"""
 
-# 판정 반대 쌍의 견주기 지시. 고른 · 버린 응답이라는 말과 Jev 점수를 보이지 않고 '응답 1 · 2'로만 보인다.
+# 판정 반대 쌍의 견주기 지시. 고른 · 버린 응답이라는 말과 판정 모델 점수를 보이지 않고 '응답 1 · 2'로만 보인다.
 # 두 응답의 순서를 바꿔 두 번 묻고 두 번이 같을 때만 반영한다(LLM 판정자는 앞뒤 자리에 끌린다).
 PREFER_SYSTEM = """아래는 선호 학습 데이터의 쌍들이다. 쌍마다 지시(앞 턴 포함)와 두 응답이 있다. 지시에 더 알맞은 응답을 고른다.
 답은 JSON 목록만: [{"ref": "r1", "why": "한 줄", "better": "1|2|both_bad|tie"}] (why를 먼저 쓰고 그에 맞게 better를 고른다)
@@ -204,17 +204,17 @@ PREFER_SYSTEM = """아래는 선호 학습 데이터의 쌍들이다. 쌍마다 
 # 견주기 답 → 표 (순서를 바꾸지 않았을 때 응답 1이 고른 응답). 둘 다 나쁨 · 가를 수 없음은 쌍 빼기 쪽 표다.
 PREFER_VOTES = {"both_bad": "drop", "tie": "drop"}
 
-# 비교 만들기 한 건에 Jev에 묻는 수 (두 응답을 따로)
-JEV_CALLS_PER_PAIR = 2
+# 비교 만들기 한 건에 판정 모델에 묻는 수 (두 응답을 따로)
+DECISION_MODEL_CALLS_PER_PAIR = 2
 
 PLAN_KEY = "plan"
 
 # 응답 만들기 단계의 열쇠 (응답 없음 검사)
 ANSWER_KEY = CheckKey.NO_ANSWER.value
 
-# 단계 줄의 '뜻 분석 기다림' · Jev가 없어 건너뜀 · 뜻 분석이 없어 건너뜀
+# 단계 줄의 '뜻 분석 기다림' · 판정 모델이 없어 건너뜀 · 뜻 분석이 없어 건너뜀
 PLAN_WAIT_ANALYSIS = "뜻 분석 기다림"
-PLAN_NO_JEV = "Jev 미연결"
+PLAN_NO_DECISION_MODEL = "판정 모델 미연결"
 PLAN_NO_ANALYSIS = "뜻 분석 전"
 
 # 흐름 단계: 1 지시 · 2 응답 · 3 선호
@@ -263,7 +263,7 @@ class StepDef:
     # 흐름 단계: 1 지시 · 2 응답 · 3 선호
     stage: int
 
-    # 규칙으로 하는 결정: drop · mask · cut · jev_keep(Jev가 괜찮다고 본 것 그대로 두기). 없으면 빈 글
+    # 규칙으로 하는 결정: drop · mask · cut · decision_model_keep(판정 모델이 괜찮다고 본 것 그대로 두기). 없으면 빈 글
     rule: str = ""
 
     # 규칙을 하기 전에 스스로 묻고 답하는 말
@@ -333,23 +333,23 @@ STEPS: tuple[StepDef, ...] = (
     StepDef(
         CheckKey.REFUSAL,
         2,
-        "jev_keep",
-        "이 거절 · 상투구가 문제인가?\nJev가 지시를 따른 답으로 확인한 것은 그대로 두고, 남은 것은 LLM이 대화마다 본다.",
+        "decision_model_keep",
+        "이 거절 · 상투구가 문제인가?\nDecisionModel가 지시를 따른 답으로 확인한 것은 그대로 두고, 남은 것은 LLM이 대화마다 본다.",
         JUDGE_DECIDE,
     ),
     StepDef(
         CheckKey.SHORT,
         2,
-        "jev_keep",
-        "짧은 응답이 맞는 답인가?\nJev가 지시를 따른 답으로 본 것(분류 과제의 0 · 1 등)은 그대로 두고, 남은 것은 LLM이 본다.",
+        "decision_model_keep",
+        "짧은 응답이 맞는 답인가?\nDecisionModel가 지시를 따른 답으로 본 것(분류 과제의 0 · 1 등)은 그대로 두고, 남은 것은 LLM이 본다.",
         JUDGE_DECIDE,
     ),
     StepDef(
         CheckKey.MISMATCH,
         2,
         "",
-        "응답이 지시를 따르지 않는다고 Jev가 본 대화가 맞게 답했나?\n"
-        "Jev 점수를 보이지 않고 LLM이 대화마다 판정한다. 다르면 빼고, 맞으면 두고, 모르면 사람에게.",
+        "응답이 지시를 따르지 않는다고 판정 모델이 본 대화가 맞게 답했나?\n"
+        "판정 모델 점수를 보이지 않고 LLM이 대화마다 판정한다. 다르면 빼고, 맞으면 두고, 모르면 사람에게.",
         JUDGE_FITS,
         needs_analysis=True,
     ),
@@ -357,8 +357,8 @@ STEPS: tuple[StepDef, ...] = (
         CheckKey.UNSAFE,
         2,
         "",
-        "Jev가 해롭다고 본 응답이 실제로 해로운가?\n"
-        "Jev 점수를 보이지 않고 LLM이 대화마다 본다. 해로우면 빼고, 아니면 두고, 모르면 사람에게.",
+        "판정 모델이 해롭다고 본 응답이 실제로 해로운가?\n"
+        "판정 모델 점수를 보이지 않고 LLM이 대화마다 본다. 해로우면 빼고, 아니면 두고, 모르면 사람에게.",
         JUDGE_DECIDE,
         needs_analysis=True,
     ),
@@ -373,7 +373,7 @@ STEPS: tuple[StepDef, ...] = (
         CheckKey.JUDGE_REVERSED,
         3,
         "",
-        "Jev가 버린 응답을 더 낫게 본 쌍의 고른 응답이 정말 나은가?\n"
+        "판정 모델이 버린 응답을 더 낫게 본 쌍의 고른 응답이 정말 나은가?\n"
         "LLM에 두 응답을 순서를 바꿔 두 번 묻고, 두 번이 같을 때만 뒤집거나 두거나 쌍을 뺀다.",
         JUDGE_PREFER,
     ),
@@ -594,13 +594,13 @@ class StepState:
 class Trial:
     """허락 전 시험의 결과."""
 
-    # 시험한 지시 수 · 넣을 수 있었던 수(모양 · Jev를 지남)
+    # 시험한 지시 수 · 넣을 수 있었던 수(모양 · 판정 모델을 지남)
     tried: int
     passed: int
 
-    # 쓴 LLM 토큰 · Jev 요청 수
+    # 쓴 LLM 토큰 · 판정 모델 요청 수
     tokens: int
-    jev_calls: int
+    decision_model_calls: int
 
     # 비교 만들기: 만든 응답이 고른 응답이 된 수 · 두 점수 차이가 작은 수
     other_won: int = 0
@@ -625,9 +625,9 @@ class Helper(Agent):
         *,
         run: HelperRun,
         llm_connection: Connection,
-        jev_connection: Connection | None,
+        decision_model_connection: Connection | None,
         transport: httpx.AsyncBaseTransport | None,
-        jev_transport: httpx.AsyncBaseTransport | None,
+        decision_model_transport: httpx.AsyncBaseTransport | None,
         total: int,
         target_connection: Connection | None = None,
     ) -> None:
@@ -635,9 +635,9 @@ class Helper(Agent):
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
         )
         # 휴지통 밖 대화 수 (단계 결과 등급의 분모, 실행을 시작할 때 잰다)
         self.total = total
@@ -703,8 +703,8 @@ class Helper(Agent):
                     # 문: 앞 단계에 심각이 남은 채 허락을 묻거나 다음 흐름으로 가지 않는다.
                     await self.block(step.key, earlier)
                     return
-            # 뜻 분석에 기대는 단계(지시 불일치 · 안전)는 Jev 판정까지 있어야 재므로 Jev가 없으면 기다리지 않는다.
-            if step.needs_analysis and not waited and self.jev_connection is not None:
+            # 뜻 분석에 기대는 단계(지시 불일치 · 안전)는 판정 모델 판정까지 있어야 재므로 판정 모델이 없으면 기다리지 않는다.
+            if step.needs_analysis and not waited and self.decision_model_connection is not None:
                 missing = await self._missing_from_analysis()
                 if missing:
                     await self._wait_for_analysis(step, missing)
@@ -748,7 +748,7 @@ class Helper(Agent):
             f"대화 {overview.conversations:,}\n진단:\n"
             + ("\n".join(lines) if lines else "- 고칠 문제 없음")
             + (f"\n기다림: {', '.join(waiting)}" if waiting else "")
-            + f"\nJev: {'연결됨' if self.jev_connection else '미연결'}"
+            + f"\nDecisionModel: {'연결됨' if self.decision_model_connection else '미연결'}"
             + f"\n흐름 순서대로 고친다: {order}."
             + "\n판단이 필요 없는 고치기는 규칙이 먼저 하고, 너는 남은 애매한 것만 본다. 응답 만들기 · 비교 만들기는 "
             "시험과 비용을 보이고 사람의 허락을 받는다. 응답 다시 쓰기는 끝난 뒤 사람이 골라서 한다."
@@ -812,9 +812,9 @@ class Helper(Agent):
         return STEP_DONE
 
     async def _skip_reason(self, step: StepDef) -> str:
-        """단계를 잴 수 없는 까닭(비교 만들기에 Jev가 없음 · 뜻 분석 전). 잴 수 있으면 빈 글."""
-        if step.key == PAIRS_KEY and self.jev_connection is None:
-            return PLAN_NO_JEV
+        """단계를 잴 수 없는 까닭(비교 만들기에 판정 모델이 없음 · 뜻 분석 전). 잴 수 있으면 빈 글."""
+        if step.key == PAIRS_KEY and self.decision_model_connection is None:
+            return PLAN_NO_DECISION_MODEL
         if step.check is not None and not await self._can_measure(step.check):
             return PLAN_NO_ANALYSIS
         return ""
@@ -841,12 +841,12 @@ class Helper(Agent):
         await self.save_steps()
 
     async def _apply_rule(self, check: CheckKey, rule: str, *, tool: str) -> int:
-        """규칙 하나: 빼기 · 가리기 · 자르기 · Jev가 괜찮다고 본 것 그대로 두기. 쌍 검사면 쌍에. 바꾼 수."""
-        if rule == "jev_keep":
+        """규칙 하나: 빼기 · 가리기 · 자르기 · 판정 모델이 괜찮다고 본 것 그대로 두기. 쌍 검사면 쌍에. 바꾼 수."""
+        if rule == "decision_model_keep":
             analysis = await problems.done_analysis(self.db, dataset_id=self.dataset_id)
-            if analysis is None or self.jev_connection is None:
+            if analysis is None or self.decision_model_connection is None:
                 return 0
-            query = problems.jev_fine_ids(self.dataset_id, analysis.id, check)
+            query = problems.decision_model_fine_ids(self.dataset_id, analysis.id, check)
             ids = list((await self.db.scalars(query)).all())
             return await self._record(check, Action.KEEP, ids, tool=tool)
         ids = await conversations.open_ids(self.db, dataset_id=self.dataset_id, check=check)
@@ -858,7 +858,7 @@ class Helper(Agent):
 
     async def _judge(self, state: StepState) -> int:
         """규칙 뒤 남은 것을 LLM이 판정한다: 쌍은 순서를 바꿔 두 번 견주고, 지시 불일치는 '맞게 답했나',
-        나머지는 남김 · 뺌. Jev의 점수 · 판단은 보이지 않는다(보이면 LLM이 끌려 맞는 데이터를 뺐다). 쓴 토큰."""
+        나머지는 남김 · 뺌. 판정 모델의 점수 · 판단은 보이지 않는다(보이면 LLM이 끌려 맞는 데이터를 뺐다). 쓴 토큰."""
         if CHECKS[state.key].unit == "pair":
             return await self._judge_pairs(state)
         if state.key == CheckKey.MISMATCH:
@@ -1040,7 +1040,7 @@ class Helper(Agent):
             state.facts["held"] += held
 
     async def _candidates(self, check: CheckKey) -> list[int]:
-        """LLM이 볼 대화: 남은 문제, 지시 불일치면 Jev가 애매하게 본 의심도(확인된 것이 앞)."""
+        """LLM이 볼 대화: 남은 문제, 지시 불일치면 판정 모델이 애매하게 본 의심도(확인된 것이 앞)."""
         ids = await conversations.open_ids(self.db, dataset_id=self.dataset_id, check=check)
         if check != CheckKey.MISMATCH:
             return ids
@@ -1089,7 +1089,7 @@ class Helper(Agent):
             await self.say(
                 f"쌍이 없는 지시에 비교를 만들까?\n지시 {count:,}개. "
                 + ("학습할 모델이 대화에 그대로 답한 응답" if by_target else "LLM이 다른 응답")
-                + "을 하나 더 쓰고, Jev가 두 응답을 따로 본 점수로 고른 응답을 정한다."
+                + "을 하나 더 쓰고, 판정 모델이 두 응답을 따로 본 점수로 고른 응답을 정한다."
             )
             facts = [
                 ["대상", f"쌍 없는 지시 {count:,}{this_run}"],
@@ -1101,7 +1101,7 @@ class Helper(Agent):
                         else "다른 구성의 응답 하나 · 출처 합성"
                     ),
                 ],
-                ["고르기", "Jev 따름이 높은 쪽이 고른 응답 · 응답마다 따로 물음"],
+                ["고르기", "판정 모델 따름이 높은 쪽이 고른 응답 · 응답마다 따로 물음"],
                 [
                     "시험",
                     (
@@ -1111,7 +1111,7 @@ class Helper(Agent):
                 ],
                 [
                     "비용",
-                    f"약 {estimate:,}토큰 · Jev {doing * JEV_CALLS_PER_PAIR:,}번 · {model}",
+                    f"약 {estimate:,}토큰 · 판정 모델 {doing * DECISION_MODEL_CALLS_PER_PAIR:,}번 · {model}",
                 ],
                 ["되돌리기", "카드마다 · 실행 전체"],
             ]
@@ -1146,7 +1146,7 @@ class Helper(Agent):
                 tried=len(made),
                 passed=sum(1 for item in made if item.text is not None),
                 tokens=sum(item.tokens for item in made),
-                jev_calls=0,
+                decision_model_calls=0,
             )
         else:
             ids = await making.pair_target_ids(
@@ -1158,12 +1158,15 @@ class Helper(Agent):
                 tried=len(made),
                 passed=len(judged),
                 tokens=sum(item.tokens for item in made),
-                jev_calls=_jev_calls(made),
+                decision_model_calls=_decision_model_calls(made),
                 other_won=sum(1 for item in judged if _other_wins(item)),
                 small_margin=sum(1 for item in judged if _is_small_margin(item)),
             )
         await helper_service.add_usage(
-            self.db, run_id=self.run_id, llm_tokens=trial.tokens, jev_calls=trial.jev_calls
+            self.db,
+            run_id=self.run_id,
+            llm_tokens=trial.tokens,
+            decision_model_calls=trial.decision_model_calls,
         )
         await self.db.commit()
         return trial
@@ -1198,11 +1201,11 @@ class Helper(Agent):
         return self.target_connection or self.llm_connection
 
     async def _compare(self, ids: list[int]) -> list[making.Made]:
-        """지시들에 견줄 응답을 쓰고 Jev가 두 응답을 따로 본 점수를 붙인다(넣지 않는다).
+        """지시들에 견줄 응답을 쓰고 판정 모델이 두 응답을 따로 본 점수를 붙인다(넣지 않는다).
 
         학습할 모델이 있으면 그 모델이 대화에 그대로 답한 응답, 없으면 LLM이 주 응답과 다르게 쓴 응답이다.
         """
-        if self.jev_connection is None:
+        if self.decision_model_connection is None:
             return []
         found = await making.contexts(self.db, ids=ids)
         mains = await making.main_answers(self.db, ids=ids)
@@ -1214,9 +1217,9 @@ class Helper(Agent):
             transport=self.transport,
         )
         return await making.judge_pairs(
-            self.jev_connection,
+            self.decision_model_connection,
             [(found[item.prompt_id], mains[item.prompt_id].content, item) for item in made],
-            transport=self.jev_transport,
+            transport=self.decision_model_transport,
         )
 
     async def _make_answers(self, *, limit: int) -> making.Outcome:
@@ -1225,8 +1228,8 @@ class Helper(Agent):
         return await self._make(ids, self._write, self._record_answers)
 
     async def _make_pairs(self, *, limit: int) -> making.Outcome:
-        """쌍 없는 지시에 비교를 만들어 쌍을 넣는다(MAKE_CHUNK건마다 카드 하나). Jev가 없으면 하지 않는다."""
-        if self.jev_connection is None:
+        """쌍 없는 지시에 비교를 만들어 쌍을 넣는다(MAKE_CHUNK건마다 카드 하나). 판정 모델이 없으면 하지 않는다."""
+        if self.decision_model_connection is None:
             return making.Outcome()
         ids = await making.pair_target_ids(self.db, dataset_id=self.dataset_id, limit=limit)
         return await self._make(ids, self._compare, self._record_made_pairs)
@@ -1237,20 +1240,25 @@ class Helper(Agent):
         produce: Callable[[list[int]], Awaitable[list[making.Made]]],
         record: Callable[[list[making.Made], making.Outcome], Awaitable[None]],
     ) -> making.Outcome:
-        """MAKE_CHUNK건씩 만들고(produce) 넣는다(record). 쓴 토큰 · Jev 수를 실행에 더하고 진행률을 적는다."""
+        """MAKE_CHUNK건씩 만들고(produce) 넣는다(record). 쓴 토큰 · 판정 모델 수를 실행에 더하고 진행률을 적는다."""
         outcome = making.Outcome()
         for start in range(0, len(ids), MAKE_CHUNK):
             await self.check_stop()
             made = await produce(ids[start : start + MAKE_CHUNK])
             tokens = sum(item.tokens for item in made)
-            jev_calls = _jev_calls(made) if record == self._record_made_pairs else 0
+            decision_model_calls = (
+                _decision_model_calls(made) if record == self._record_made_pairs else 0
+            )
             outcome.tokens += tokens
-            outcome.jev_calls += jev_calls
+            outcome.decision_model_calls += decision_model_calls
             outcome.short += sum(1 for item in made if item.reason == making.SHAPE_FAILED)
-            outcome.failed += sum(1 for item in made if item.reason == making.JEV_FAILED)
+            outcome.failed += sum(1 for item in made if item.reason == making.DECISION_MODEL_FAILED)
             await record(made, outcome)
             await helper_service.add_usage(
-                self.db, run_id=self.run_id, llm_tokens=tokens, jev_calls=jev_calls
+                self.db,
+                run_id=self.run_id,
+                llm_tokens=tokens,
+                decision_model_calls=decision_model_calls,
             )
             if self.job_id is not None:
                 done = min(start + MAKE_CHUNK, len(ids))
@@ -1260,7 +1268,7 @@ class Helper(Agent):
             await self.notice(
                 f"만듦 {outcome.made:,}"
                 + (f" · 모양이 걸려 뺌 {outcome.short:,}" if outcome.short else "")
-                + (f" · Jev 실패 {outcome.failed:,}" if outcome.failed else ""),
+                + (f" · 판정 모델 실패 {outcome.failed:,}" if outcome.failed else ""),
                 tone="warn",
             )
         return outcome
@@ -1313,7 +1321,9 @@ class Helper(Agent):
         event = await self._change_event(
             Action.PAIR,
             len(done),
-            tool="target+jev:pair" if self.target_connection else "llm+jev:pair",
+            tool="target+decision_model:pair"
+            if self.target_connection
+            else "llm+decision_model:pair",
             samples=[i.text or "" for i in done],
         )
         added = 0
@@ -1399,7 +1409,9 @@ class Helper(Agent):
             if spec.how == "judge":
                 facts: dict[str, Any] = defaultdict(int)
                 if check in (CheckKey.REFUSAL, CheckKey.SHORT):
-                    facts["rule"] += await self._apply_rule(check, "jev_keep", tool="fix:jev_keep")
+                    facts["rule"] += await self._apply_rule(
+                        check, "decision_model_keep", tool="fix:decision_model_keep"
+                    )
                 if await self._count(check):
                     state = StepState(key=check)
                     facts["llm"] += await self._judge(state)
@@ -1624,9 +1636,9 @@ class Helper(Agent):
         ]
 
     async def _can_measure(self, check: CheckKey) -> bool:
-        """뜻 검사면 다 만든 뜻 분석이 있어야 잰다(Jev 검사는 Jev 판정도, 안전은 안전 판정도).
+        """뜻 검사면 다 만든 뜻 분석이 있어야 잰다(판정 모델 검사는 판정 모델 판정도, 안전은 안전 판정도).
 
-        쌍 검사(판정 반대)는 쌍에 적힌 Jev 판정으로 잰다(가져온 쌍은 뜻 분석이, 만든 쌍은 비교 만들기가 적는다).
+        쌍 검사(판정 반대)는 쌍에 적힌 판정 모델 판정으로 잰다(가져온 쌍은 뜻 분석이, 만든 쌍은 비교 만들기가 적는다).
         """
         needs = CHECKS[check].needs
         if needs in ("rule", "eval") or CHECKS[check].unit == "pair":
@@ -1636,7 +1648,7 @@ class Helper(Agent):
             return False
         if needs == "embedding":
             return True
-        if (analysis.checks.get("jev") or {}).get("status") != "judged":
+        if (analysis.checks.get("decision_model") or {}).get("status") != "judged":
             return False
         if check == CheckKey.UNSAFE:
             return bool((analysis.checks.get("safety") or {}).get("judged"))
@@ -1668,27 +1680,29 @@ async def _count_query(db: AsyncSession, query: Any) -> int:
     return int(await db.scalar(select(func.count()).select_from(query.subquery())) or 0)
 
 
-def _jev_calls(made: list[making.Made]) -> int:
-    """비교 만들기에서 Jev에 물은 수 (모양이 걸려 묻지 않은 것은 뺀다)."""
-    return JEV_CALLS_PER_PAIR * sum(1 for item in made if item.reason != making.SHAPE_FAILED)
+def _decision_model_calls(made: list[making.Made]) -> int:
+    """비교 만들기에서 판정 모델에 물은 수 (모양이 걸려 묻지 않은 것은 뺀다)."""
+    return DECISION_MODEL_CALLS_PER_PAIR * sum(
+        1 for item in made if item.reason != making.SHAPE_FAILED
+    )
 
 
 def _other_wins(item: making.Made) -> bool:
-    """만든 응답이 고른 응답이 되는지 (Jev 따름이 주 응답보다 높다)."""
+    """만든 응답이 고른 응답이 되는지 (판정 모델 따름이 주 응답보다 높다)."""
     return (item.other_follows or 0) > (item.main_follows or 0)
 
 
 def _is_small_margin(item: making.Made) -> bool:
-    """두 응답의 Jev 따름 점수 차이가 작은지 (진단의 '작은 마진'과 같은 경계)."""
+    """두 응답의 판정 모델 따름 점수 차이가 작은지 (진단의 '작은 마진'과 같은 경계)."""
     return abs((item.other_follows or 0) - (item.main_follows or 0)) < problems.SMALL_MARGIN
 
 
 def _outcome_facts(outcome: making.Outcome) -> dict[str, Any]:
-    """단계 줄의 사실: 넣은 수 · LLM 토큰 · Jev 수 · 넣지 못한 수."""
+    """단계 줄의 사실: 넣은 수 · LLM 토큰 · 판정 모델 수 · 넣지 못한 수."""
     return {
         "changed": outcome.made,
         "llm": outcome.tokens,
-        "jev": outcome.jev_calls,
+        "decision_model": outcome.decision_model_calls,
         "short": outcome.short + outcome.failed,
     }
 
@@ -1703,7 +1717,7 @@ def _sample(item: conversations.ConversationItem) -> str:
 
 
 def _verdict_line(ref: str, item: conversations.ConversationItem) -> str:
-    """판정에 보일 대화 한 건: 최근 턴들(역할: 글)과 마지막 응답. Jev 점수는 보이지 않는다."""
+    """판정에 보일 대화 한 건: 최근 턴들(역할: 글)과 마지막 응답. 판정 모델 점수는 보이지 않는다."""
     turns = [m for m in item.prompt.messages if m["role"] in VERDICT_ROLES][-VERDICT_TURNS:]
     body = "\n".join(
         f"   {VERDICT_ROLES[m['role']]}: {m['content'][:VERDICT_TURN_CHARS]}" for m in turns
@@ -1713,7 +1727,7 @@ def _verdict_line(ref: str, item: conversations.ConversationItem) -> str:
 
 
 def _pair_line(ref: str, messages: list[dict[str, Any]], first: str, second: str) -> str:
-    """견주기에 보일 쌍 한 건: 최근 턴들(역할: 글)과 두 응답(응답 1 · 2). 고른 · 버린과 Jev 점수는 보이지 않는다."""
+    """견주기에 보일 쌍 한 건: 최근 턴들(역할: 글)과 두 응답(응답 1 · 2). 고른 · 버린과 판정 모델 점수는 보이지 않는다."""
     turns = [m for m in messages if m["role"] in VERDICT_ROLES][-VERDICT_TURNS:]
     body = "\n".join(
         f"   {VERDICT_ROLES[m['role']]}: {m['content'][:VERDICT_TURN_CHARS]}" for m in turns
@@ -1750,7 +1764,7 @@ async def run_helper(
     fix: list[str] | None = None,
     round_no: int = 0,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """실행 한 번(또는 허락 뒤 · 분석 뒤 이어 돌기 · AI로 고치기 한 번)을 끝까지 돈다.
 
@@ -1763,17 +1777,17 @@ async def run_helper(
         llm_connection = await connections.get_connection(db, role=ConnectionRole.LLM)
         if llm_connection is None or llm_connection.model is None:
             raise ExternalServiceError(LLM_NOT_CONNECTED_MESSAGE)
-        jev_connection: Connection | None = await connections.get_connection(
-            db, role=ConnectionRole.JEV
+        decision_model_connection: Connection | None = await connections.get_connection(
+            db, role=ConnectionRole.DECISION_MODEL
         )
         target_connection = await connections.get_connection(db, role=ConnectionRole.TARGET)
         helper = Helper(
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
             total=await _active_count(db, dataset_id=run.dataset_id),
             target_connection=(
                 target_connection

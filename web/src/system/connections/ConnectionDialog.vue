@@ -1,7 +1,7 @@
 <!--
   연결 설정 대화상자 (작게, 큰 설정 화면이 아니다): 외부 모델 서버 연결을 한 곳에서 본다.
     임베딩   주소 · 모델(필수) · [연결 확인] [저장] [연결 끊기]
-    Jev      주소 · 모델(비우면 자동) · [연결 확인] [저장] [연결 끊기]
+    판정 모델      주소 · 모델(비우면 자동) · [연결 확인] [저장] [연결 끊기]
     LLM      공급자 · 주소 · API 키 · 모델(목록에서 고르기) · [연결 확인] [저장] [연결 끊기]. 키는 가려서 받고 저장된 키는 힌트만.
     학습할 모델  LLM과 같은 칸(선택). 연결하면 생성의 비교 만들기가 이 모델이 대화에 그대로 답한 응답으로 쌍을 만든다.
   열 때마다 GET /api/v1/connections로 저장된 값과 마지막 확인 결과를 채운다.
@@ -57,7 +57,7 @@ function saved(role: ConnectionRole): ConnectionRead | null {
         <Plug class="size-4 text-muted-foreground" />
         <DialogTitle class="text-title font-semibold">연결 설정</DialogTitle>
         <span :class="TAG_CLASS">저장 즉시 적용</span>
-        <DialogDescription class="sr-only">외부 모델 서버: 임베딩 · Jev · LLM · 학습할 모델</DialogDescription>
+        <DialogDescription class="sr-only">외부 모델 서버: 임베딩 · 판정 모델 · LLM · 학습할 모델</DialogDescription>
       </DialogHeader>
 
       <div v-if="loadError" class="flex items-center gap-2 border-b px-5 py-3 text-ui">
@@ -80,13 +80,13 @@ function saved(role: ConnectionRole): ConnectionRead | null {
           @changed="refreshReadiness"
         />
         <ConnectionRow
-          role="jev"
+          role="decision_model"
           :icon="Gavel"
-          name="Jev"
+          name="판정 모델"
           address-placeholder="http://127.0.0.1:8010"
           model-placeholder="자동"
           :model-required="false"
-          :initial="saved('jev')"
+          :initial="saved('decision_model')"
           :loading="!connections && !loadError"
           @changed="refreshReadiness"
         />

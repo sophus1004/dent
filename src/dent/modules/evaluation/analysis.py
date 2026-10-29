@@ -1,13 +1,13 @@
-"""분석 (작업 ("evaluation", "analysis")): 근접 중복 과제 · 학습 데이터 대조 · Jev 판정을 한 번에 만든다.
+"""분석 (작업 ("evaluation", "analysis")): 근접 중복 과제 · 학습 데이터 대조 · 판정 모델 판정을 한 번에 만든다.
 
 1. 임베딩 (연결됐을 때): 과제 글 · 학습 데이터 글. 캐시에 없는 것만 계산한다(모든 모듈이 같은 캐시를 쓴다).
 2. 근접 중복 과제: 과제 글 벡터의 이웃 가운데 코사인 ≥ NEAR_DUPLICATE_SIMILARITY인 쌍 (글이 같은 쌍은 해시가 잡는다).
 3. 학습 데이터 대조 (학습 데이터가 있을 때): 8-gram(과제가 문항, 학습 글이 학습 데이터) → 걸리지 않은 학습 글은
    임베딩 후보(코사인 ≥ 0.65 위 3)를 LLM에 같은 문제인지 묻는다. LLM이 없거나 실패하면 거의 같은 글(≥ 0.9)만 본다.
-4. Jev 판정 (연결됐을 때): 원본 실행마다 단계 질문 · 과제 성공을 선택지 순서를 바꿔 두 번 묻는다(한 요청에 두 순서를
-   함께 싣는다). 상한(MAX_JEV_ITEMS)을 넘으면 실행 번호 순으로 앞의 것만 묻고 표본으로 적는다.
+4. 판정 모델 판정 (연결됐을 때): 원본 실행마다 단계 질문 · 과제 성공을 선택지 순서를 바꿔 두 번 묻는다(한 요청에 두 순서를
+   함께 싣는다). 상한(MAX_DECISION_MODEL_ITEMS)을 넘으면 실행 번호 순으로 앞의 것만 묻고 표본으로 적는다.
 연결이 없거나 실패한 부분은 건너뛰고 그 상태를 요약(checks)에 적는다(분석은 끝난다). 멈추라고 하면 멈춘다.
-다 만든 분석은 데이터셋마다 하나다(새 분석이 다 되면 앞의 분석과 그 Jev 판정 · 쌍 · 대조를 지운다).
+다 만든 분석은 데이터셋마다 하나다(새 분석이 다 되면 앞의 분석과 그 판정 모델 판정 · 쌍 · 대조를 지운다).
 """
 
 import asyncio
@@ -40,12 +40,12 @@ from dent.modules.evaluation.models import (
 )
 from dent.modules.evaluation.steps import (
     choices_of,
-    jev_question,
+    decision_model_question,
     positive_of,
     state_of,
     steps_of,
 )
-from dent.system import connections, contamination, embedding, jev, jobs, neighbors
+from dent.system import connections, contamination, decision_model, embedding, jobs, neighbors
 from dent.system.db import flush_or_conflict
 from dent.system.exceptions import ConflictError, ExternalServiceError, InvalidInputError
 from dent.system.models import Connection, ConnectionRole
@@ -68,22 +68,22 @@ NEAR_NEIGHBORS = 10
 # 임베딩할 글의 최대 글자 수
 EMBED_TEXT_MAX_CHARS = 4_000
 
-# 분석 한 번에 Jev에 묻는 판정의 상한 (질문 하나 = 한 판정, 두 순서는 한 요청). 넘으면 앞의 실행만 표본으로.
-MAX_JEV_ITEMS = 3_000
+# 분석 한 번에 판정 모델에 묻는 판정의 상한 (질문 하나 = 한 판정, 두 순서는 한 요청). 넘으면 앞의 실행만 표본으로.
+MAX_DECISION_MODEL_ITEMS = 3_000
 
-# Jev 진행률을 적는 간격(요청 수)
-JEV_PROGRESS_EVERY = 20
+# 판정 모델 진행률을 적는 간격(요청 수)
+DECISION_MODEL_PROGRESS_EVERY = 20
 
 # 두 순서 가운데 거꾸로 물은 질문의 이름 뒤에 붙이는 것 (한 요청에 두 순서를 함께 싣는다)
 SWAPPED_SUFFIX = "__swapped"
 
-# Jev 상태 (요약의 checks["jev"]["status"])
-JEV_JUDGED = problems.JEV_JUDGED
-JEV_NOT_CONNECTED = "not_connected"
-JEV_FAILED = "failed"
+# 판정 모델 상태 (요약의 checks["decision_model"]["status"])
+DECISION_MODEL_JUDGED = problems.DECISION_MODEL_JUDGED
+DECISION_MODEL_NOT_CONNECTED = "not_connected"
+DECISION_MODEL_FAILED = "failed"
 
 NOTHING_TO_ANALYZE_MESSAGE = "분석할 과제가 없습니다."
-NOTHING_CONNECTED_MESSAGE = "임베딩 · Jev가 연결되지 않았고 대조할 학습 데이터도 없습니다. 연결 설정에서 먼저 연결해 주세요."
+NOTHING_CONNECTED_MESSAGE = "임베딩 · 판정 모델이 연결되지 않았고 대조할 학습 데이터도 없습니다. 연결 설정에서 먼저 연결해 주세요."
 ALREADY_BUILDING_MESSAGE = "분석을 이미 만드는 중입니다."
 NOT_BUILDING_MESSAGE = "만드는 중인 분석이 없습니다."
 
@@ -98,8 +98,8 @@ class AnalysisState:
 
 
 @dataclass(frozen=True)
-class JevItem:
-    """Jev에 물을 단계 하나: 실행 · 단계(메시지 자리, 과제 성공이면 None) · 질문들."""
+class DecisionModelItem:
+    """판정 모델에 물을 단계 하나: 실행 · 단계(메시지 자리, 과제 성공이면 None) · 질문들."""
 
     run_id: int
     turn: int | None
@@ -123,7 +123,7 @@ async def start_analysis(db: AsyncSession, *, dataset_id: int) -> AnalysisState:
     has_connection = any(
         [
             await connections.get_connection(db, role=ConnectionRole.EMBEDDING),
-            await connections.get_connection(db, role=ConnectionRole.JEV),
+            await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL),
         ]
     )
     has_references = await db.scalar(
@@ -227,12 +227,12 @@ async def build_analysis(
     analysis_id: int,
     job_id: int,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     llm_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """분석 하나를 처음부터 끝까지 만든다. 멈추라고 하면 멈춘 것으로 끝낸다.
 
-    transport · jev_transport · llm_transport는 테스트가 가짜 임베딩 · Jev · LLM을 줄 때만.
+    transport · decision_model_transport · llm_transport는 테스트가 가짜 임베딩 · 판정 모델 · LLM을 줄 때만.
     """
     analysis = await _get(db, analysis_id=analysis_id)
     dataset_id = analysis.dataset_id
@@ -313,18 +313,18 @@ async def build_analysis(
     if await _stop_if_canceled(db, analysis=analysis, job_id=job_id):
         return
 
-    # 4. Jev 판정
+    # 4. 판정 모델 판정
     judged = await _judge(
         db,
         analysis=analysis,
         job_id=job_id,
         tasks={task_id: text for task_id, text, _ in tasks},
-        transport=jev_transport,
+        transport=decision_model_transport,
     )
     if judged is None:
         return
-    verdict_rows, jev_state = judged
-    checks["jev"] = jev_state
+    verdict_rows, decision_model_state = judged
+    checks["decision_model"] = decision_model_state
 
     # 5. 저장
     await jobs.start_phase(db, job_id=job_id, phase=PHASE_SAVING, total=None)
@@ -353,7 +353,7 @@ async def build_analysis(
     analysis.checks = checks
     analysis.status = AnalysisStatus.DONE
     analysis.finished_at = datetime.now(UTC)
-    # 다 만든 분석은 데이터셋마다 하나다. 앞의 분석과 실패 · 취소한 시도를 지운다(Jev 판정 · 쌍 · 대조도 함께).
+    # 다 만든 분석은 데이터셋마다 하나다. 앞의 분석과 실패 · 취소한 시도를 지운다(판정 모델 판정 · 쌍 · 대조도 함께).
     await db.execute(
         delete(Analysis).where(Analysis.dataset_id == dataset_id, Analysis.id != analysis_id)
     )
@@ -365,7 +365,7 @@ async def build_analysis(
             "tasks": len(tasks),
             "near_pairs": len(near_pairs),
             "contaminated": len(found),
-            "jev_items": len(verdict_rows),
+            "decision_model_items": len(verdict_rows),
         },
     )
     await db.commit()
@@ -561,13 +561,13 @@ async def _judge(
     tasks: dict[int, str],
     transport: httpx.AsyncBaseTransport | None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
-    """원본 실행마다 단계 질문 · 과제 성공을 Jev에 두 순서로 묻는다. (판정 줄들, Jev 상태). 멈췄으면 None.
+    """원본 실행마다 단계 질문 · 과제 성공을 판정 모델에 두 순서로 묻는다. (판정 줄들, 판정 모델 상태). 멈췄으면 None.
 
-    Jev가 없거나 실패하면 판정 없이 그 상태를 돌려준다(분석은 이어 간다).
+    판정 모델이 없거나 실패하면 판정 없이 그 상태를 돌려준다(분석은 이어 간다).
     """
-    connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+    connection = await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL)
     if connection is None:
-        return [], {"status": JEV_NOT_CONNECTED, "detail": "미연결"}
+        return [], {"status": DECISION_MODEL_NOT_CONNECTED, "detail": "미연결"}
     runs = (
         await db.execute(
             select(Run.id, Run.task_id, Run.messages)
@@ -579,17 +579,17 @@ async def _judge(
             .order_by(Run.id)
         )
     ).all()
-    items: list[tuple[JevItem, int, list[dict[str, Any]]]] = []
+    items: list[tuple[DecisionModelItem, int, list[dict[str, Any]]]] = []
     planned = 0
     total_items = 0
     for run_id, task_id, messages in runs:
         run_items = [
-            JevItem(run_id=run_id, turn=step.turn, questions=step.questions)
+            DecisionModelItem(run_id=run_id, turn=step.turn, questions=step.questions)
             for step in steps_of(messages)
-        ] + [JevItem(run_id=run_id, turn=None, questions=(Question.OUTCOME,))]
+        ] + [DecisionModelItem(run_id=run_id, turn=None, questions=(Question.OUTCOME,))]
         size = sum(len(item.questions) for item in run_items)
         total_items += size
-        if planned + size > MAX_JEV_ITEMS:
+        if planned + size > MAX_DECISION_MODEL_ITEMS:
             continue
         planned += size
         items += [(item, task_id, messages) for item in run_items]
@@ -597,7 +597,7 @@ async def _judge(
         db,
         job_id=job_id,
         event_type=jobs.EVENT_CONNECTION,
-        role=ConnectionRole.JEV.value,
+        role=ConnectionRole.DECISION_MODEL.value,
         base_url=connection.base_url,
         model=connection.model,
     )
@@ -616,16 +616,16 @@ async def _judge(
             )
             model_name = model_name or decision.model
             rows += _rows_of(item, decision)
-            is_checkpoint = done % JEV_PROGRESS_EVERY == 0 or done == len(items)
+            is_checkpoint = done % DECISION_MODEL_PROGRESS_EVERY == 0 or done == len(items)
             if is_checkpoint:
                 await jobs.set_progress(db, job_id=job_id, done=done, total=len(items))
                 await db.commit()
                 if await _stop_if_canceled(db, analysis=analysis, job_id=job_id):
                     return None
     except ExternalServiceError as error:
-        return [], {"status": JEV_FAILED, "detail": error.message}
+        return [], {"status": DECISION_MODEL_FAILED, "detail": error.message}
     return rows, {
-        "status": JEV_JUDGED,
+        "status": DECISION_MODEL_JUDGED,
         "model": model_name or connection.model,
         "items": planned,
         "requests": len(items),
@@ -636,18 +636,18 @@ async def _judge(
 
 async def _ask(
     connection: Connection,
-    item: JevItem,
+    item: DecisionModelItem,
     *,
     task: str,
     messages: list[dict[str, Any]],
     transport: httpx.AsyncBaseTransport | None,
-) -> jev.JevDecision:
+) -> decision_model.DecisionModelResult:
     """단계 하나의 질문들을 두 순서로 한 요청에 묻는다."""
     questions: dict[str, Any] = {}
     for question in item.questions:
-        questions[question.value] = jev_question(question, swapped=False)
-        questions[question.value + SWAPPED_SUFFIX] = jev_question(question, swapped=True)
-    return await jev.decide(
+        questions[question.value] = decision_model_question(question, swapped=False)
+        questions[question.value + SWAPPED_SUFFIX] = decision_model_question(question, swapped=True)
+    return await decision_model.decide(
         connection,
         state=state_of(task, messages, item.turn),
         questions=questions,
@@ -655,8 +655,10 @@ async def _ask(
     )
 
 
-def _rows_of(item: JevItem, decision: jev.JevDecision) -> list[dict[str, Any]]:
-    """Jev 답을 판정 줄들로: 바르게 물은 답 · 거꾸로 물은 답 · '좋은 답'의 확률."""
+def _rows_of(
+    item: DecisionModelItem, decision: decision_model.DecisionModelResult
+) -> list[dict[str, Any]]:
+    """판정 모델 답을 판정 줄들로: 바르게 물은 답 · 거꾸로 물은 답 · '좋은 답'의 확률."""
     rows = []
     for question in item.questions:
         answer = decision.answers.get(question.value)
@@ -668,7 +670,7 @@ def _rows_of(item: JevItem, decision: jev.JevDecision) -> list[dict[str, Any]]:
         rows.append(
             {
                 "run_id": item.run_id,
-                "judge": Judge.JEV.value,
+                "judge": Judge.DECISION_MODEL.value,
                 "rater": decision.model,
                 "question": question.value,
                 "step": item.turn,
@@ -696,7 +698,7 @@ async def _building(db: AsyncSession, *, dataset_id: int) -> Analysis | None:
 
 
 async def _clear(db: AsyncSession, *, analysis_id: int) -> None:
-    """분석의 결과(쌍 · 대조 · Jev 판정)를 지운다. 커밋은 부른 쪽이 한다."""
+    """분석의 결과(쌍 · 대조 · 판정 모델 판정)를 지운다. 커밋은 부른 쪽이 한다."""
     for model in (NearDuplicate, Contamination, Verdict):
         await db.execute(
             delete(model)

@@ -12,13 +12,13 @@ from dent.api import health as health_api
 from dent.main import app
 from dent.system import embedding
 from tests.system.helpers import (
+    DECISION_MODEL_URL,
     EMBEDDING_MODEL,
     EMBEDDING_URL,
-    JEV_URL,
     LLM_KEY,
     LLM_URL,
+    decision_model_transport,
     embedding_transport,
-    jev_transport,
     llm_transport,
     refused_transport,
 )
@@ -27,11 +27,11 @@ API = "/api/v1/connections"
 
 
 def _fake_servers(request: httpx.Request) -> httpx.Response:
-    """주소의 서버 이름으로 가짜 임베딩 · Jev · LLM 서버에 나눠 보낸다. 모르는 서버는 연결 거부."""
+    """주소의 서버 이름으로 가짜 임베딩 · 판정 모델 · LLM 서버에 나눠 보낸다. 모르는 서버는 연결 거부."""
     if request.url.host == "embedding.test":
         return embedding_transport(dim=8).handle_request(request)
-    if request.url.host == "jev.test":
-        return jev_transport().handle_request(request)
+    if request.url.host == "decision_model.test":
+        return decision_model_transport().handle_request(request)
     if request.url.host == "llm.test":
         return llm_transport().handle_request(request)
     return refused_transport().handle_request(request)
@@ -64,7 +64,7 @@ async def test_list_connections_returns_every_role_when_nothing_is_saved(client,
             "updated_at": None,
             "check": None,
         }
-        for role in ("embedding", "jev", "llm", "target")
+        for role in ("embedding", "decision_model", "llm", "target")
     ]
 
 
@@ -85,7 +85,9 @@ async def test_check_connection_tests_without_saving(client, db_session):
 
 async def test_check_connection_reports_refused_connection(client, db_session):
     # 실행
-    response = await client.post(f"{API}/jev/check", json={"base_url": "http://127.0.0.1:8099"})
+    response = await client.post(
+        f"{API}/decision_model/check", json={"base_url": "http://127.0.0.1:8099"}
+    )
 
     # 확인
     assert response.status_code == status.HTTP_200_OK
@@ -94,22 +96,28 @@ async def test_check_connection_reports_refused_connection(client, db_session):
 
 async def test_save_connection_saves_checks_and_lists(client, db_session):
     # 실행
-    response = await client.put(f"{API}/jev", json={"base_url": f"{JEV_URL}/", "model": ""})
+    response = await client.put(
+        f"{API}/decision_model", json={"base_url": f"{DECISION_MODEL_URL}/", "model": ""}
+    )
 
     # 확인
     body = response.json()
     assert response.status_code == status.HTTP_200_OK
-    assert (body["role"], body["base_url"], body["model"]) == ("jev", JEV_URL, None)
+    assert (body["role"], body["base_url"], body["model"]) == (
+        "decision_model",
+        DECISION_MODEL_URL,
+        None,
+    )
     assert body["check"]["ok"] is True
     assert body["check"]["facts"]["device"] == "mps"
     listed = (await client.get(API)).json()
-    assert listed[1]["base_url"] == JEV_URL
+    assert listed[1]["base_url"] == DECISION_MODEL_URL
     assert listed[1]["check"]["ok"] is True
 
 
 async def test_save_connection_returns_422_when_address_is_not_http(client, db_session):
     # 실행
-    response = await client.put(f"{API}/jev", json={"base_url": "127.0.0.1:8010"})
+    response = await client.put(f"{API}/decision_model", json={"base_url": "127.0.0.1:8010"})
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -127,7 +135,7 @@ async def test_save_connection_returns_422_when_embedding_model_is_missing(clien
 
 async def test_save_connection_returns_422_for_unknown_role(client, db_session):
     # 실행
-    response = await client.put(f"{API}/search", json={"base_url": JEV_URL})
+    response = await client.put(f"{API}/search", json={"base_url": DECISION_MODEL_URL})
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -237,7 +245,9 @@ async def test_save_llm_connection_returns_422_without_provider_or_model(client,
 
 async def test_save_connection_ignores_provider_for_other_roles(client, db_session):
     # 실행
-    response = await client.put(f"{API}/jev", json={"base_url": JEV_URL, "provider": "openai"})
+    response = await client.put(
+        f"{API}/decision_model", json={"base_url": DECISION_MODEL_URL, "provider": "openai"}
+    )
 
     # 확인
     assert response.json()["provider"] is None
@@ -263,36 +273,39 @@ async def test_readyz_changes_right_after_saving_and_deleting(client, db_session
 
     # 실행
     await client.put(f"{API}/embedding", json={"base_url": EMBEDDING_URL, "model": EMBEDDING_MODEL})
-    await client.put(f"{API}/jev", json={"base_url": JEV_URL})
+    await client.put(f"{API}/decision_model", json={"base_url": DECISION_MODEL_URL})
     await client.put(f"{API}/llm", json={**LLM, "api_key": LLM_KEY})
     saved = (await client.get("/readyz")).json()["info"]
-    await client.delete(f"{API}/jev")
+    await client.delete(f"{API}/decision_model")
     deleted = (await client.get("/readyz")).json()["info"]
 
     # 확인
-    assert (before["embedding"]["detail"], before["jev"]["detail"]) == ("미연결", "미연결")
+    assert (before["embedding"]["detail"], before["decision_model"]["detail"]) == (
+        "미연결",
+        "미연결",
+    )
     assert saved["embedding"]["ok"] is True
     assert saved["embedding"]["detail"].startswith("연결됨 · 8차원 · ")
-    assert saved["jev"]["detail"].startswith("연결됨 · mps · english,multilingual · ")
+    assert saved["decision_model"]["detail"].startswith("연결됨 · mps · english,multilingual · ")
     assert saved["llm"]["detail"].startswith("연결됨 · test-chat · ")
-    assert deleted["jev"] == {"ok": False, "detail": "미연결"}
+    assert deleted["decision_model"] == {"ok": False, "detail": "미연결"}
     assert deleted["embedding"]["ok"] is True
 
 
 async def test_readyz_reports_failed_saved_connection(client, db_session):
     # 준비
-    await client.put(f"{API}/jev", json={"base_url": "http://127.0.0.1:8099"})
+    await client.put(f"{API}/decision_model", json={"base_url": "http://127.0.0.1:8099"})
 
     # 실행
     response = await client.get("/readyz")
 
     # 확인
-    assert response.json()["info"]["jev"] == {"ok": False, "detail": "실패 · 연결 거부"}
+    assert response.json()["info"]["decision_model"] == {"ok": False, "detail": "실패 · 연결 거부"}
 
 
 async def test_delete_connection_returns_404_when_nothing_is_saved(client, db_session):
     # 실행
-    response = await client.delete(f"{API}/jev")
+    response = await client.delete(f"{API}/decision_model")
 
     # 확인
     assert response.status_code == status.HTTP_404_NOT_FOUND
@@ -301,10 +314,10 @@ async def test_delete_connection_returns_404_when_nothing_is_saved(client, db_se
 
 async def test_delete_connection_returns_204_and_clears_saved_connection(client, db_session):
     # 준비
-    await client.put(f"{API}/jev", json={"base_url": JEV_URL})
+    await client.put(f"{API}/decision_model", json={"base_url": DECISION_MODEL_URL})
 
     # 실행
-    response = await client.delete(f"{API}/jev")
+    response = await client.delete(f"{API}/decision_model")
 
     # 확인
     assert response.status_code == status.HTTP_204_NO_CONTENT
@@ -348,10 +361,10 @@ async def test_delete_connection_returns_409_when_role_uses_embedded_model(
     client, db_session, choose_embedded_models
 ):
     # 준비
-    choose_embedded_models(jev="laya")
+    choose_embedded_models(decision_model="laya")
 
     # 실행
-    response = await client.delete(f"{API}/jev")
+    response = await client.delete(f"{API}/decision_model")
 
     # 확인
     assert response.status_code == status.HTTP_409_CONFLICT

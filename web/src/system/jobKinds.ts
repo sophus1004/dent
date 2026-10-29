@@ -22,7 +22,7 @@ export const JOB_STATUS_NAMES: Record<JobStatus, string> = {
 }
 
 // 외부 서버 역할 이름 (사건의 role)
-export const ROLE_NAMES: Record<string, string> = { embedding: '임베딩', jev: 'Jev', llm: 'LLM' }
+export const ROLE_NAMES: Record<string, string> = { embedding: '임베딩', decision_model: '판정 모델', llm: 'LLM' }
 
 // 끝난 상태 가운데 다시 할 만한 것
 const RETRYABLE_STATUSES: JobStatus[] = ['failed', 'canceled']

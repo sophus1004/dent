@@ -36,7 +36,7 @@ const open = defineModel<boolean>('open', { required: true })
 const FORMATS: { key: ExportFormat; group: string; name: string; columns: string[]; note: string }[] = [
   { key: 'eval_jsonl', group: '평가셋', name: '평가셋 · jsonl', columns: ['task', 'messages', 'gold'], note: '학습 금지 · 다시 재기' },
   { key: 'report_md', group: '평가셋', name: '신뢰도 보고 · md', columns: ['네 수', '질문마다'], note: '채점기를 믿어도 되나' },
-  { key: 'steps_jsonl', group: '채점기 학습', name: '단계 판정 · jsonl', columns: ['state', 'questions', 'answer'], note: 'Jev 모양 판정 모델' },
+  { key: 'steps_jsonl', group: '채점기 학습', name: '단계 판정 · jsonl', columns: ['state', 'questions', 'answer'], note: '판정 모델 학습 모양' },
   { key: 'judge_sft_jsonl', group: '채점기 학습', name: '판정기 SFT · jsonl', columns: ['messages', 'source'], note: '까닭 + 판정 · 생성형' },
   { key: 'agent_sft_jsonl', group: '에이전트 학습', name: '에이전트 SFT · jsonl', columns: ['messages', 'tools'], note: '성공 실행 · TRL SFTTrainer' },
   { key: 'agent_dpo_jsonl', group: '에이전트 학습', name: '단계 쌍 DPO · jsonl', columns: ['prompt', 'chosen', 'rejected'], note: '만든 실패에서 · TRL DPOTrainer' },

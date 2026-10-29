@@ -494,7 +494,7 @@ class JudgmentRead(BaseModel):
 
 
 class RankedDocumentRead(BaseModel):
-    """질의 패널의 판정 · 순위 한 줄: 문서와 그 판정 · 기준 검색 순위 · 유사도 · Jev."""
+    """질의 패널의 판정 · 순위 한 줄: 문서와 그 판정 · 기준 검색 순위 · 유사도 · 판정 모델."""
 
     document: DocumentBriefRead
 
@@ -506,9 +506,9 @@ class RankedDocumentRead(BaseModel):
     rank: int | None
     similarity: float | None
 
-    # 제안(거짓 오답 · 빠진 정답 · 정답 의심)이 있으면 그 종류와 Jev 예 확률
+    # 제안(거짓 오답 · 빠진 정답 · 정답 의심)이 있으면 그 종류와 판정 모델 예 확률
     flag: SuggestionKind | None
-    jev_probability: float | None
+    decision_model_probability: float | None
 
 
 class QueryDetailRead(BaseModel):
@@ -537,7 +537,7 @@ class JudgedQueryRead(BaseModel):
     grade: int | None
     rank: int | None
     similarity: float | None
-    jev_probability: float | None
+    decision_model_probability: float | None
 
 
 class DocumentDetailRead(BaseModel):
@@ -796,7 +796,7 @@ class NegativeScanCellRead(BaseModel):
     rank_from: int
     rank_to: int
     margin: float
-    # Jev에 물은 후보 수 · 그 가운데 Jev 예(거짓 오답) 수 · 문턱을 통과해 남는 오답 수
+    # 판정 모델에 물은 후보 수 · 그 가운데 판정 모델 예(거짓 오답) 수 · 문턱을 통과해 남는 오답 수
     asked: int
     false_negatives: int
     kept: int
@@ -831,7 +831,7 @@ class SuggestionRead(BaseModel):
     grade: int | None
     rank: int
     similarity: float
-    jev_probability: float | None
+    decision_model_probability: float | None
     is_confirmed: bool
     decision: SuggestionDecision | None
 
@@ -945,9 +945,9 @@ class ExportPreviewRead(BaseModel):
     # 오답이 목표보다 적은 학습 질의 수 · 학습 질의 평균 오답 수(풀 전체)
     lacking: int
     average_negatives: float
-    # 교사 점수가 없어 Jev에 물을 판정 수 (교사 점수를 고르면)
+    # 교사 점수가 없어 판정 모델에 물을 판정 수 (교사 점수를 고르면)
     teacher_missing: int
-    # 그 판정을 Jev에 묻는 데 걸릴 어림 시간(초). 가장 최근에 잰 교사 점수 속도로 센다. 잰 적이 없으면 null
+    # 그 판정을 판정 모델에 묻는 데 걸릴 어림 시간(초). 가장 최근에 잰 교사 점수 속도로 센다. 잰 적이 없으면 null
     teacher_seconds: float | None
     # 남은 주의 (검사 이름: 수)
     warnings: dict[str, int]

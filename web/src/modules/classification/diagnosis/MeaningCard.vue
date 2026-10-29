@@ -1,6 +1,6 @@
 <!--
   뜻 검사 카드 (진단 탭, 글자 검사 카드 아래): 뜻 분석 한 번이 만드는 오라벨 의심 · 근접 중복 · 의미 쏠림 세 줄.
-    머리   뜻 검사 · 3종 · ● 임베딩 bge-m3 · 점 1,000 · 만듦 2026-09-25 19:18 · Jev 확인 13 / 16
+    머리   뜻 검사 · 3종 · ● 임베딩 bge-m3 · 점 1,000 · 만듦 2026-09-25 19:18 · 판정 모델 확인 13 / 16
            오른쪽: 등급별 수 · 최신 · [의미 지도 →] · 만들기 칸(MapAction)
     몸     세 줄 (CheckTable). 분석 전이면 흐린 줄(—)
   만들기 칸은 상태마다 [뜻 분석 만들기] · 진행(단계 n / m · 남은 시간 · [취소]) · 분석 이후 변경 · 분석 없음 · 실패와
@@ -44,21 +44,21 @@ const isFresh = computed(
   () => map.value !== null && summary.value !== null && state.value?.outdated !== true && building.value === null,
 )
 
-// Jev 한 조각: 판정했으면 '확인 n / 물은 수', 아니면 상태 낱말
-const jev = computed(() => {
+// 판정 모델 한 조각: 판정했으면 '확인 n / 물은 수', 아니면 상태 낱말
+const decision_model = computed(() => {
   const found = summary.value
   if (!found) return null
-  if (found.jev.status === 'judged') {
-    if (!found.suspects.judged) return { text: 'Jev 후보 없음', detail: null, tone: '' }
+  if (found.decision_model.status === 'judged') {
+    if (!found.suspects.judged) return { text: '판정 모델 후보 없음', detail: null, tone: '' }
     return {
-      text: `Jev 확인 ${fmt(found.suspects.confirmed_open)} / ${fmt(found.suspects.judged)}`,
+      text: `판정 모델 확인 ${fmt(found.suspects.confirmed_open)} / ${fmt(found.suspects.judged)}`,
       detail: null,
       tone: '',
     }
   }
-  if (found.jev.status === 'failed') return { text: 'Jev 실패', detail: found.jev.detail, tone: 'text-danger-ink' }
-  if (found.jev.status === 'canceled') return { text: 'Jev 멈춤', detail: found.jev.detail, tone: '' }
-  return { text: 'Jev 미연결', detail: null, tone: '' }
+  if (found.decision_model.status === 'failed') return { text: '판정 모델 실패', detail: found.decision_model.detail, tone: 'text-danger-ink' }
+  if (found.decision_model.status === 'canceled') return { text: '판정 모델 멈춤', detail: found.decision_model.detail, tone: '' }
+  return { text: '판정 모델 미연결', detail: null, tone: '' }
 })
 </script>
 
@@ -88,15 +88,15 @@ const jev = computed(() => {
         <span class="text-border-strong">·</span>
         <span class="whitespace-nowrap">만듦 <b class="font-semibold text-foreground">{{ dateTimeText(map.finished_at) }}</b></span>
       </template>
-      <template v-if="jev">
+      <template v-if="decision_model">
         <span class="text-border-strong">·</span>
-        <Tooltip v-if="jev.detail">
+        <Tooltip v-if="decision_model.detail">
           <TooltipTrigger as-child>
-            <span class="cursor-default font-semibold whitespace-nowrap" :class="jev.tone" tabindex="0" data-jev>{{ jev.text }}</span>
+            <span class="cursor-default font-semibold whitespace-nowrap" :class="decision_model.tone" tabindex="0" data-decision_model>{{ decision_model.text }}</span>
           </TooltipTrigger>
-          <TooltipContent class="max-w-[320px]">{{ jev.detail }}</TooltipContent>
+          <TooltipContent class="max-w-[320px]">{{ decision_model.detail }}</TooltipContent>
         </Tooltip>
-        <span v-else class="whitespace-nowrap" data-jev>{{ jev.text }}</span>
+        <span v-else class="whitespace-nowrap" data-decision_model>{{ decision_model.text }}</span>
       </template>
     </template>
 

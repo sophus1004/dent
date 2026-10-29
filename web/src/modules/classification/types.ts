@@ -440,11 +440,11 @@ export interface SuspectCounts {
   found: number
   // 아직 판단하지 않은 수
   open: number
-  // 그 가운데 Jev도 확인한 수
+  // 그 가운데 판정 모델도 확인한 수
   confirmed_open: number
   accepted: number
   kept: number
-  // Jev에 물은 수
+  // 판정 모델에 물은 수
   judged: number
   // 문장이 적어(5개 미만) 재지 못한 라벨 수
   unjudged_labels: number
@@ -454,11 +454,11 @@ export interface SuspectCounts {
   open_by_label: Record<string, number>
 }
 
-// 뜻 분석 때의 Jev 판정 상태
-export type JevCheckStatus = 'judged' | 'not_connected' | 'failed' | 'canceled'
+// 뜻 분석 때의 판정 모델 판정 상태
+export type DecisionModelCheckStatus = 'judged' | 'not_connected' | 'failed' | 'canceled'
 
-export interface JevCheck {
-  status: JevCheckStatus
+export interface DecisionModelCheck {
+  status: DecisionModelCheckStatus
   // 낱말로 된 까닭 · 건수. 예: '16건', '미연결'
   detail: string
 }
@@ -486,7 +486,7 @@ export interface MapCheckThresholds {
   near_duplicate_similarity: number
   suspect_label_probability: number
   suspect_suggested_probability: number
-  jev_confirm_label_probability: number
+  decision_model_confirm_label_probability: number
   skew_largest_share: number
   // 오라벨 의심 대기 비율: 이 값 미만 통과, suspect_warn_rate 미만 주의, 그 위 심각
   suspect_good_rate: number
@@ -507,7 +507,7 @@ export interface MapChecksRead {
   thresholds: MapCheckThresholds
   near_duplicates: NearDuplicateCounts
   suspects: SuspectCounts
-  jev: JevCheck
+  decision_model: DecisionModelCheck
   // 쏠림을 잰 라벨들 (이름 순)
   skews: SkewLabel[]
   // 문장이 적어 쏠림을 재지 못한 라벨 수
@@ -565,11 +565,11 @@ export interface SuspectRead {
   // 분류기가 매긴 지금 라벨 · 추천 라벨 확률
   label_probability: number
   suggested_probability: number
-  // Jev가 고른 라벨. 묻지 않았으면 null
-  jev_label: MapLabel | null
-  jev_label_probability: number | null
-  jev_confidence: number | null
-  // Jev도 지금 라벨이 아니라고 봤는지
+  // 판정 모델이 고른 라벨. 묻지 않았으면 null
+  decision_model_label: MapLabel | null
+  decision_model_label_probability: number | null
+  decision_model_confidence: number | null
+  // 판정 모델도 지금 라벨이 아니라고 봤는지
   is_confirmed: boolean
   decision: SuspectDecision | null
   decided_at: string | null
@@ -585,7 +585,7 @@ export interface SuspectPageRead {
 export interface SuspectQuery {
   // 기본 open
   decision?: SuspectDecisionFilter
-  // Jev 확인만
+  // 판정 모델 확인만
   confirmed?: boolean
   // 1~200, 기본 50
   limit?: number
@@ -804,8 +804,8 @@ export interface ModelRowRead {
   predicted: string | null
   predicted_prob: number
   label_prob: number
-  jev_label: string | null
-  jev_prob: number | null
+  decision_model_label: string | null
+  decision_model_prob: number | null
   bucket: ModelBucket | null
   correct: boolean
 }

@@ -5,6 +5,9 @@ import io
 from pathlib import Path
 
 import pytest
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
 from dent import launcher, supervisor
@@ -29,6 +32,17 @@ def _settings(tmp_path: Path) -> Settings:
     return Settings(_env_file=None, storage_dir=tmp_path, port=8100)
 
 
+def _keys(text: str, action):  # type: ignore[no-untyped-def]
+    """키를 흘려 넣고 action(고르기)을 돌린다."""
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        pipe.send_text(text)
+        return action()
+
+
+# 화살표 위 · 아래 · Enter
+UP, DOWN, ENTER = "\x1b[A", "\x1b[B", "\r"
+
+
 def test_choose_models_without_asking_puts_up_nothing_before_first_choice(tmp_path: Path):
     # 준비
     term, buffer = _terminal()
@@ -42,11 +56,11 @@ def test_choose_models_without_asking_puts_up_nothing_before_first_choice(tmp_pa
 
 
 def test_choose_models_without_asking_uses_last_choice(tmp_path: Path):
-    # 준비: 지난번에 임베딩은 GPU 0, Jev는 올리지 않음
+    # 준비: 지난번에 임베딩은 GPU 0, 판정 모델은 올리지 않음
     settings = _settings(tmp_path)
     embedding = ModelChoice(ConnectionRole.EMBEDDING, device="cuda:0")
     embedded_models.save_choices(
-        settings, {ConnectionRole.EMBEDDING: embedding, ConnectionRole.JEV: None}
+        settings, {ConnectionRole.EMBEDDING: embedding, ConnectionRole.DECISION_MODEL: None}
     )
     term, buffer = _terminal()
 
@@ -56,7 +70,48 @@ def test_choose_models_without_asking_uses_last_choice(tmp_path: Path):
     # 확인
     assert choices == [embedding]
     assert "임베딩 · bge-m3 → GPU 0 · RTX 4090 · 받기 · 2.1 GB · 지난번" in buffer.getvalue()
-    assert "Jev · laya → 올리지 않음 · 지난번" in buffer.getvalue()
+    assert "판정 모델 → 올리지 않음 · 지난번" in buffer.getvalue()
+
+
+def test_ask_role_picks_decision_model_and_shows_its_license(tmp_path: Path):
+    # 준비: 처음 고르기라 올릴 곳은 '올리지 않음'에 있다
+    term, buffer = _terminal()
+
+    # 실행: CPU · d1-2B · 받기
+    choice = _keys(
+        UP + ENTER + DOWN + ENTER + ENTER,
+        lambda: launcher._ask_role(
+            _settings(tmp_path), term, ConnectionRole.DECISION_MODEL, last={}, found=[CPU]
+        ),
+    )
+
+    # 확인: 받기 전에 라이선스의 제한이 보인다
+    assert choice == ModelChoice(ConnectionRole.DECISION_MODEL, device="cpu", key="d1-2b")
+    assert (
+        "판정 모델 · 모델 → d1-2B · LFM Open License v1.0(연매출 1천만 달러 이상 기업은 상업 사용 불가)"
+        in (buffer.getvalue())
+    )
+
+
+def test_ask_role_starts_model_at_last_choice(tmp_path: Path):
+    # 준비: 지난번에 d1-2B를 골랐다
+    last = {
+        ConnectionRole.DECISION_MODEL: ModelChoice(
+            ConnectionRole.DECISION_MODEL, device="cpu", key="d1-2b"
+        )
+    }
+    term, _buffer = _terminal()
+
+    # 실행: Enter만 세 번
+    choice = _keys(
+        ENTER * 3,
+        lambda: launcher._ask_role(
+            _settings(tmp_path), term, ConnectionRole.DECISION_MODEL, last=last, found=[CPU]
+        ),
+    )
+
+    # 확인
+    assert choice == ModelChoice(ConnectionRole.DECISION_MODEL, device="cpu", key="d1-2b")
 
 
 def test_choose_models_skips_device_that_is_gone(tmp_path: Path):
@@ -235,14 +290,14 @@ def test_model_status_reads_readyz_rows():
     ) == ("임베딩 · 내장", "mps · 준비됨")
     assert launcher._model_status(
         {
-            "role": "jev",
+            "role": "decision_model",
             "embedded": "laya",
             "state": "downloading",
             "device": None,
             "done_bytes": 1024**3,
             "total_bytes": 2 * 1024**3,
         }
-    ) == ("Jev · 내장", "받는 중 50% · 1.0 GB / 2.0 GB")
+    ) == ("판정 모델 · 내장", "받는 중 50% · 1.0 GB / 2.0 GB")
     assert launcher._model_status({"role": "llm", "embedded": None, "state": "off"}) == (
         "LLM",
         "미연결",

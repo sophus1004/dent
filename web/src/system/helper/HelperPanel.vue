@@ -1,16 +1,16 @@
 <!--
   도우미 창: 데이터셋 화면 오른쪽에 붙는다(상단 바 [도우미] · ⌘J).
-  도우미는 채팅이 아니다. 진단을 읽고, 스스로 묻고 답하며, 규칙 · Jev · LLM으로 데이터를 고친다. 이 창은 그 일을 실시간으로 보인다.
+  도우미는 채팅이 아니다. 진단을 읽고, 스스로 묻고 답하며, 규칙 · 판정 모델 · LLM으로 데이터를 고친다. 이 창은 그 일을 실시간으로 보인다.
     머리     도우미 · 상태(돌리는 중 n/7 · 허락 기다림 · 끝남 · 막힘 · 멈춤 · 실패) · [멈추기] 또는 [시작] · 닫기
              막힘 = 문에 걸림: 앞 단계에 심각이 남아 허락 · 다음 흐름으로 가지 않았다(그 단계는 빨강 막힘, 남은 문제 카드)
-             바꿈 · 보류 · LLM 토큰 · Jev · 걸린 시간 · 모델
+             바꿈 · 보류 · LLM 토큰 · 판정 모델 · 걸린 시간 · 모델
     진행 점  0~7 (끝남 ✓ · 지금 보라 · 허락 호박 · 막힘 빨강)
-    단계     한 줄: 상태 · 번호 · 이름 · 사실(바꿈 · 보류 · 유지 · 규칙/Jev/LLM · 시간) · 처음 → 지금
+    단계     한 줄: 상태 · 번호 · 이름 · 사실(바꿈 · 보류 · 유지 · 규칙/판정 모델/LLM · 시간) · 처음 → 지금
              지금 단계와 허락 단계는 펼쳐 에이전트의 말과 카드를 보인다. 끝난 단계는 눌러서 다시 본다.
     보고     실행 끝(과 AI로 고치기 끝)의 보고 카드. 끝난 뒤에는 가장 최근 보고를 펼친다.
     남은 것  끝난 뒤 단계 줄 아래(HelperLeft): 세 상자 · 고른 것을 [AI로 고치기] → 같은 실행에 'AI로 고치기' 무리가 붙는다
     바닥     바뀐 것 n · [이번 실행 전부 되돌리기] (도는 중에는 막힘)
-  처음(실행 없음)에는 한 번 실행의 단계와 필요한 연결(LLM · Jev), [시작]을 보인다. 모듈이 실행 설정 카드(api.settingsCard)를 주면 처음에는 그 카드와 [시작], 단계 옆에 그 단계의 값을 보인다.
+  처음(실행 없음)에는 한 번 실행의 단계와 필요한 연결(LLM · 판정 모델), [시작]을 보인다. 모듈이 실행 설정 카드(api.settingsCard)를 주면 처음에는 그 카드와 [시작], 단계 옆에 그 단계의 값을 보인다.
   끝난 뒤에는 머리의 [설정] · 허락 카드의 [설정]으로 카드를 다시 연다(도는 동안은 닫는다).
   단계에 무리(stage)가 있으면 무리 머리 줄을 넣고, 무리 안 단계가 모두 끝나면 '끝 · 바꿈 n' 한 줄로 접는다(누르면 펼침).
   상태 읽기와 1초마다 이어 읽기는 useHelper가 한다. 시작 · 되돌리기 · 허락은 모듈이 api로 넘긴다(모든 모듈이 같이 쓴다).
@@ -247,7 +247,7 @@ onBeforeUnmount(() => clearInterval(clock))
 const llmConnected = computed(() => isConnected('llm'))
 // 시작에 필요한 연결이 있는지 (LLM이 필요 없는 도우미는 늘 있다)
 const canStartConnected = computed(() => props.api.needsLlm === false || llmConnected.value)
-const jevConnected = computed(() => isConnected('jev'))
+const decisionModelConnected = computed(() => isConnected('decision_model'))
 // 문에 걸려 끝난 실행 (AI로 고치기를 붙여 끝나면 까닭이 지워져 끝남으로 돌아간다)
 const isBlocked = computed(
   () => run.value?.status === 'done' && Boolean(run.value.error) && run.value.steps.some((step) => step.status === 'blocked'),
@@ -335,7 +335,7 @@ function dotTone(step: HelperStep): string {
   return 'bg-muted text-muted-foreground'
 }
 
-// 단계 사실 칩 (바꿈 · 보류 · 유지 · 규칙 · Jev · LLM · 시간)
+// 단계 사실 칩 (바꿈 · 보류 · 유지 · 규칙 · 판정 모델 · LLM · 시간)
 function factChips(step: HelperStep): { key: string; icon?: LucideIcon; text: string; tone?: string }[] {
   const facts = step.facts ?? {}
   const chips = []
@@ -352,7 +352,7 @@ function factChips(step: HelperStep): { key: string; icon?: LucideIcon; text: st
   if (facts.held) chips.push({ key: 'held', icon: Hand, text: fmt(Number(facts.held)), tone: 'text-warning-ink bg-warning/12' })
   if (facts.kept) chips.push({ key: 'kept', icon: Pin, text: fmt(Number(facts.kept)) })
   if (facts.rule) chips.push({ key: 'rule', text: '규칙' })
-  if (facts.jev) chips.push({ key: 'jev', text: `Jev ${fmt(Number(facts.jev))}` })
+  if (facts.decision_model) chips.push({ key: 'decision_model', text: `판정 모델 ${fmt(Number(facts.decision_model))}` })
   if (facts.llm) chips.push({ key: 'llm', text: `LLM ${fmt(Number(facts.llm))}` })
   if (facts.time) chips.push({ key: 'time', text: String(facts.time), tone: 'bg-transparent font-medium text-subtle-foreground' })
   return chips
@@ -517,7 +517,7 @@ function deltaGrade(step: HelperStep): Grade {
         <span class="inline-flex items-center gap-1"><Pencil class="size-3" />바꿈 <b class="font-semibold text-foreground">{{ fmt(run.changed) }}</b></span>
         <span class="inline-flex items-center gap-1"><Hand class="size-3" />보류 <b class="font-semibold" :class="run.held ? 'text-warning-ink' : 'text-foreground'">{{ fmt(run.held) }}</b></span>
         <span>LLM <b class="font-semibold text-foreground">{{ fmt(run.llm_tokens) }}</b></span>
-        <span>Jev <b class="font-semibold text-foreground">{{ fmt(run.jev_calls) }}</b></span>
+        <span>판정 모델 <b class="font-semibold text-foreground">{{ fmt(run.decision_model_calls) }}</b></span>
         <span class="tabular-nums">{{ elapsed }}</span>
         <span class="ml-auto truncate font-mono text-[11px]" :title="run.model ?? ''">{{ run.model }}</span>
       </div>
@@ -578,16 +578,16 @@ function deltaGrade(step: HelperStep): Grade {
         />
         <dl class="m-0 grid grid-cols-[52px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-ui">
           <dt class="text-muted-foreground">하는 일</dt>
-          <dd class="m-0">{{ api.intro?.does ?? '진단 읽기 → 규칙 · Jev · LLM으로 고치기' }}</dd>
+          <dd class="m-0">{{ api.intro?.does ?? '진단 읽기 → 규칙 · 판정 모델 · LLM으로 고치기' }}</dd>
           <dt class="text-muted-foreground">반영</dt>
           <dd class="m-0">{{ api.intro?.applies ?? '바로 · 단계마다 되돌리기 · 영구 삭제 없음' }}</dd>
           <dt class="text-muted-foreground">연결</dt>
           <dd class="m-0 flex items-center gap-3">
-            <span v-if="(api.intro?.connections ?? ['llm', 'jev']).includes('llm')" class="inline-flex items-center gap-1.5">
+            <span v-if="(api.intro?.connections ?? ['llm', 'decision_model']).includes('llm')" class="inline-flex items-center gap-1.5">
               <span class="size-1.5 rounded-full" :class="llmConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'" />LLM
             </span>
-            <span v-if="(api.intro?.connections ?? ['llm', 'jev']).includes('jev')" class="inline-flex items-center gap-1.5">
-              <span class="size-1.5 rounded-full" :class="jevConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'" />Jev
+            <span v-if="(api.intro?.connections ?? ['llm', 'decision_model']).includes('decision_model')" class="inline-flex items-center gap-1.5">
+              <span class="size-1.5 rounded-full" :class="decisionModelConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'" />판정 모델
             </span>
           </dd>
         </dl>

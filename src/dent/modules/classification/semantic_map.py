@@ -8,7 +8,7 @@
 2. 좌표: 서로 다른 문장의 벡터를 읽어 UMAP으로 2차원에 놓는다(system.projection). 몇 분 걸릴 수 있어
    따로 된 스레드에서 돌린다(작업 실행기가 종료하라는 신호를 계속 받을 수 있게).
 3. 분석: 같은 벡터로 근접 중복 · 오라벨 의심 · 의미 쏠림을 계산한다(스레드에서, semantic_checks.analyze).
-4. Jev 판정: 오라벨 의심 후보를 Jev에 한 번 더 묻는다. Jev가 없거나 실패하면 판정 없이 상태만 적고 이어 간다.
+4. 판정 모델 판정: 오라벨 의심 후보를 판정 모델에 한 번 더 묻는다. 판정 모델이 없거나 실패하면 판정 없이 상태만 적고 이어 간다.
 5. 저장: 휴지통 밖 문장마다 점 하나를 적고, 근접 중복 쌍 · 오라벨 의심과 요약(checks)을 적는다.
 끝나면 이 데이터셋의 다른 지도(앞의 지도, 실패 · 취소한 시도)를 지운다. 다 만든 지도는 데이터셋마다 하나다.
 실패하면 지도는 '실패'가 되고 앞의 지도는 그대로 남는다.
@@ -60,7 +60,7 @@ from dent.modules.classification.models import (
     Record,
 )
 from dent.modules.classification.schemas import MapLabelRead, MapPointsRead
-from dent.system import connections, embedding, jev, jobs, projection
+from dent.system import connections, decision_model, embedding, jobs, projection
 from dent.system.db import flush_or_conflict
 from dent.system.exceptions import (
     ConflictError,
@@ -74,15 +74,15 @@ from dent.system.text import normalize_text
 # 의미 지도 작업의 종류. 작업 실행기는 (모듈 이름, MAP_JOB_KIND)로 처리 함수를 찾는다.
 MAP_JOB_KIND = "map"
 
-# 작업 단계 이름 (작업 result의 phase). 화면은 임베딩 n / m · 좌표 계산 · 분석 · Jev 판정 n / m · 저장으로 보인다.
+# 작업 단계 이름 (작업 result의 phase). 화면은 임베딩 n / m · 좌표 계산 · 분석 · 판정 모델 판정 n / m · 저장으로 보인다.
 PHASE_EMBEDDING = "embedding"
 PHASE_PROJECTING = "projecting"
 PHASE_ANALYZING = "analyzing"
 PHASE_JUDGING = "judging"
 PHASE_SAVING = "saving"
 
-# Jev 판정을 이만큼 할 때마다 진행률을 적고 멈추라고 했는지 본다(laya 1건 30~60ms면 1~2초마다).
-JEV_PROGRESS_EVERY = 20
+# 판정 모델 판정을 이만큼 할 때마다 진행률을 적고 멈추라고 했는지 본다(laya 1건 30~60ms면 1~2초마다).
+DECISION_MODEL_PROGRESS_EVERY = 20
 
 # 임베딩 단계에서 한 번에 계산하고 저장하는 문장 수. 요청 묶음(128) × 동시 요청(4)만큼 보내고,
 # 끝날 때마다 저장 · 진행률 · 멈춤 확인을 한다(초당 60여 문장이면 8초쯤마다).
@@ -263,12 +263,12 @@ async def build_map(
     map_id: int,
     job_id: int,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """뜻 분석 하나(지도 포함)를 처음부터 끝까지 만든다. 멈추라고 하면 멈춘 것으로 끝낸다.
 
     임베딩이 끊겼거나 서버가 안 되면 도메인 예외를 낸다(부른 쪽이 fail_map으로 실패 처리한다).
-    transport · jev_transport는 테스트가 임베딩 · Jev 서버 대신 가짜 응답을 줄 때만.
+    transport · decision_model_transport는 테스트가 임베딩 · 판정 모델 서버 대신 가짜 응답을 줄 때만.
     """
     map_row = await _get_map(db, map_id=map_id)
     dataset_id = map_row.dataset_id
@@ -343,7 +343,7 @@ async def build_map(
     if await _stop_if_canceled(db, map_row=map_row, job_id=job_id):
         return
 
-    # 4. Jev 판정: 오라벨 의심 후보만
+    # 4. 판정 모델 판정: 오라벨 의심 후보만
     judge_started = time.perf_counter()
     judged = await _judge_suspects(
         db,
@@ -351,11 +351,11 @@ async def build_map(
         job_id=job_id,
         text_hashes=text_hashes,
         findings=findings,
-        transport=jev_transport,
+        transport=decision_model_transport,
     )
     if judged is None:
         return
-    verdicts, jev_state = judged
+    verdicts, decision_model_state = judged
     judge_seconds = time.perf_counter() - judge_started
 
     # 5. 저장. 다시 도는 작업이면 이 지도에 앞서 적은 것을 비우고 처음부터 적는다.
@@ -397,7 +397,7 @@ async def build_map(
         facts=facts,
         findings=findings,
         verdicts=verdicts,
-        jev_state=jev_state,
+        decision_model_state=decision_model_state,
         example_texts=example_texts,
     )
 
@@ -505,23 +505,23 @@ async def _judge_suspects(
     text_hashes: Sequence[str],
     findings: semantic_checks.Findings,
     transport: httpx.AsyncBaseTransport | None,
-) -> tuple[dict[int, semantic_checks.JevVerdict], dict[str, str]] | None:
-    """오라벨 의심 후보를 Jev에 묻고 (문장 자리 → 판정, Jev 상태)를 돌려준다. 멈추라고 했으면 None.
+) -> tuple[dict[int, semantic_checks.DecisionModelVerdict], dict[str, str]] | None:
+    """오라벨 의심 후보를 판정 모델에 묻고 (문장 자리 → 판정, 판정 모델 상태)를 돌려준다. 멈추라고 했으면 None.
 
-    Jev가 없거나 판정이 실패하면 거기까지의 판정과 그 상태를 돌려준다(뜻 분석은 이어 간다).
-    가장 의심스러운 것부터 MAX_JEV_JUDGMENTS건까지만 묻는다.
+    판정 모델이 없거나 판정이 실패하면 거기까지의 판정과 그 상태를 돌려준다(뜻 분석은 이어 간다).
+    가장 의심스러운 것부터 MAX_DECISION_MODEL_JUDGMENTS건까지만 묻는다.
     """
-    candidates = findings.suspects[: semantic_checks.MAX_JEV_JUDGMENTS]
+    candidates = findings.suspects[: semantic_checks.MAX_DECISION_MODEL_JUDGMENTS]
     if not candidates:
-        return {}, {"status": semantic_checks.JEV_JUDGED, "detail": "후보 없음"}
-    connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+        return {}, {"status": semantic_checks.DECISION_MODEL_JUDGED, "detail": "후보 없음"}
+    connection = await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL)
     if connection is None:
-        return {}, {"status": semantic_checks.JEV_NOT_CONNECTED, "detail": "미연결"}
+        return {}, {"status": semantic_checks.DECISION_MODEL_NOT_CONNECTED, "detail": "미연결"}
     await jobs.add_event(
         db,
         job_id=job_id,
         event_type=jobs.EVENT_CONNECTION,
-        role=ConnectionRole.JEV.value,
+        role=ConnectionRole.DECISION_MODEL.value,
         base_url=connection.base_url,
         model=connection.model,
     )
@@ -534,24 +534,27 @@ async def _judge_suspects(
             .order_by(Label.name, Label.id)
         )
     )
-    questions = semantic_checks.jev_questions(labels)
+    questions = semantic_checks.decision_model_questions(labels)
     texts = await _texts_for(
         db,
         dataset_id=map_row.dataset_id,
         text_hashes=tuple(text_hashes[suspect.index] for suspect in candidates),
     )
-    verdicts: dict[int, semantic_checks.JevVerdict] = {}
+    verdicts: dict[int, semantic_checks.DecisionModelVerdict] = {}
     for done, (suspect, text) in enumerate(zip(candidates, texts, strict=True), start=1):
         try:
-            decision = await jev.decide(
+            decision = await decision_model.decide(
                 connection, state={"text": text}, questions=questions, transport=transport
             )
         except ExternalServiceError as error:
-            return verdicts, {"status": semantic_checks.JEV_FAILED, "detail": error.message}
+            return verdicts, {
+                "status": semantic_checks.DECISION_MODEL_FAILED,
+                "detail": error.message,
+            }
         verdicts[suspect.index] = semantic_checks.read_verdict(
             decision, labels=labels, label_id=suspect.label_id
         )
-        is_checkpoint = done % JEV_PROGRESS_EVERY == 0 or done == len(candidates)
+        is_checkpoint = done % DECISION_MODEL_PROGRESS_EVERY == 0 or done == len(candidates)
         if is_checkpoint:
             await jobs.set_progress(db, job_id=job_id, done=done, total=len(candidates))
             await db.commit()
@@ -559,9 +562,9 @@ async def _judge_suspects(
                 return None
     is_capped = len(findings.suspects) > len(candidates)
     detail = f"{len(verdicts)}건" + (
-        f" · 상한 {semantic_checks.MAX_JEV_JUDGMENTS}" if is_capped else ""
+        f" · 상한 {semantic_checks.MAX_DECISION_MODEL_JUDGMENTS}" if is_capped else ""
     )
-    return verdicts, {"status": semantic_checks.JEV_JUDGED, "detail": detail}
+    return verdicts, {"status": semantic_checks.DECISION_MODEL_JUDGED, "detail": detail}
 
 
 async def _unique_hashes(db: AsyncSession, *, dataset_id: int) -> list[str]:

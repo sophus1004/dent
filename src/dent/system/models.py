@@ -6,7 +6,7 @@
 - system_files: 올린 파일 목록
 - system_datasets: 데이터셋 목록 (모든 모듈)
 - system_imports: 가져오기 기록 (모든 모듈)
-- system_connections: 외부 모델 서버 연결 (임베딩 · Jev · LLM). 화면의 연결 설정에서 저장한다
+- system_connections: 외부 모델 서버 연결 (임베딩 · 판정 모델 · LLM). 화면의 연결 설정에서 저장한다
 - system_helper_runs: LLM 도우미 실행 한 번 (단계 · 쓴 토큰 · 바꾼 수 · 허락을 묻는 계획)
 - system_helper_events: 도우미 실행의 사건 기록 (에이전트의 말 · 도구 카드 · 결과). 화면이 이어 읽는다
 - system_exports: 내보낸 파일 (모듈이 모양을 정해 쓰고, 시스템이 보관 · 내려받기 · 정리를 한다)
@@ -120,7 +120,7 @@ class ConnectionRole(StrEnum):
     """외부 모델 서버의 역할. 역할마다 연결은 하나다."""
 
     EMBEDDING = "embedding"
-    JEV = "jev"
+    DECISION_MODEL = "decision_model"
     LLM = "llm"
     # 학습할 모델 (선택): LLM과 같은 방식(공급자 · 주소 · 키 · 모델)으로 붙고, 비교 만들기의 응답을 쓴다
     # (학습할 모델이 직접 쓴 응답으로 선호 쌍을 만들게, on-policy).
@@ -165,8 +165,8 @@ class HelperEventKind(StrEnum):
 
     # 에이전트의 말 (스스로 묻는 말은 payload.ask)
     SAY = "say"
-    # Jev 판정 표
-    JEV = "jev"
+    # 판정 모델 판정 표
+    DECISION_MODEL = "decision_model"
     # LLM이 직접 본 문장과 판단
     LLM = "llm"
     # 데이터를 바꿈 (되돌리기 단위)
@@ -487,13 +487,13 @@ class Connection(Base):
         CheckConstraint(check_in("provider", LlmProvider), name="provider"),
     )
 
-    # 역할: embedding · jev · llm. 역할마다 하나라서 이것이 번호다.
+    # 역할: embedding · decision_model · llm. 역할마다 하나라서 이것이 번호다.
     role: Mapped[str] = mapped_column(Text, primary_key=True)
 
     # 서버 주소. http:// 또는 https://로 시작하고 끝에 /가 없다. 예: http://127.0.0.1:8010
     base_url: Mapped[str] = mapped_column(Text)
 
-    # 모델 이름. 비어 있으면 서버가 고른다(Jev는 자동 고르기).
+    # 모델 이름. 비어 있으면 서버가 고른다(판정 모델은 자동 고르기).
     model: Mapped[str | None] = mapped_column(Text)
 
     # LLM 공급자 (openai · vllm · anthropic · google · xai). LLM이 아니면 null
@@ -509,7 +509,7 @@ class Connection(Base):
 
 
 class HelperRun(Base):
-    """LLM 도우미 실행 한 번: 진단을 읽고 단계마다 규칙 · Jev · LLM으로 데이터를 고친다.
+    """LLM 도우미 실행 한 번: 진단을 읽고 단계마다 규칙 · 판정 모델 · LLM으로 데이터를 고친다.
 
     무엇을 어떻게 고치는지는 모듈이 정하고(단계 · 도구), 이 줄에는 모든 모듈이 같이 쓰는 진행 · 사용량만 둔다.
     바꾼 데이터의 전 · 후(되돌리기)는 모듈이 자기 표에 적는다.
@@ -561,9 +561,9 @@ class HelperRun(Base):
     # 쓴 LLM 모델 이름 (시작할 때의 연결)
     model: Mapped[str | None] = mapped_column(Text)
 
-    # 쓴 LLM 토큰 (입력 + 출력), Jev에 물은 수, 바꾼 문장 수, 사람에게 넘긴 수
+    # 쓴 LLM 토큰 (입력 + 출력), 판정 모델에 물은 수, 바꾼 문장 수, 사람에게 넘긴 수
     llm_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
-    jev_calls: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    decision_model_calls: Mapped[int] = mapped_column(BigInteger, server_default="0")
     changed: Mapped[int] = mapped_column(BigInteger, server_default="0")
     held: Mapped[int] = mapped_column(BigInteger, server_default="0")
 
@@ -598,7 +598,7 @@ class HelperEvent(Base):
     # 단계 번호 (0 = 계획)
     step: Mapped[int] = mapped_column(Integer)
 
-    # 종류: say · jev · llm · change · result · hold · permission · notice
+    # 종류: say · decision_model · llm · change · result · hold · permission · notice
     kind: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
 
     # 종류마다 다른 내용 (화면이 그대로 그린다). 예: say {"text", "ask"}, change {"action", "count", "tool"}

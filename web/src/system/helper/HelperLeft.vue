@@ -58,7 +58,7 @@ const badCount = computed(() => (items.value ?? []).filter((item) => item.grade 
 const warnCount = computed(() => (items.value ?? []).filter((item) => item.grade === 'warn').length)
 const chosen = computed(() => (items.value ?? []).filter((item) => picked.value.has(item.key)))
 const tokens = computed(() => chosen.value.reduce((sum, item) => sum + item.tokens, 0))
-const jevCalls = computed(() => chosen.value.reduce((sum, item) => sum + item.jev, 0))
+const decisionModelCalls = computed(() => chosen.value.reduce((sum, item) => sum + item.decision_model, 0))
 
 async function load(): Promise<void> {
   controller?.abort()
@@ -117,7 +117,7 @@ function fix(): void {
 function costText(item: HelperLeftItem): string {
   const parts = []
   if (item.tokens) parts.push(`LLM 약 ${fmt(item.tokens)}토큰`)
-  if (item.jev) parts.push(`Jev ${fmt(item.jev)}`)
+  if (item.decision_model) parts.push(`판정 모델 ${fmt(item.decision_model)}`)
   return parts.length ? parts.join(' · ') : '규칙'
 }
 
@@ -276,7 +276,7 @@ const BOXES = [
       <b class="font-semibold" :class="chosen.length ? 'text-accent-foreground' : 'text-muted-foreground'">고름 {{ fmt(chosen.length) }}</b>
       <span class="text-meta text-muted-foreground tabular-nums">
         <template v-if="chosen.length">
-          LLM 약 {{ fmt(tokens) }}토큰<template v-if="jevCalls"> · Jev {{ fmt(jevCalls) }}</template>
+          LLM 약 {{ fmt(tokens) }}토큰<template v-if="decisionModelCalls"> · 판정 모델 {{ fmt(decisionModelCalls) }}</template>
         </template>
         <template v-else>—</template>
       </span>

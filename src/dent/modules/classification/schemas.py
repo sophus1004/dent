@@ -739,7 +739,7 @@ class SuspectCountsRead(BaseModel):
     # 아직 판단하지 않은 수
     open: int
 
-    # 그 가운데 Jev도 확인한 수
+    # 그 가운데 판정 모델도 확인한 수
     confirmed_open: int
 
     # 수락한 수
@@ -748,7 +748,7 @@ class SuspectCountsRead(BaseModel):
     # 유지한 수
     kept: int
 
-    # Jev에 물은 수
+    # 판정 모델에 물은 수
     judged: int
 
     # 문장이 적어(5개 미만) 재지 못한 라벨 수
@@ -761,8 +761,8 @@ class SuspectCountsRead(BaseModel):
     open_by_label: dict[int, int]
 
 
-class JevCheckRead(BaseModel):
-    """뜻 분석 때의 Jev 판정 상태."""
+class DecisionModelCheckRead(BaseModel):
+    """뜻 분석 때의 판정 모델 판정 상태."""
 
     # judged(물음) · not_connected(미연결) · failed(실패) · canceled(멈춤)
     status: str
@@ -821,7 +821,7 @@ class MapChecksRead(BaseModel):
 
     suspects: SuspectCountsRead
 
-    jev: JevCheckRead
+    decision_model: DecisionModelCheckRead
 
     # 쏠림을 잰 라벨들 (이름 순)
     skews: list[SkewLabelRead]
@@ -921,14 +921,14 @@ class SuspectRead(BaseModel):
     label_probability: float
     suggested_probability: float
 
-    # Jev가 고른 라벨. 묻지 않았으면 null
-    jev_label: MapLabelRead | None
+    # 판정 모델이 고른 라벨. 묻지 않았으면 null
+    decision_model_label: MapLabelRead | None
 
-    # Jev가 매긴 지금 라벨 확률과 확신도
-    jev_label_probability: float | None
-    jev_confidence: float | None
+    # 판정 모델이 매긴 지금 라벨 확률과 확신도
+    decision_model_label_probability: float | None
+    decision_model_confidence: float | None
 
-    # Jev도 지금 라벨이 아니라고 봤는지
+    # 판정 모델도 지금 라벨이 아니라고 봤는지
     is_confirmed: bool
 
     # 사람의 판단: accepted · kept. 아직이면 null
@@ -1317,9 +1317,9 @@ class ModelRowRead(BaseModel):
     predicted_prob: float
     label_prob: float
 
-    # Jev가 고른 라벨과 확률 (물어본 문장만)
-    jev_label: str | None
-    jev_prob: float | None
+    # 판정 모델이 고른 라벨과 확률 (물어본 문장만)
+    decision_model_label: str | None
+    decision_model_prob: float | None
 
     # 틀린 문장의 칸. 맞혔거나 평가셋이면 null
     bucket: ModelBucketName | None

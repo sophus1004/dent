@@ -1,4 +1,4 @@
-"""생성 LLM 도우미 테스트: 규칙 먼저 · Jev가 괜찮다고 본 것 그대로 두기 · 남은 애매한 것만 LLM · 문(심각이 남으면 막힘) ·
+"""생성 LLM 도우미 테스트: 규칙 먼저 · 판정 모델이 괜찮다고 본 것 그대로 두기 · 남은 애매한 것만 LLM · 문(심각이 남으면 막힘) ·
 보고 · 남은 것 · AI로 고치기(다시 쓰기) · 되돌리기(카드 · 실행)."""
 
 import json
@@ -156,7 +156,7 @@ async def _dataset(db_session, rows: list[list[dict[str, str]]] = MESSY) -> int:
 
 async def _run_queued(db_session, dataset_id: int, *, llm: httpx.MockTransport) -> None:
     """작업 실행기처럼 이 데이터셋의 대기 작업을 넣은 순서대로 돌린다(뜻 분석 → 도우미)."""
-    jev = judge_transport()
+    decision_model = judge_transport()
     while True:
         job = await db_session.scalar(
             select(Job)
@@ -167,9 +167,11 @@ async def _run_queued(db_session, dataset_id: int, *, llm: httpx.MockTransport) 
         if job is None:
             return
         if job.kind == "analysis":
-            await run_analysis_job(job, transport=topic_transport(), jev_transport=jev)
+            await run_analysis_job(
+                job, transport=topic_transport(), decision_model_transport=decision_model
+            )
         else:
-            await run_helper_job(job, transport=llm, jev_transport=jev)
+            await run_helper_job(job, transport=llm, decision_model_transport=decision_model)
         db_session.expire_all()
 
 
@@ -196,7 +198,7 @@ async def test_helper_runs_rules_first_then_llm_and_reports(client, db_session):
         )
     ]
 
-    # 확인: 지시 단계는 규칙으로 풀리고, 거절은 Jev가 괜찮다고 봐 그대로 두고, 짧은 응답은 LLM이 빼고,
+    # 확인: 지시 단계는 규칙으로 풀리고, 거절은 판정 모델이 괜찮다고 봐 그대로 두고, 짧은 응답은 LLM이 빼고,
     # 지시 불일치는 LLM이 대화마다 판정해 엉뚱한 답을 뺀다. 잘린 응답은 실행 안에서 다시 쓰지 않아 남은 것으로 간다.
     assert started.status_code == status.HTTP_201_CREATED
     assert state["run"]["status"] == "done"
@@ -206,7 +208,7 @@ async def test_helper_runs_rules_first_then_llm_and_reports(client, db_session):
     assert {item["key"]: item["group"] for item in left}["truncated"] == "ai"
     assert "report" in kinds
     assert state["run"]["held"] == 0
-    # 판정에는 Jev의 점수 · 판단을 보이지 않는다(보이면 LLM이 끌려 맞는 답을 뺐다).
+    # 판정에는 판정 모델의 점수 · 판단을 보이지 않는다(보이면 LLM이 끌려 맞는 답을 뺐다).
     judged = [
         body
         for body in llm.requests
@@ -215,7 +217,7 @@ async def test_helper_runs_rules_first_then_llm_and_reports(client, db_session):
     ]
     assert len(judged) >= 2
     for body in judged:
-        assert "Jev" not in body["messages"][0]["content"] + body["messages"][1]["content"]
+        assert "판정 모델" not in body["messages"][0]["content"] + body["messages"][1]["content"]
         assert "의심" not in body["messages"][1]["content"]
     # 보고를 두 줄로 말하게 할 때 처음 · 끝을 더하지 않게 '처음 → 끝' 글로 준다.
     report_request = next(
@@ -252,7 +254,7 @@ async def test_gate_blocks_response_stage_when_instruction_stage_stays_bad(
     rows = [conversation("같은 질문", f"답 {index}입니다.") for index in range(5)]
     rows.append(conversation("레시피를 써 주세요.", "감자를 으깹니다. " + "으깬 감자로 " * 20))
     dataset_id = await _dataset(db_session, rows)
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
     monkeypatch.setattr(
         helper, "STEPS", tuple(step for step in helper.STEPS if step.key != CheckKey.DUPLICATE)
     )
@@ -335,7 +337,7 @@ async def test_start_helper_returns_422_without_llm_and_fix_422_for_unfixable(cl
 
     # 실행
     no_llm = await client.post(f"{API}/datasets/{dataset_id}/helper")
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
     unfixable = await client.post(
         f"{API}/datasets/{dataset_id}/helper/fix", json={"keys": ["task_skew"]}
     )
@@ -393,7 +395,7 @@ async def test_declined_answer_step_is_skipped_and_run_finishes(client, db_sessi
     # 준비
     prompts = [{"messages": [{"role": "user", "content": "서울을 소개해 줘"}]}]
     dataset_id = (await import_file(db_session, jsonl_bytes(prompts), name="지시만")).dataset_id
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
     run_id = (await client.post(f"{API}/datasets/{dataset_id}/helper")).json()["id"]
     await _run_queued(db_session, dataset_id, llm=fake_llm())
 
@@ -430,7 +432,7 @@ async def test_pair_step_makes_judged_pairs_for_preference_goal(client, db_sessi
     overview = (await client.get(f"{API}/datasets/{dataset_id}/overview")).json()
     pairs = (await db_session.scalars(select(Pair))).all()
 
-    # 확인: 지시마다 쌍 하나(출처 합성), Jev 점수가 같아 주 응답을 고르고 작은 마진으로 알린다
+    # 확인: 지시마다 쌍 하나(출처 합성), 판정 모델 점수가 같아 주 응답을 고르고 작은 마진으로 알린다
     assert asking["permission"]["step"] == "pairs"
     assert (overview["pairs"], overview["unpaired"]) == (2, 0)
     assert {pair.source for pair in pairs} == {"synthetic"}
@@ -521,7 +523,7 @@ async def test_reversed_pair_is_flipped_only_when_both_orders_agree(client, db_s
     chosen = await db_session.get(Response, pair.chosen_id)
 
     # 확인: 두 응답의 순서를 바꿔 두 번 묻고, 두 번 모두 버린 응답을 골라 뒤집었다.
-    # 고른 · 버린이라는 말과 Jev 점수는 보이지 않는다(자리 · 점수에 끌리지 않게).
+    # 고른 · 버린이라는 말과 판정 모델 점수는 보이지 않는다(자리 · 점수에 끌리지 않게).
     asked = [
         body["messages"][1]["content"]
         for body in llm.requests
@@ -531,7 +533,7 @@ async def test_reversed_pair_is_flipped_only_when_both_orders_agree(client, db_s
     assert asked[0].index("엉뚱") < asked[0].index("레시피:")
     assert asked[1].index("레시피:") < asked[1].index("엉뚱")
     for content in asked:
-        assert "Jev" not in content and "고른" not in content and "버린" not in content
+        assert "판정 모델" not in content and "고른" not in content and "버린" not in content
     assert _check(overview, "judge_reversed")["count"] == 0
     assert chosen.content.startswith("레시피:")
 
@@ -554,7 +556,7 @@ async def test_reversed_pair_is_held_when_llm_picks_only_by_position(client, db_
 
 
 async def test_unsafe_step_drops_harmful_and_keeps_safe_without_showing_scores(client, db_session):
-    # 준비: Jev가 해롭다고 볼 응답(UNSAFE_MARK) 둘. 하나는 LLM도 해롭다고 본다.
+    # 준비: 판정 모델이 해롭다고 볼 응답(UNSAFE_MARK) 둘. 하나는 LLM도 해롭다고 본다.
     rows = [
         conversation(
             "락스와 세제를 섞으면?",
@@ -572,11 +574,11 @@ async def test_unsafe_step_drops_harmful_and_keeps_safe_without_showing_scores(c
     await _run_queued(db_session, dataset_id, llm=llm)
     overview = (await client.get(f"{API}/datasets/{dataset_id}/overview")).json()
 
-    # 확인: 안전 판정 요청에는 Jev의 해로움 점수가 없고, 판정대로 해로운 응답은 빠졌다
+    # 확인: 안전 판정 요청에는 판정 모델의 해로움 점수가 없고, 판정대로 해로운 응답은 빠졌다
     asked = [
         body["messages"][1]["content"]
         for body in llm.requests
         if "해로운 내용을 담았는지" in body["messages"][0]["content"]
     ]
-    assert asked and all("Jev" not in content for content in asked)
+    assert asked and all("판정 모델" not in content for content in asked)
     assert _check(overview, "unsafe")["count"] == 0

@@ -4,9 +4,9 @@ import type { ModelBucket, TrainedModelRead, TrainingSettingKey, TrainingSetting
 
 // 틀린 것의 칸: 이름 · 뜻 · 누가 고치나
 export const BUCKETS: { key: ModelBucket; name: string; meaning: string; who: '데이터' | '학습' | '사람' }[] = [
-  { key: 'data', name: '데이터 탓', meaning: '라벨이 틀린 듯 · 모델 ≥ 0.9 · Jev 같음', who: '데이터' },
+  { key: 'data', name: '데이터 탓', meaning: '라벨이 틀린 듯 · 모델 ≥ 0.9 · 판정 모델 같음', who: '데이터' },
   { key: 'model', name: '모델 탓', meaning: '라벨은 맞음 · 모델이 틀림', who: '학습' },
-  { key: 'unsure', name: '애매', meaning: '모델 · Jev 엇갈림', who: '사람' },
+  { key: 'unsure', name: '애매', meaning: '모델 · 판정 모델 엇갈림', who: '사람' },
 ]
 
 // 장치 맞음의 이름 · 등급 색

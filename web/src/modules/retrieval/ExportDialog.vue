@@ -6,13 +6,13 @@
                  나누지 않는다: 학습에 쓰는 질의(학습 제외 · 휴지통 뺌)를 모든 파일에 넣는다(BEIR은 qrels 하나).
     넣을 출처    원본 · 찾기 · 합성 · 도우미 · 사람 (판정 수)
     오답         표 칸 수 n · jsonl은 풀 전체 · 모자란 질의 · 평균
-    교사 점수    기본 켬 · Jev 확률을 로짓으로(pos_scores · neg_scores) · Jev에 물을 수
+    교사 점수    기본 켬 · 판정 모델 확률을 로짓으로(pos_scores · neg_scores) · 판정 모델에 물을 수
     출처 · 묶음 칸  학습 표를 고르면 보인다. 기본 켬 · source 칸(original · synthetic · human …) · group 칸. jsonl · BEIR에는 늘 들어간다
     평가 정답    BEIR을 고르면 보인다. 기본 켬 · 정답 문서의 중복 묶음(같은 본문 · 근접 중복)도 정답으로. 끄면 판정한 문서만
     미리 보기    고른 대로 만든 첫 줄 · 파일마다 수 · 잠김(남은 심각, [파일 만들기]가 꺼진다. 코퍼스만이면 켜짐) · 남은 주의
   [파일 만들기] → 고른 모양마다 작업("retrieval", "export") 하나. 교사 점수를 채울 학습 파일은 서버가 빠른 파일 뒤에 넣는다.
   만드는 동안 이 창에서 파일마다 대기 · 단계 n / m · 남은 시간을 보고(system/exports/ExportFiles), 끝나면 [내려받기](7일 보관).
-  교사 점수 줄의 어림 시간은 가장 최근에 잰 Jev 속도로 센 것이다(teacher_seconds).
+  교사 점수 줄의 어림 시간은 가장 최근에 잰 판정 모델 속도로 센 것이다(teacher_seconds).
 -->
 <script setup lang="ts">
 import { Check, Download, FileDown, LoaderCircle, TriangleAlert } from '@lucide/vue'
@@ -226,11 +226,11 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
           <span :class="LABEL">교사 점수</span>
           <label class="flex cursor-pointer items-center gap-2 pt-1 text-ui">
             <input v-model="choice.teacher_scores" type="checkbox" class="size-4 accent-[var(--primary)]" data-field="teacher-scores" />
-            Jev 점수 넣기 · 로짓
+            판정 모델 점수 넣기 · 로짓
             <span class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">pos_scores</span>
             <span class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">neg_scores</span>
             <span v-if="choice.teacher_scores && preview" class="text-muted-foreground" data-export-teacher>
-              · Jev에 물을 판정 {{ fmt(preview.teacher_missing) }}
+              · 판정 모델에 물을 판정 {{ fmt(preview.teacher_missing) }}
               <template v-if="preview.teacher_missing && typeof preview.teacher_seconds === 'number'">
                 · {{ remainingText(preview.teacher_seconds) }}
               </template>

@@ -2,7 +2,7 @@
 허락 거절(건너뛰기), 되돌리기(만든 질의 · 나눈 문서), API(LLM 없음 422 · 도는 중 409).
 
 LLM은 받은 도구를 모두 한 번 부르고 다음 차례에 finish_step을 부르는 가짜, 질의 만들기에는 JSON으로 질의를 준다.
-임베딩 · Jev는 연결하지 않는다(거르기는 규칙만, 오답 찾기는 '임베딩 미연결' 알림).
+임베딩 · 판정 모델은 연결하지 않는다(거르기는 규칙만, 오답 찾기는 '임베딩 미연결' 알림).
 """
 
 import json
@@ -34,7 +34,7 @@ from dent.system import jobs
 from dent.system.agent import BLOCKED_MESSAGE
 from dent.system.models import ConnectionRole, HelperEvent, HelperRunStatus, LlmProvider
 from tests.modules.retrieval.helpers import build_analysis, connect_embedding, import_csv
-from tests.system.helpers import JEV_URL, LLM_KEY, LLM_URL, vector_transport
+from tests.system.helpers import DECISION_MODEL_URL, LLM_KEY, LLM_URL, vector_transport
 
 API = "/api/v1/retrieval"
 
@@ -657,8 +657,8 @@ async def test_fix_short_query_excludes_by_rule_and_undo_restores(client, db_ses
     assert (steps["fix:1:short_long"], steps["report:1"]) == ("done", "done")
 
 
-def _jev(yes: float) -> httpx.MockTransport:
-    """가짜 Jev: 모든 (질의, 문서)에 '예' 확률 yes."""
+def _decision_model(yes: float) -> httpx.MockTransport:
+    """가짜 판정 모델: 모든 (질의, 문서)에 '예' 확률 yes."""
 
     def reply(request: httpx.Request) -> httpx.Response:
         questions = json.loads(request.content)["questions"]
@@ -674,14 +674,14 @@ def _jev(yes: float) -> httpx.MockTransport:
     return httpx.MockTransport(reply)
 
 
-async def _run_with_jev(db_session, run_id: int, transport, jev) -> None:
+async def _run_with_decision_model(db_session, run_id: int, transport, decision_model) -> None:
     run = await helper_service.get_run(db_session, run_id=run_id)
     job = await jobs.get_job(db_session, job_id=run.job_id)
-    await run_helper_job(job, transport=transport, jev_transport=jev)
+    await run_helper_job(job, transport=transport, decision_model_transport=decision_model)
 
 
-async def test_conflict_changes_judgment_only_when_jev_and_llm_agree(client, db_session):
-    # 준비: 원본에서 정답이자 오답인 쌍. Jev는 아니오(예 0.1)를 확신하고 LLM은 예라고 한다.
+async def test_conflict_changes_judgment_only_when_decision_model_and_llm_agree(client, db_session):
+    # 준비: 원본에서 정답이자 오답인 쌍. 판정 모델은 아니오(예 0.1)를 확신하고 LLM은 예라고 한다.
     finished = await import_csv(
         db_session,
         header=["query", "doc", "score"],
@@ -694,18 +694,18 @@ async def test_conflict_changes_judgment_only_when_jev_and_llm_agree(client, db_
     )
     await _connect_llm(db_session)
     await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
     )
-    transport, jev = fake_llm(judge_answer="yes"), _jev(0.1)
+    transport, decision_model = fake_llm(judge_answer="yes"), _decision_model(0.1)
     run_id = (await client.post(f"{API}/datasets/{finished.dataset_id}/helper")).json()["id"]
 
     # 실행: 도우미(규칙) → 남은 것 AI로 고치기
-    await _run_with_jev(db_session, run_id, transport, jev)
+    await _run_with_decision_model(db_session, run_id, transport, decision_model)
     held = await db_session.scalar(select(Judgment).where(Judgment.conflict.is_(True)))
     fixed = await client.post(
         f"{API}/datasets/{finished.dataset_id}/helper/fix", json={"keys": ["conflict"]}
     )
-    await _run_with_jev(db_session, run_id, transport, jev)
+    await _run_with_decision_model(db_session, run_id, transport, decision_model)
 
     left = await db_session.scalar(
         select(func.count())
@@ -721,7 +721,7 @@ async def test_conflict_changes_judgment_only_when_jev_and_llm_agree(client, db_
         .execution_options(populate_existing=True)
     )
 
-    # 확인: Jev 하나로 참 정답을 오답으로 바꾸지 않는다. 도우미는 보류, AI로 고치기는 판정을 뗀다(모름).
+    # 확인: 판정 모델 하나로 참 정답을 오답으로 바꾸지 않는다. 도우미는 보류, AI로 고치기는 판정을 뗀다(모름).
     assert held is not None
     assert fixed.status_code == status.HTTP_201_CREATED
     assert left == 0
@@ -744,7 +744,7 @@ async def test_fix_returns_422_for_blocked_left(client, db_session):
 
 
 async def _confirmed_false_negative(db_session) -> tuple[int, int]:
-    """세 쌍 데이터셋을 뜻 분석하고, 오답 하나를 Jev가 확인한 거짓 오답 제안으로 둔다. (데이터셋, 제안) 번호."""
+    """세 쌍 데이터셋을 뜻 분석하고, 오답 하나를 판정 모델이 확인한 거짓 오답 제안으로 둔다. (데이터셋, 제안) 번호."""
     docs = [
         f"문서 {index}번의 본문: 주제 {index % 4}에 관한 설명과 사실 {index}" for index in range(8)
     ]
@@ -778,7 +778,7 @@ async def _confirmed_false_negative(db_session) -> tuple[int, int]:
         document_id=negative.document_id,
         rank=2,
         similarity=0.9,
-        jev_probability=0.95,
+        decision_model_probability=0.95,
         is_confirmed=True,
     )
     db_session.add(suggestion)
@@ -789,40 +789,40 @@ async def _confirmed_false_negative(db_session) -> tuple[int, int]:
 async def test_confirmed_false_negative_is_kept_as_suggestion_when_llm_disagrees(
     client, db_session
 ):
-    # 준비: Jev가 확인한 거짓 오답 제안 하나. LLM은 '답이 아니다'라고 본다.
+    # 준비: 판정 모델이 확인한 거짓 오답 제안 하나. LLM은 '답이 아니다'라고 본다.
     dataset_id, suggestion_id = await _confirmed_false_negative(db_session)
     await _connect_llm(db_session)
     llm = fake_llm(judge_answer="no")
     run_id = (await client.post(f"{API}/datasets/{dataset_id}/helper")).json()["id"]
 
     # 실행
-    await _run_with_jev(db_session, run_id, llm, None)
+    await _run_with_decision_model(db_session, run_id, llm, None)
     suggestion = await db_session.get(Suggestion, suggestion_id, populate_existing=True)
     judgment = await db_session.get(
         Judgment, (suggestion.query_id, suggestion.document_id), populate_existing=True
     )
     run = await helper_service.get_run(db_session, run_id=run_id)
 
-    # 확인: Jev 하나로 정답을 만들지 않고 제안으로 남긴다(사람 · AI로 고치기가 본다). LLM에는 Jev 점수를 보이지 않는다.
+    # 확인: 판정 모델 하나로 정답을 만들지 않고 제안으로 남긴다(사람 · AI로 고치기가 본다). LLM에는 판정 모델 점수를 보이지 않는다.
     asked = [
         body["messages"][1]["content"]
         for body in llm.requests
         if "판정자" in body["messages"][0]["content"]
     ]
-    assert asked and all("0.95" not in content and "Jev" not in content for content in asked)
+    assert asked and all("0.95" not in content and "판정 모델" not in content for content in asked)
     assert suggestion.decision is None
     assert judgment.grade == 0
     assert run.held >= 1
 
 
 async def test_confirmed_false_negative_becomes_positive_when_llm_agrees(client, db_session):
-    # 준비: Jev가 확인한 거짓 오답 제안 하나. LLM도 '답이다'라고 본다.
+    # 준비: 판정 모델이 확인한 거짓 오답 제안 하나. LLM도 '답이다'라고 본다.
     dataset_id, suggestion_id = await _confirmed_false_negative(db_session)
     await _connect_llm(db_session)
     run_id = (await client.post(f"{API}/datasets/{dataset_id}/helper")).json()["id"]
 
     # 실행
-    await _run_with_jev(db_session, run_id, fake_llm(judge_answer="yes"), None)
+    await _run_with_decision_model(db_session, run_id, fake_llm(judge_answer="yes"), None)
     suggestion = await db_session.get(Suggestion, suggestion_id, populate_existing=True)
     judgment = await db_session.get(
         Judgment, (suggestion.query_id, suggestion.document_id), populate_existing=True
@@ -852,7 +852,7 @@ async def test_rewritten_context_query_gets_helper_source_and_undo_restores(clie
     run_id = (await client.post(f"{API}/datasets/{dataset_id}/helper")).json()["id"]
 
     # 실행: 도우미가 문맥 의존 질의를 고쳐 쓴 뒤, 실행 전체를 되돌린다
-    await _run_with_jev(db_session, run_id, fake_llm(rewrite_context=True), None)
+    await _run_with_decision_model(db_session, run_id, fake_llm(rewrite_context=True), None)
     query_id, source = (
         await db_session.execute(
             select(Query.id, Query.source).where(

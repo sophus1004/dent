@@ -1,4 +1,4 @@
-"""Jev 판정 서버와 이야기하는 곳. 로컬 laya와 TypeSafe의 Jev가 같은 모양(/v1/systemone)을 쓴다.
+"""판정 모델 서버와 이야기하는 곳. 로컬 laya와 TypeSafe의 Jev가 같은 모양(/v1/systemone)을 쓴다.
 
   POST {주소}/v1/systemone
     {"model"?, "state": {...}, "questions": {"q": {"type": "choice", "instructions", "criteria"}}}
@@ -25,7 +25,7 @@ from dent.system.models import Connection
 DECIDE_TIMEOUT_S = 60.0
 
 # 서버가 바쁘다고(429 · 503 + Retry-After) 알릴 때 판정 하나가 기다리는 시간의 합의 상한(초).
-# 작업 여럿이 같은 Jev 서버에 함께 물으면 서버가 되밀 수 있다.
+# 작업 여럿이 같은 판정 모델 서버에 함께 물으면 서버가 되밀 수 있다.
 DECIDE_BUSY_MAX_WAIT_S = 300.0
 
 # 연결 확인의 시간 한도(초). 화면이 기다리므로 판정보다 짧게 둔다.
@@ -54,7 +54,7 @@ NO_HEALTH_STATUS_CODES = (404, 405)
 
 
 @dataclass(frozen=True)
-class JevAnswer:
+class DecisionModelAnswer:
     """질문 하나에 대한 판정."""
 
     # 질문 종류 (예: choice)
@@ -74,14 +74,14 @@ class JevAnswer:
 
 
 @dataclass(frozen=True)
-class JevDecision:
+class DecisionModelResult:
     """판정 한 번의 결과."""
 
     # 답한 모델. laya처럼 서버가 골랐다면 고른 모델(routing.model), 아니면 서버가 적은 model.
     model: str
 
     # 질문 이름별 판정
-    answers: dict[str, JevAnswer]
+    answers: dict[str, DecisionModelAnswer]
 
 
 async def decide(
@@ -91,7 +91,7 @@ async def decide(
     questions: dict[str, Any],
     model: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> JevDecision:
+) -> DecisionModelResult:
     """판정을 한 번 받는다. model을 주면 연결의 모델 대신 쓴다. 받지 못하면 ExternalServiceError."""
     timeout = httpx.Timeout(DECIDE_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
     try:
@@ -101,11 +101,11 @@ async def decide(
             )
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
         raise ExternalServiceError(
-            f"Jev 판정을 받지 못했습니다 ({describe_failure(error)})."
+            f"판정 모델의 답을 받지 못했습니다 ({describe_failure(error)})."
         ) from None
 
 
-async def check_jev_server(
+async def check_decision_model_server(
     connection: Connection, *, transport: httpx.AsyncBaseTransport | None = None
 ) -> ConnectionCheck:
     """/health(있으면)와 작은 판정 하나로 연결을 확인한다.
@@ -171,7 +171,7 @@ async def _post_systemone(
     state: dict[str, Any],
     questions: dict[str, Any],
     model: str | None = None,
-) -> JevDecision:
+) -> DecisionModelResult:
     """/v1/systemone에 판정을 묻고 답을 읽는다. 모양이 다르면 KeyError · TypeError · ValueError."""
     payload: dict[str, Any] = {"state": state, "questions": questions}
     chosen_model = model or connection.model
@@ -190,24 +190,24 @@ async def _post_systemone(
     return _parse_decision(response.json())
 
 
-def _parse_decision(body: Any) -> JevDecision:
-    """/v1/systemone의 답을 JevDecision으로. 모양이 다르면 KeyError · TypeError · ValueError."""
+def _parse_decision(body: Any) -> DecisionModelResult:
+    """/v1/systemone의 답을 DecisionModelResult으로. 모양이 다르면 KeyError · TypeError · ValueError."""
     if not isinstance(body, dict) or not isinstance(body["answers"], dict):
         raise TypeError("판정 답의 모양이 다릅니다.")
     routing = body.get("routing")
     routed_model = routing.get("model") if isinstance(routing, dict) else None
     answers = {name: _parse_answer(raw) for name, raw in body["answers"].items()}
-    return JevDecision(model=str(routed_model or body["model"]), answers=answers)
+    return DecisionModelResult(model=str(routed_model or body["model"]), answers=answers)
 
 
-def _parse_answer(raw: Any) -> JevAnswer:
-    """답 하나를 JevAnswer로. 모양이 다르면 KeyError · TypeError · ValueError."""
+def _parse_answer(raw: Any) -> DecisionModelAnswer:
+    """답 하나를 DecisionModelAnswer로. 모양이 다르면 KeyError · TypeError · ValueError."""
     if not isinstance(raw, dict):
         raise TypeError("판정 답의 모양이 다릅니다.")
     choice = raw.get("choice")
     probabilities = raw.get("probabilities") or {}
     confidence = raw.get("confidence")
-    return JevAnswer(
+    return DecisionModelAnswer(
         type=str(raw["type"]),
         choice=str(choice) if choice is not None else None,
         probabilities={str(name): float(value) for name, value in probabilities.items()},

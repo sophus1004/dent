@@ -11,7 +11,7 @@
   문서 쌍은 거짓 오답의 원인이다.
 - 기준 검색 점수: 학습에 쓰는 질의 전부의 Recall@10 · MRR@10 (train · valid · test로 나누지 않는다).
 - 제안 후보: 거짓 오답(오답인데 정답 유사도의 margin배 넘게 가까움) · 빠진 정답(판정 없는 상위 문서) ·
-  정답 의심(정답인데 SUSPECT_RANK_FROM위 밖). Jev에 물을 순서대로 놓는다.
+  정답 의심(정답인데 SUSPECT_RANK_FROM위 밖). 판정 모델에 물을 순서대로 놓는다.
 """
 
 import math
@@ -118,7 +118,7 @@ class Findings:
     # 기준 검색 점수 {recall_at_10, mrr_at_10, evaluated}. 잴 질의가 없으면 None
     kpi: dict[str, float | int | str] | None = None
 
-    # 제안 후보 (Jev에 물을 순서)
+    # 제안 후보 (판정 모델에 물을 순서)
     candidates: list[Candidate] = field(default_factory=list)
 
 
@@ -297,7 +297,7 @@ def _candidates(
     *,
     margin: float,
 ) -> list[Candidate]:
-    """제안 후보: 거짓 오답 → 정답 의심 → 빠진 정답 순서(Jev에 물을 차례)."""
+    """제안 후보: 거짓 오답 → 정답 의심 → 빠진 정답 순서(판정 모델에 물을 차례)."""
     false_negatives: list[Candidate] = []
     suspects: list[Candidate] = []
     missing: list[Candidate] = []

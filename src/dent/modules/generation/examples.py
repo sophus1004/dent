@@ -6,7 +6,7 @@
 - chat: 가상 쇼핑몰 고객센터의 두 턴 상담 대화(ShareGPT 모양, 시스템 메시지 있음). 문제를 심지 않았다.
 - prompts: 응답 없이 지시만 있는 Alpaca 모양(입구 1). 응답 만들기를 해 본다. 같은 지시 · 개인정보를 조금 심었다.
 - tools: 가상 쇼핑몰 상담 도구(주문 · 택배 · 상품 · 매장 · 취소)를 부르는 messages + tools. 호출 형식 문제를 심었다.
-- pref: TRL 선호 모양(chosen · rejected)과 원본 점수. 같은 쌍 · 동점과, Jev가 잡는 판정 반대를 심었다.
+- pref: TRL 선호 모양(chosen · rejected)과 원본 점수. 같은 쌍 · 동점과, 판정 모델이 잡는 판정 반대를 심었다.
 심은 문제와 수는 example_data/<열쇠>.answers.json. 넣기는 보통 가져오기 길이다. 파일은 scripts/examples/build.py가 만든다.
 """
 

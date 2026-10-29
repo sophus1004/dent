@@ -1,9 +1,9 @@
 <!--
   뜻 분석 만들기 칸: 진단 탭의 뜻 검사 카드 머리와 데이터 탭의 지도 보기가 같이 쓴다. 상태마다 보이는 것이 다르다(검색과 같은 모양).
-  뜻 분석 한 번이 지도 · 과제 무리 · 근접 중복 · Jev 판정(지시 불일치 · 거절 · 짧은 응답)을 함께 만든다.
+  뜻 분석 한 번이 지도 · 과제 무리 · 근접 중복 · 판정 모델 판정(지시 불일치 · 거절 · 짧은 응답)을 함께 만든다.
     없음             [뜻 분석 만들기]
     만드는 중        임베딩 1,234 / 9,107 · 진행 막대 · 남은 약 3분 · [취소]
-    다 만듦          대화 n · 모델 · Jev · 만든 시각   (facts를 주면)
+    다 만듦          대화 n · 모델 · 판정 모델 · 만든 시각   (facts를 주면)
     분석 이후 변경   태그 '분석 이후 변경' · [다시 만들기]
     실패             태그 '실패'(올리면 까닭) · [다시 만들기]
     최신             rebuild를 주면 흐린 [다시 만들기]
@@ -53,9 +53,9 @@ const outdated = computed(() => done.value !== null && props.state?.outdated ===
 const canBuild = computed(() => props.connected && props.state !== null)
 const needsRebuild = computed(() => outdated.value || failed.value !== null)
 
-// Jev 판정의 낱말: 판정함 · 미연결 · 실패
-const JEV_WORDS = { judged: '판정', not_connected: '미연결', failed: '실패' } as const
-const jev = computed(() => done.value?.checks.jev ?? null)
+// 판정 모델 판정의 낱말: 판정함 · 미연결 · 실패
+const DECISION_MODEL_WORDS = { judged: '판정', not_connected: '미연결', failed: '실패' } as const
+const decision_model = computed(() => done.value?.checks.decision_model ?? null)
 </script>
 
 <template>
@@ -83,8 +83,8 @@ const jev = computed(() => done.value?.checks.jev ?? null)
         <span class="max-w-[220px] truncate text-ui whitespace-nowrap text-muted-foreground" :title="state?.model ?? ''">
           모델 <b class="font-semibold text-foreground">{{ shortModelName(state?.model ?? null) }}</b>
         </span>
-        <span v-if="jev" class="text-ui whitespace-nowrap text-muted-foreground" :title="jev.detail" data-analysis-jev>
-          Jev <b class="font-semibold" :class="jev.status === 'judged' ? 'text-foreground' : 'text-warning-ink'">{{ JEV_WORDS[jev.status] }}</b>
+        <span v-if="decision_model" class="text-ui whitespace-nowrap text-muted-foreground" :title="decision_model.detail" data-analysis-decision_model>
+          판정 모델 <b class="font-semibold" :class="decision_model.status === 'judged' ? 'text-foreground' : 'text-warning-ink'">{{ DECISION_MODEL_WORDS[decision_model.status] }}</b>
         </span>
         <span class="text-ui whitespace-nowrap text-muted-foreground">
           만듦 <b class="font-semibold text-foreground">{{ dateTimeText(done.finished_at) }}</b>

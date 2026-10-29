@@ -1,8 +1,8 @@
 """LLM 도우미 실행의 바탕: 실행 한 줄(system_helper_runs)과 사건 기록(system_helper_events).
 
-도우미는 채팅이 아니다. 진단을 읽고, 스스로 묻고 답하며, 규칙 · Jev · LLM으로 데이터를 고친다.
+도우미는 채팅이 아니다. 진단을 읽고, 스스로 묻고 답하며, 규칙 · 판정 모델 · LLM으로 데이터를 고친다.
 무엇을 어떻게 고치는지(단계 · 도구 · 바꾼 데이터의 전 · 후)는 모듈이 정하고, 여기에는 모든 모듈이 같이 쓰는 것만 둔다:
-실행 상태와 단계 줄, 쓴 토큰 · Jev · 바꾼 수, 멈추기, 사건 쌓기 · 이어 읽기.
+실행 상태와 단계 줄, 쓴 토큰 · 판정 모델 · 바꾼 수, 멈추기, 사건 쌓기 · 이어 읽기.
 
 사건은 쌓기만 한다. 화면은 마지막으로 읽은 사건 번호 다음부터 1초마다 이어 읽는다(실시간 보기).
 처리 함수(작업 실행기)는 사건 하나를 적을 때마다 커밋해서 화면이 바로 보게 한다.
@@ -122,18 +122,18 @@ async def add_usage(
     *,
     run_id: int,
     llm_tokens: int = 0,
-    jev_calls: int = 0,
+    decision_model_calls: int = 0,
     changed: int = 0,
     held: int = 0,
 ) -> None:
-    """쓴 토큰 · Jev에 물은 수 · 바꾼 수 · 사람에게 넘긴 수를 더한다(빼면 되돌림). 커밋은 부른 쪽이 한다."""
+    """쓴 토큰 · 판정 모델에 물은 수 · 바꾼 수 · 사람에게 넘긴 수를 더한다(빼면 되돌림). 커밋은 부른 쪽이 한다."""
     # 되돌리기(API 서버)와 처리 함수(작업 실행기)가 같이 바꿀 수 있어 읽고 쓰지 않고 DB에서 더한다.
     await db.execute(
         update(HelperRun)
         .where(HelperRun.id == run_id)
         .values(
             llm_tokens=HelperRun.llm_tokens + llm_tokens,
-            jev_calls=HelperRun.jev_calls + jev_calls,
+            decision_model_calls=HelperRun.decision_model_calls + decision_model_calls,
             changed=HelperRun.changed + changed,
             held=HelperRun.held + held,
         )

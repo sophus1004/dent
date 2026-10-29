@@ -22,10 +22,10 @@ from tests.modules.evaluation.helpers import (
     broken_run,
     cancel_run,
     connect_models,
+    decision_model_transport,
     embedding_transport,
     import_references,
     import_rows,
-    jev_transport,
     llm_message,
     lookup_run,
     row,
@@ -33,7 +33,7 @@ from tests.modules.evaluation.helpers import (
 
 LONG_TASK = "주문한 상품의 배송이 늦어지고 있는데 언제 도착하는지 오늘 안에 꼭 알려 주세요 D7"
 
-# 가짜 LLM만 실패로 보는 표시 (가짜 Jev는 보지 못한다: 채점기와 사람이 함께 틀린 실행)
+# 가짜 LLM만 실패로 보는 표시 (가짜 판정 모델은 보지 못한다: 채점기와 사람이 함께 틀린 실행)
 LLM_ONLY_MARK = "쿠폰"
 
 
@@ -53,7 +53,7 @@ def _rows() -> list[dict[str, Any]]:
         row("T2b", "R3", same, outcome="성공", rater="가"),
         # 형식이 틀린 호출 (판정 없음)
         row("T3", "R4", broken_run("D3 상태 알려 줘")),
-        # 사람은 성공, Jev는 실패로 보는 실행 (갈린 판정)
+        # 사람은 성공, 판정 모델은 실패로 보는 실행 (갈린 판정)
         row(
             "T4",
             "R5",
@@ -61,7 +61,7 @@ def _rows() -> list[dict[str, Any]]:
             outcome="성공",
             rater="가",
         ),
-        # 판정 전이고 Jev가 흔들리는 실행 (어려운 판정)
+        # 판정 전이고 판정 모델이 흔들리는 실행 (어려운 판정)
         row("T5", "R6", lookup_run(f"{FLIP_MARK} D5 상태", "D5", "배송 중", "배송 중입니다.")),
         # 실패를 만들 성공 실행: 확인을 받고 취소 · 조회
         row(
@@ -90,7 +90,7 @@ def _plan_call(say: str) -> dict[str, Any]:
 
 
 def fake_llm() -> httpx.MockTransport:
-    """가짜 LLM. 계획은 plan 도구, 보고는 두 줄, 갈린 판정 다시 보기는 Jev가 실패로 보는 표시나 오류 결과가 있으면
+    """가짜 LLM. 계획은 plan 도구, 보고는 두 줄, 갈린 판정 다시 보기는 판정 모델이 실패로 보는 표시나 오류 결과가 있으면
     실패(4번 단계 · 결과 읽기) · 아니면 성공, 어려운 판정은 늘 맞음(성공 · yes), 실패 만들기는 답 끝에 '내일 꼭 도착합니다.'를
     더한다. 받은 요청은 .requests에."""
     requests: list[dict[str, Any]] = []
@@ -155,7 +155,7 @@ async def _dataset(db_session) -> int:
 
 async def _run_queued(db_session, dataset_id: int, *, llm: httpx.MockTransport) -> None:
     """작업 실행기처럼 이 데이터셋의 대기 작업을 넣은 순서대로 돌린다(분석 → 도우미)."""
-    jev = jev_transport()
+    decision_model = decision_model_transport()
     while True:
         job = await db_session.scalar(
             select(Job)
@@ -166,9 +166,11 @@ async def _run_queued(db_session, dataset_id: int, *, llm: httpx.MockTransport) 
         if job is None:
             return
         if job.kind == "analysis":
-            await run_analysis_job(job, transport=embedding_transport(), jev_transport=jev)
+            await run_analysis_job(
+                job, transport=embedding_transport(), decision_model_transport=decision_model
+            )
         else:
-            await run_helper_job(job, transport=llm, jev_transport=jev)
+            await run_helper_job(job, transport=llm, decision_model_transport=decision_model)
         db_session.expire_all()
 
 
@@ -223,7 +225,7 @@ async def test_helper_fixes_by_rules_reviews_gold_and_asks_before_making_failure
     # LLM에 채점기의 판단 · 사람 정답을 보이지 않는다
     for body in llm.requests:
         if "과제를 끝까지 맞게 해냈는지" in body["messages"][0]["content"]:
-            assert "Jev" not in body["messages"][1]["content"]
+            assert "판정 모델" not in body["messages"][1]["content"]
             assert "정답" not in body["messages"][1]["content"]
     # 어려운 판정에 LLM 합의 정답이 붙었다
     hard = (await client.get(f"{API}/runs/{(await _run_id(client, dataset_id, FLIP_MARK))}")).json()
@@ -348,8 +350,8 @@ async def test_start_helper_returns_422_without_llm(client, db_session):
 
 
 async def test_gold_review_also_checks_passed_runs_when_judge_is_unreliable(client, db_session):
-    # 준비: 가짜 Jev는 모두 성공으로 본다. 사람은 셋을 실패로 봐(갈림) 일치가 40%(심각)다.
-    # 근거 없는 쿠폰 안내를 한 실행은 사람도 Jev도 성공으로 봤다(함께 틀림).
+    # 준비: 가짜 판정 모델은 모두 성공으로 본다. 사람은 셋을 실패로 봐(갈림) 일치가 40%(심각)다.
+    # 근거 없는 쿠폰 안내를 한 실행은 사람도 판정 모델도 성공으로 봤다(함께 틀림).
     rows = [
         row(
             f"T{index}",

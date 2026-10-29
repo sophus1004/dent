@@ -5,16 +5,16 @@
   검색어형 · 질문형은 설정의 질문형 몫(question_share %)에 맞게 고르게 섞는다. 후보마다 청크의 서로 다른 정보를 겨냥하게 한다.
   데이터셋에 원본 질의가 있으면 몇 개를 예시로 보여 그 모양을 닮게 한다.
 - 거르기: 모양 · 문맥 의존("이 글" · "그는") · 같은 질의(글 · 뜻이 거의 같음) · 되찾기(만든 질의로 코퍼스를 찾으면
-  그 청크가 10위 안, 설정에서 끌 수 있음) · Jev(청크가 답을 담음 ≥ 0.8). 임베딩 · Jev가 없으면 그 거르기는 건너뛴다.
-- 통과한 후보 가운데 되찾기 순위가 높고 Jev 점수가 높은 것부터 청크마다 N개를 넣는다(나머지는 여분).
+  그 청크가 10위 안, 설정에서 끌 수 있음) · 판정 모델(청크가 답을 담음 ≥ 0.8). 임베딩 · 판정 모델이 없으면 그 거르기는 건너뛴다.
+- 통과한 후보 가운데 되찾기 순위가 높고 판정 모델 점수가 높은 것부터 청크마다 N개를 넣는다(나머지는 여분).
   N개가 모자란 청크만 모자란 만큼의 후보를 한 번 더 만든다(다른 설정으로). 그래도 모자란 청크 수는 결과에 센다.
-- 정답 더하기: 되찾기에서 원 청크보다 위에 다른 청크가 있으면 Jev에 물어 예 ≥ 0.8이면 그 청크도 정답으로 넣는다
+- 정답 더하기: 되찾기에서 원 청크보다 위에 다른 청크가 있으면 판정 모델에 물어 예 ≥ 0.8이면 그 청크도 정답으로 넣는다
   (질의를 만든 청크가 늘 가장 맞는 정답은 아니다). 원 청크가 10위 밖이어도 더한 정답이 있으면 남긴다.
 - 쉬운 쌍(청크 글을 거의 베낌)은 버리지 않고, 데이터셋의 쉬운 쌍 비율이 상한(설정)을 넘을 때만 거른다.
 - 중복 묶음(같은 본문 · 근접 중복)은 대표 청크 하나로만 만든다(같은 내용의 질의가 서로 거짓 오답이 되지 않게).
 - 허락을 묻기 전에 청크 TRIAL_DOCUMENTS개로 시험해 통과 수를 보인다(도우미의 허락 카드).
 - train · valid · test는 나누지 않는다. 만든 질의는 출처 synthetic으로 데이터에 더한다(내보낼 때 출처 칸으로 가른다).
-LLM · 임베딩 · Jev에는 학습 글(머리말 + 본문)을 보인다. 만든 질의는 출처 synthetic, 정답 판정도 synthetic이다.
+LLM · 임베딩 · 판정 모델에는 학습 글(머리말 + 본문)을 보인다. 만든 질의는 출처 synthetic, 정답 판정도 synthetic이다.
 도우미 실행이면 만든 질의와 더한 정답을 변경 기록에 남긴다.
 """
 
@@ -105,7 +105,7 @@ MAX_DOCUMENTS_PER_RUN = 1_000
 # 되찾기 거르기: 만든 질의로 찾았을 때 청크의 순위가 이 안이어야 한다
 ROUND_TRIP_TOP = 10
 
-# 정답 더하기: 원 청크보다 위에 있는 청크 가운데 Jev에 묻는 최대 수
+# 정답 더하기: 원 청크보다 위에 있는 청크 가운데 판정 모델에 묻는 최대 수
 RELABEL_MAX = 2
 
 # 근접 중복 거르기의 코사인 경계
@@ -119,7 +119,7 @@ SAMPLE_ROWS = 12
 
 # 거른 까닭 (화면의 표 · 결과 수)
 REASON_ROUND_TRIP = "되찾기"
-REASON_JEV = "Jev"
+REASON_DECISION_MODEL = "판정 모델"
 REASON_NEAR = "근접 중복"
 REASON_EASY = "쉬운 쌍 상한"
 REASON_CONTEXT = "문맥 의존"
@@ -178,9 +178,9 @@ class Outcome:
     relabeled: int = 0
     rejected: dict[str, int] = field(default_factory=dict)
 
-    # LLM 토큰 · Jev에 물은 수
+    # LLM 토큰 · 판정 모델에 물은 수
     tokens: int = 0
-    jev_calls: int = 0
+    decision_model_calls: int = 0
 
     # 넣은 질의 번호 · 보기 줄 [질의, 청크 제목 · 앞부분, 통과 여부, 까닭]
     query_ids: list[int] = field(default_factory=list)
@@ -204,7 +204,7 @@ class Verdict:
     # 거른 까닭 (통과면 None)
     reason: str | None
 
-    # 되찾기 순위 (임베딩이 없으면 None) · Jev 예 확률
+    # 되찾기 순위 (임베딩이 없으면 None) · 판정 모델 예 확률
     rank: int | None = None
     probability: float | None = None
 
@@ -214,7 +214,7 @@ class Verdict:
     # 쉬운 쌍인지
     is_easy: bool = False
 
-    # Jev가 확인해 더할 정답 [(청크 번호, Jev 예 확률)]
+    # 판정 모델이 확인해 더할 정답 [(청크 번호, 판정 모델 예 확률)]
     extra_positives: tuple[tuple[int, float], ...] = ()
 
 
@@ -364,7 +364,7 @@ async def generate(
     is_canceled: CancelCheck | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     embedding_transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> Outcome:
     """청크들로 질의 후보를 만들고 걸러 넣는다. dry_run이면 넣지 않고 결과만 센다(허락 전 시험).
 
@@ -380,7 +380,7 @@ async def generate(
         dataset_id=dataset_id,
         settings=settings,
         transport=embedding_transport,
-        jev_transport=jev_transport,
+        decision_model_transport=decision_model_transport,
     )
     examples = await _example_queries(db, dataset_id=dataset_id)
     kept: dict[int, int] = {}
@@ -402,7 +402,7 @@ async def generate(
                 _sample(outcome, text, label, passed=False, reason=verdict.reason)
                 continue
             passed.append((text, spec, verdict))
-        # 되찾기 순위가 높고(작고) Jev 점수가 높은 것부터 남긴다.
+        # 되찾기 순위가 높고(작고) 판정 모델 점수가 높은 것부터 남긴다.
         passed.sort(key=lambda item: (item[2].rank or 0, -(item[2].probability or 0.0)))
         for text, _spec, _verdict in passed[limit:]:
             outcome.reject(REASON_SPARE)
@@ -420,7 +420,7 @@ async def generate(
                 document=document,
                 text=text,
                 spec=spec,
-                jev_probability=verdict.probability,
+                decision_model_probability=verdict.probability,
                 extra_positives=verdict.extra_positives,
             )
             outcome.query_ids.append(query.id)
@@ -634,13 +634,13 @@ def _parse(content: str) -> dict[int, list[str]]:
 
 
 class _Filters:
-    """거르기 · 정답 더하기 · 쉬운 쌍 상한. 임베딩 · Jev가 없으면 그 거르기는 건너뛴다."""
+    """거르기 · 정답 더하기 · 쉬운 쌍 상한. 임베딩 · 판정 모델이 없으면 그 거르기는 건너뛴다."""
 
     def __init__(self) -> None:
         self.embedding_connection: Connection | None = None
         self.transport: httpx.AsyncBaseTransport | None = None
-        self.jev_connection: Connection | None = None
-        self.jev_transport: httpx.AsyncBaseTransport | None = None
+        self.decision_model_connection: Connection | None = None
+        self.decision_model_transport: httpx.AsyncBaseTransport | None = None
         self.unit_documents: np.ndarray | None = None
         self.document_rows: dict[int, int] = {}
         self.document_ids: list[int] = []
@@ -661,16 +661,18 @@ class _Filters:
         dataset_id: int,
         settings: DatasetSettings | None,
         transport: httpx.AsyncBaseTransport | None,
-        jev_transport: httpx.AsyncBaseTransport | None,
+        decision_model_transport: httpx.AsyncBaseTransport | None,
     ) -> "_Filters":
         filters = cls()
         filters.db = db
         filters.dataset_id = dataset_id
         filters.transport = transport
-        filters.jev_transport = jev_transport
+        filters.decision_model_transport = decision_model_transport
         filters.round_trip = settings.round_trip if settings else True
         filters.easy_cap = settings.easy_pair_cap if settings else DEFAULT_EASY_PAIR_CAP
-        filters.jev_connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+        filters.decision_model_connection = await connections.get_connection(
+            db, role=ConnectionRole.DECISION_MODEL
+        )
         filters.hashes = set(
             await db.scalars(
                 select(Query.text_hash).where(Query.dataset_id == dataset_id, QUERY_ACTIVE)
@@ -716,7 +718,7 @@ class _Filters:
         return filters
 
     async def check(self, text: str, document: Document, *, outcome: Outcome) -> Verdict:
-        """후보 하나를 거른다. 되찾기 순위 · 원 청크보다 위의 청크 · Jev 확률을 함께 돌려준다."""
+        """후보 하나를 거른다. 되찾기 순위 · 원 청크보다 위의 청크 · 판정 모델 확률을 함께 돌려준다."""
         compact = text.strip()
         if len(compact) < MIN_QUERY_CHARS or len(compact) > QUERY_MAX_LENGTH:
             return Verdict(reason=REASON_SHAPE)
@@ -743,10 +745,12 @@ class _Filters:
                 ordered = closer[np.argsort(-similarities[closer], kind="stable")]
                 above = tuple(self.document_ids[index] for index in ordered[:RELABEL_MAX])
         probability = None
-        if self.jev_connection is not None:
-            probability = await self._ask_jev(compact, document.training_text, outcome=outcome)
+        if self.decision_model_connection is not None:
+            probability = await self._ask_decision_model(
+                compact, document.training_text, outcome=outcome
+            )
             if probability is not None and probability < judging.CONFIRM_PROBABILITY:
-                return Verdict(reason=REASON_JEV, rank=rank, probability=probability)
+                return Verdict(reason=REASON_DECISION_MODEL, rank=rank, probability=probability)
         is_too_far = rank is not None and rank > ROUND_TRIP_TOP
         return Verdict(
             reason=REASON_ROUND_TRIP if is_too_far else None,
@@ -757,9 +761,9 @@ class _Filters:
         )
 
     async def relabel(self, verdict: Verdict, text: str, *, outcome: Outcome) -> Verdict:
-        """원 청크보다 위의 청크를 Jev에 물어 정답을 더한다. 되찾기로 걸렸어도 더한 정답이 있으면 살린다."""
+        """원 청크보다 위의 청크를 판정 모델에 물어 정답을 더한다. 되찾기로 걸렸어도 더한 정답이 있으면 살린다."""
         can_relabel = verdict.reason in (None, REASON_ROUND_TRIP) and verdict.above
-        if not can_relabel or self.jev_connection is None or self.db is None:
+        if not can_relabel or self.decision_model_connection is None or self.db is None:
             return verdict
         texts = {
             document_id: input_text if input_text is not None else body
@@ -771,7 +775,9 @@ class _Filters:
         }
         confirmed: list[tuple[int, float]] = []
         for document_id in verdict.above:
-            probability = await self._ask_jev(text.strip(), texts[document_id], outcome=outcome)
+            probability = await self._ask_decision_model(
+                text.strip(), texts[document_id], outcome=outcome
+            )
             if probability is not None and probability >= judging.CONFIRM_PROBABILITY:
                 confirmed.append((document_id, probability))
         if not confirmed:
@@ -795,17 +801,22 @@ class _Filters:
         self.query_count += 1
         self.easy_count += int(is_easy)
 
-    async def _ask_jev(self, query: str, document: str, *, outcome: Outcome) -> float | None:
-        if self.jev_connection is None:
+    async def _ask_decision_model(
+        self, query: str, document: str, *, outcome: Outcome
+    ) -> float | None:
+        if self.decision_model_connection is None:
             return None
         try:
             probability = await judging.ask_contains(
-                self.jev_connection, query=query, document=document, transport=self.jev_transport
+                self.decision_model_connection,
+                query=query,
+                document=document,
+                transport=self.decision_model_transport,
             )
         except ExternalServiceError:
-            self.jev_connection = None
+            self.decision_model_connection = None
             return None
-        outcome.jev_calls += 1
+        outcome.decision_model_calls += 1
         return probability
 
 
@@ -849,7 +860,7 @@ async def _insert(
     document: Document,
     text: str,
     spec: Spec,
-    jev_probability: float | None,
+    decision_model_probability: float | None,
     extra_positives: tuple[tuple[int, float], ...],
 ) -> Query:
     """만든 질의와 정답 판정(만든 청크 + 더한 정답)을 넣는다."""
@@ -870,7 +881,7 @@ async def _insert(
             dataset_id=dataset_id,
             grade=POSITIVE_MIN_GRADE,
             source=JudgmentSource.SYNTHETIC.value,
-            teacher_score=jev_probability,
+            teacher_score=decision_model_probability,
             overlap=lexical_overlap(text, document.text),
         )
     )

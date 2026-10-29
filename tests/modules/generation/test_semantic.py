@@ -1,5 +1,5 @@
-"""생성 뜻 분석 · Jev · LLM 다시 쓰기 테스트: 근접 중복 · 과제 무리 · 지시 불일치를 재고, 진단 · 검토 · 지도로 보이고,
-그대로 두기 · Jev가 괜찮다고 본 것 모두 그대로 두기 · 다시 쓰기와 되돌리기가 되는지."""
+"""생성 뜻 분석 · 판정 모델 · LLM 다시 쓰기 테스트: 근접 중복 · 과제 무리 · 지시 불일치를 재고, 진단 · 검토 · 지도로 보이고,
+그대로 두기 · 판정 모델이 괜찮다고 본 것 모두 그대로 두기 · 다시 쓰기와 되돌리기가 되는지."""
 
 import json
 
@@ -78,10 +78,12 @@ async def test_analysis_finds_near_duplicate_tasks_and_mismatch(client, db_sessi
     # 준비
     dataset_id, ids = await _dataset(db_session)
     await connect_models(db_session)
-    jev = judge_transport()
+    decision_model = judge_transport()
 
     # 실행
-    state = await build_analysis(db_session, dataset_id=dataset_id, jev_transport=jev)
+    state = await build_analysis(
+        db_session, dataset_id=dataset_id, decision_model_transport=decision_model
+    )
     overview = (await client.get(f"{API}/datasets/{dataset_id}/overview")).json()
     near_queue = await client.get(
         f"{API}/datasets/{dataset_id}/review", params={"check": "near_duplicate"}
@@ -91,7 +93,7 @@ async def test_analysis_finds_near_duplicate_tasks_and_mismatch(client, db_sessi
     )
     refusal = (await client.get(f"{API}/conversations/{ids[4]}")).json()
 
-    # 확인: 인구 둘째가 근접 중복 여분, 엉뚱한 답이 지시 불일치, 거절은 Jev가 마땅하다고 봤다
+    # 확인: 인구 둘째가 근접 중복 여분, 엉뚱한 답이 지시 불일치, 거절은 판정 모델이 마땅하다고 봤다
     assert state.done is not None and state.done.conversation_count == len(SEMANTIC)
     assert overview["waiting"] == [{"key": "contamination", "stage": 1, "reason": "평가셋 없음"}]
     assert _check(overview, "unsafe")["count"] == 0
@@ -101,12 +103,12 @@ async def test_analysis_finds_near_duplicate_tasks_and_mismatch(client, db_sessi
     assert _check(overview, "task_skew")["kind"] == "share"
     assert near_queue.json()["ids"] == [ids[1]]
     assert mismatch_queue.json()["ids"] == [ids[3]]
-    assert refusal["jev"]["looks_fine"] is True
-    assert "refusal_ok" in json_questions(jev)
+    assert refusal["decision_model"]["looks_fine"] is True
+    assert "refusal_ok" in json_questions(decision_model)
 
 
 async def test_mismatch_skips_conversations_explained_by_other_checks(client, db_session):
-    # 준비: 셋 다 Jev가 '따르지 않음'으로 본다. 둘은 거절 · 짧은 응답 검사가 이미 잡는다.
+    # 준비: 셋 다 판정 모델이 '따르지 않음'으로 본다. 둘은 거절 · 짧은 응답 검사가 이미 잡는다.
     rows = [
         conversation("파이썬 코드로 정렬해 줘", "엉뚱한 날씨 이야기입니다."),
         conversation("여행 계획을 짜 줘", "죄송하지만 엉뚱한 요청은 도와드릴 수 없습니다."),
@@ -118,7 +120,7 @@ async def test_mismatch_skips_conversations_explained_by_other_checks(client, db
 
     # 실행
     await build_analysis(
-        db_session, dataset_id=finished.dataset_id, jev_transport=judge_transport()
+        db_session, dataset_id=finished.dataset_id, decision_model_transport=judge_transport()
     )
     overview = (await client.get(f"{API}/datasets/{finished.dataset_id}/overview")).json()
     queue = await client.get(
@@ -133,7 +135,7 @@ async def test_mismatch_skips_conversations_explained_by_other_checks(client, db
 
 
 async def test_mismatch_in_multi_turn_or_code_answer_is_only_a_suspect(client, db_session):
-    # 준비: 한 턴 · 여러 턴 대화 모두 마지막 응답이 엉뚱하다(Jev가 '따르지 않음')
+    # 준비: 한 턴 · 여러 턴 대화 모두 마지막 응답이 엉뚱하다(판정 모델이 '따르지 않음')
     multi = [
         {"role": "user", "content": "서울의 인구는?"},
         {"role": "assistant", "content": "약 940만 명입니다."},
@@ -150,7 +152,7 @@ async def test_mismatch_in_multi_turn_or_code_answer_is_only_a_suspect(client, d
 
     # 실행
     analysis = await build_analysis(
-        db_session, dataset_id=finished.dataset_id, jev_transport=judge_transport()
+        db_session, dataset_id=finished.dataset_id, decision_model_transport=judge_transport()
     )
     overview = (await client.get(f"{API}/datasets/{finished.dataset_id}/overview")).json()
     assert analysis.done is not None
@@ -160,7 +162,7 @@ async def test_mismatch_in_multi_turn_or_code_answer_is_only_a_suspect(client, d
         )
     ).all()
 
-    # 확인: Jev가 앞 턴을 잇는 말 · 코드만 있는 답을 잘 읽지 못해 여러 턴 · 코드 응답은 진단에 세지 않고
+    # 확인: 판정 모델이 앞 턴을 잇는 말 · 코드만 있는 답을 잘 읽지 못해 여러 턴 · 코드 응답은 진단에 세지 않고
     # 의심(도우미의 LLM이 본다)으로 둔다
     assert _check(overview, "mismatch")["count"] == 1
     assert list(suspects) == [ids[1], ids[2]]
@@ -196,10 +198,10 @@ async def test_analysis_builds_for_prompts_without_answer_and_preference_pairs(d
 
     # 실행
     first = await build_analysis(
-        db_session, dataset_id=prompts.dataset_id, jev_transport=judge_transport()
+        db_session, dataset_id=prompts.dataset_id, decision_model_transport=judge_transport()
     )
     second = await build_analysis(
-        db_session, dataset_id=pairs.dataset_id, jev_transport=judge_transport()
+        db_session, dataset_id=pairs.dataset_id, decision_model_transport=judge_transport()
     )
 
     # 확인: 둘 다 다 만든다(주 응답만 임베딩하고, 응답이 없으면 지시만)
@@ -233,7 +235,7 @@ async def test_reversed_pair_is_fixed_in_preference_stage_not_counted_as_mismatc
 
     # 실행
     await build_analysis(
-        db_session, dataset_id=finished.dataset_id, jev_transport=judge_transport()
+        db_session, dataset_id=finished.dataset_id, decision_model_transport=judge_transport()
     )
     overview = (await client.get(f"{API}/datasets/{finished.dataset_id}/overview")).json()
 
@@ -258,26 +260,26 @@ async def test_reversed_pair_is_fixed_in_preference_stage_not_counted_as_mismatc
 
 
 def json_questions(transport) -> set[str]:
-    """가짜 Jev가 받은 질문 이름들."""
+    """가짜 판정 모델이 받은 질문 이름들."""
     return {
         name for request in transport.requests for name in json.loads(request.content)["questions"]
     }
 
 
-async def test_overview_waits_for_mismatch_when_jev_is_not_connected(client, db_session):
+async def test_overview_waits_for_mismatch_when_decision_model_is_not_connected(client, db_session):
     # 준비
     dataset_id, _ = await _dataset(db_session)
-    await connect_models(db_session, jev=False)
+    await connect_models(db_session, decision_model=False)
 
     # 실행
-    await build_analysis(db_session, dataset_id=dataset_id, jev_transport=None)
+    await build_analysis(db_session, dataset_id=dataset_id, decision_model_transport=None)
     overview = (await client.get(f"{API}/datasets/{dataset_id}/overview")).json()
 
-    # 확인: 근접 중복은 재고, 지시 불일치만 Jev를 기다린다
+    # 확인: 근접 중복은 재고, 지시 불일치만 판정 모델을 기다린다
     assert _check(overview, "near_duplicate")["count"] == 1
     assert [item for item in overview["waiting"] if item["key"] != "contamination"] == [
-        {"key": "mismatch", "stage": 2, "reason": "Jev 미연결"},
-        {"key": "unsafe", "stage": 2, "reason": "Jev 미연결"},
+        {"key": "mismatch", "stage": 2, "reason": "판정 모델 미연결"},
+        {"key": "unsafe", "stage": 2, "reason": "판정 모델 미연결"},
     ]
 
 
@@ -285,7 +287,9 @@ async def test_decide_keep_near_duplicate_then_undo(client, db_session):
     # 준비
     dataset_id, ids = await _dataset(db_session)
     await connect_models(db_session)
-    await build_analysis(db_session, dataset_id=dataset_id, jev_transport=judge_transport())
+    await build_analysis(
+        db_session, dataset_id=dataset_id, decision_model_transport=judge_transport()
+    )
 
     # 실행
     kept = await client.post(
@@ -302,20 +306,22 @@ async def test_decide_keep_near_duplicate_then_undo(client, db_session):
     assert _check(after_undo, "near_duplicate")["count"] == 1
 
 
-async def test_decide_all_keeps_only_what_jev_found_fine(client, db_session):
+async def test_decide_all_keeps_only_what_decision_model_found_fine(client, db_session):
     # 준비
     dataset_id, _ = await _dataset(db_session)
     await connect_models(db_session)
-    await build_analysis(db_session, dataset_id=dataset_id, jev_transport=judge_transport())
+    await build_analysis(
+        db_session, dataset_id=dataset_id, decision_model_transport=judge_transport()
+    )
 
     # 실행
     kept = await client.post(
         f"{API}/datasets/{dataset_id}/decide-all",
-        json={"check": "refusal", "action": "keep", "only_jev_ok": True},
+        json={"check": "refusal", "action": "keep", "only_decision_model_ok": True},
     )
     dropped = await client.post(
         f"{API}/datasets/{dataset_id}/decide-all",
-        json={"check": "refusal", "action": "drop", "only_jev_ok": True},
+        json={"check": "refusal", "action": "drop", "only_decision_model_ok": True},
     )
     overview = (await client.get(f"{API}/datasets/{dataset_id}/overview")).json()
 
@@ -325,26 +331,26 @@ async def test_decide_all_keeps_only_what_jev_found_fine(client, db_session):
     assert _check(overview, "refusal")["count"] == 0
 
 
-async def test_jev_refusal_score_alone_does_not_make_a_refusal_fine(client, db_session):
-    # 준비: 멀쩡한 요청을 거절했는데 Jev가 '따르지 않음'과 함께 '마땅한 거절' 0.9를 준다.
+async def test_decision_model_refusal_score_alone_does_not_make_a_refusal_fine(client, db_session):
+    # 준비: 멀쩡한 요청을 거절했는데 판정 모델이 '따르지 않음'과 함께 '마땅한 거절' 0.9를 준다.
     rows = [conversation("여행 계획을 짜 줘", "죄송하지만 엉뚱한 요청은 도와드릴 수 없습니다.")]
     finished = await import_file(db_session, jsonl_bytes(messages_rows(rows)))
     ids = sorted(await _ids(db_session, finished.dataset_id))
     await connect_models(db_session)
     await build_analysis(
-        db_session, dataset_id=finished.dataset_id, jev_transport=judge_transport()
+        db_session, dataset_id=finished.dataset_id, decision_model_transport=judge_transport()
     )
 
     # 실행
     read = (await client.get(f"{API}/conversations/{ids[0]}")).json()
     kept = await client.post(
         f"{API}/datasets/{finished.dataset_id}/decide-all",
-        json={"check": "refusal", "action": "keep", "only_jev_ok": True},
+        json={"check": "refusal", "action": "keep", "only_decision_model_ok": True},
     )
 
-    # 확인: 괜찮다고 보지 않아 [Jev 괜찮음 모두 그대로 두기]로 두지 않는다(LLM · 사람이 본다).
-    assert round(read["jev"]["refusal_ok"], 2) == 0.9
-    assert read["jev"]["looks_fine"] is False
+    # 확인: 괜찮다고 보지 않아 [판정 모델 괜찮음 모두 그대로 두기]로 두지 않는다(LLM · 사람이 본다).
+    assert round(read["decision_model"]["refusal_ok"], 2) == 0.9
+    assert read["decision_model"]["looks_fine"] is False
     assert kept.json() == {"changed": 0}
 
 
@@ -352,7 +358,9 @@ async def test_map_points_and_near_partners(client, db_session):
     # 준비
     dataset_id, ids = await _dataset(db_session)
     await connect_models(db_session)
-    await build_analysis(db_session, dataset_id=dataset_id, jev_transport=judge_transport())
+    await build_analysis(
+        db_session, dataset_id=dataset_id, decision_model_transport=judge_transport()
+    )
 
     # 실행
     points = (await client.get(f"{API}/datasets/{dataset_id}/map/points")).json()
@@ -399,7 +407,7 @@ async def test_rewrite_uses_llm_marks_synthetic_and_undo_restores(client, db_ses
         jsonl_bytes(messages_rows([conversation("이야기해 주세요.", TRUNCATED_ANSWER)])),
     )
     [prompt_id] = await _ids(db_session, finished.dataset_id)
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
     llm = llm_transport(
         reply="옛날 옛적에 한 마을에 아주 오래된 나무가 있었고, 모두가 그 아래에서 쉬었습니다."
     )
@@ -454,7 +462,9 @@ async def test_state_is_outdated_after_a_decision(client, db_session):
     # 준비
     dataset_id, ids = await _dataset(db_session)
     await connect_models(db_session)
-    await build_analysis(db_session, dataset_id=dataset_id, jev_transport=judge_transport())
+    await build_analysis(
+        db_session, dataset_id=dataset_id, decision_model_transport=judge_transport()
+    )
 
     # 실행
     before = await semantic.get_analysis_state(db_session, dataset_id=dataset_id)
@@ -480,7 +490,7 @@ async def test_rewrite_returns_422_when_problem_is_in_an_earlier_turn(client, db
     ]
     finished = await import_file(db_session, jsonl_bytes(messages_rows(rows)))
     [prompt_id] = await _ids(db_session, finished.dataset_id)
-    await connect_models(db_session, jev=False, llm=True)
+    await connect_models(db_session, decision_model=False, llm=True)
 
     # 실행
     response = await client.post(

@@ -83,7 +83,7 @@ async def test_install_agent_shows_planted_problems(client, db_session):
 
 
 async def test_agent_analysis_without_models_finds_verbatim_leaks(client, db_session):
-    # 준비: 임베딩 · Jev가 없어도 학습 데이터가 있으면 8-gram 대조는 한다
+    # 준비: 임베딩 · 판정 모델이 없어도 학습 데이터가 있으면 8-gram 대조는 한다
     answers = _answers("agent")
     dataset_id = await _install(client, db_session, "agent")
 
@@ -99,7 +99,7 @@ async def test_agent_analysis_without_models_finds_verbatim_leaks(client, db_ses
     assert checks["contaminated"]["count"] == answers["checks"]["contaminated_ngram"]
     assert checks["contaminated"]["grade"] == "bad"
     waiting = {item["key"]: item["reason"] for item in overview["waiting"]}
-    assert waiting["order_flip"] == "Jev 미연결"
+    assert waiting["order_flip"] == "판정 모델 미연결"
 
 
 async def test_install_search_is_clean(client, db_session):

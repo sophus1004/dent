@@ -43,7 +43,7 @@ export interface HelperApi {
   // 끝난 뒤 '남은 것'(사람이 골라 AI로 고치기)이 있는지 (없으면 true로 본다). 학습 도우미는 없다.
   hasLeft?: boolean
   // 실행 전 창의 소개(하는 일 · 반영 · 보이는 연결). 없으면 데이터 도우미의 소개
-  intro?: { does: string; applies: string; connections: ('llm' | 'jev')[] }
+  intro?: { does: string; applies: string; connections: ('llm' | 'decision_model')[] }
 }
 
 // 도는 동안 묻는 간격(밀리초)

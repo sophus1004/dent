@@ -5,7 +5,7 @@
                 1 시험지: 과제 · 정답 · 실행 기록 검사 한 장
                 2 채점: 채점기 지표(사람과 일치 · 순서 뒤집힘 · 긴 답 편향 · 사람끼리 일치) 한 장 + 채점기 학습 데이터 한 장
                 검사 줄의 [→]는 그 검사의 검토 큐(#/evaluation/<id>/review?check=)로 간다.
-                재지 못한 것은 흐린 줄(—)과 까닭(분석 전 · Jev 미연결 · 학습 데이터 없음 · 사람 판정 없음 …).
+                재지 못한 것은 흐린 줄(—)과 까닭(분석 전 · 판정 모델 미연결 · 학습 데이터 없음 · 사람 판정 없음 …).
                 카드 머리에 분석 만들기 칸(AnalysisAction) · [채점기 검증] · 할 수 있는 일이 없으면 [연결 설정].
   숫자는 GET …/overview 한 번. 작업이 데이터를 바꾸거나 분석이 끝나면 조용히 다시 읽는다.
   이 탭은 데이터를 바꾸지 않는다([분석 만들기]만 작업을 넣는다).
@@ -74,8 +74,8 @@ const overview = ref<OverviewRead | null>(null)
 const loadError = ref<string | null>(null)
 let controller: AbortController | null = null
 
-// 분석으로 할 수 있는 일이 있는지: 임베딩 · Jev 연결 또는 대조할 학습 데이터
-const canAnalyze = computed(() => isConnected('embedding') || isConnected('jev') || props.dataset.reference_count > 0)
+// 분석으로 할 수 있는 일이 있는지: 임베딩 · 판정 모델 연결 또는 대조할 학습 데이터
+const canAnalyze = computed(() => isConnected('embedding') || isConnected('decision_model') || props.dataset.reference_count > 0)
 
 const checks = computed<Check[]>(() => (overview.value ? overview.value.checks.map((check) => toCheck(check, datasetId.value)) : []))
 

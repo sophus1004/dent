@@ -80,13 +80,13 @@ async def run_map(
     *,
     dataset_id: int,
     transport: httpx.AsyncBaseTransport,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """데이터셋의 대기 중인 뜻 분석 작업을 작업 실행기처럼 처리 함수에 넘겨 끝까지 돌린다."""
     state = await semantic_map.get_map_state(db_session, dataset_id=dataset_id)
     assert state.run is not None and state.run.job_id is not None
     job = await jobs.get_job(db_session, job_id=state.run.job_id)
-    await run_map_job(job, transport=transport, jev_transport=jev_transport)
+    await run_map_job(job, transport=transport, decision_model_transport=decision_model_transport)
 
 
 async def build_map(
@@ -94,11 +94,14 @@ async def build_map(
     *,
     dataset_id: int,
     transport: httpx.AsyncBaseTransport,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> semantic_map.MapState:
     """뜻 분석 만들기를 누르고 끝까지 돌린 뒤 상태를 돌려준다."""
     await semantic_map.start_map(db_session, dataset_id=dataset_id)
     await run_map(
-        db_session, dataset_id=dataset_id, transport=transport, jev_transport=jev_transport
+        db_session,
+        dataset_id=dataset_id,
+        transport=transport,
+        decision_model_transport=decision_model_transport,
     )
     return await semantic_map.get_map_state(db_session, dataset_id=dataset_id)

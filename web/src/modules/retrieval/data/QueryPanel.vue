@@ -3,7 +3,7 @@
     머리     질의 #번호 · 이전(K) · 다음(J) · 닫기(Esc)
     질의     글 전체 · [글 고치기](고치면 출처가 사람으로)
     사실     출처 · 상태 · 첫 정답 순위 · 표시 · 답 근거
-    판정 · 순위  기준 검색 상위 10에 판정 · 유사도 · Jev를 겹친다(뜻 분석 전이면 판정 목록만).
+    판정 · 순위  기준 검색 상위 10에 판정 · 유사도 · 판정 모델을 겹친다(뜻 분석 전이면 판정 목록만).
              줄마다 [정답으로] · [오답으로] · [떼기]는 바로 반영하고 알림에 [되돌리기].
              제안이 걸린 줄은 빨강(거짓 오답) · 호박(빠진 정답 · 정답 의심) 표시.
     10위 밖  순위 밖의 판정(정답 · 오답)
@@ -338,7 +338,7 @@ function similarityText(value: number | null): string {
               </span>
               <span class="ml-auto flex items-center gap-2 font-mono text-meta text-muted-foreground">
                 <span v-if="item.similarity !== null">유사도 <b class="font-semibold text-foreground">{{ similarityText(item.similarity) }}</b></span>
-                <span v-if="item.jev_probability !== null">Jev <b class="font-semibold text-foreground">{{ item.jev_probability.toFixed(2) }}</b></span>
+                <span v-if="item.decision_model_probability !== null">판정 모델 <b class="font-semibold text-foreground">{{ item.decision_model_probability.toFixed(2) }}</b></span>
               </span>
             </div>
             <button

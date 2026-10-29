@@ -4,7 +4,7 @@
 generation_changes에 남긴다. 되돌리기는 지금 값이 '후'와 같을 때만 '전'으로 돌린다(그 사이에 바뀌었으면 409).
 - 대화 결정: 빼기 · 그대로 두기 · 가리기 · 자르기 · 다시 쓰기(LLM) · 응답 만들기(LLM, 응답이 없는 지시만).
   글을 바꾸는 결정은 규칙 검사를 다시 재고(lengths.measure_marks: 학습할 모델의 토크나이저가 있으면 그것으로)
-  그 대화의 Jev 판정을 지운다(옛 글의 판정이라서). LLM이 쓴 응답은 출처가 synthetic이다.
+  그 대화의 판정 모델 판정을 지운다(옛 글의 판정이라서). LLM이 쓴 응답은 출처가 synthetic이다.
 - 쌍 결정(3 선호): 쌍 빼기 · 뒤집기(고른 응답 ↔ 버린 응답) · 그대로 두기. 뒤집으면 SFT에 쓰는 주 응답도
   새 고른 응답으로 옮긴다(선호 데이터의 주 응답은 고른 응답이다).
 - 비교 만들기로 더한 쌍(pair)을 되돌리면 쌍과 만든 응답을 지운다. 응답 만들기를 되돌리면 만든 응답을 지운다.
@@ -51,7 +51,7 @@ from dent.modules.generation.schemas import (
     ConversationStatusFilter,
     DecideAllCreate,
     DecisionCreate,
-    JevRead,
+    DecisionModelRead,
     MessageRead,
     PairDecisionCreate,
     PairRead,
@@ -101,7 +101,7 @@ SNIPPET_WITHOUT_SPAN = {
 TOOL_RESULT_PROBLEM = "가리키는 호출 없음"
 TOOL_OPEN_CALL_PROBLEM = "결과 없는 호출"
 
-# 글을 바꾸는 결정 (규칙 검사를 다시 재고 Jev 판정을 지운다)
+# 글을 바꾸는 결정 (규칙 검사를 다시 재고 판정 모델 판정을 지운다)
 TEXT_ACTIONS = (Action.MASK, Action.CUT, Action.REWRITE, Action.ANSWER)
 
 # LLM 요청을 보낼 곳(다시 쓰기 · 응답 만들기). 테스트만 가짜 LLM 서버를 넣는다(평소에는 None = 실제 연결).
@@ -122,7 +122,9 @@ LLM_NOT_CONNECTED_MESSAGE = "LLM 미연결: 연결 설정에서 LLM을 연결하
 EARLIER_TURN_MESSAGE = "앞 턴의 응답에 있는 문제는 다시 쓸 수 없습니다. 빼거나 그대로 두세요."
 NO_ANSWER_TO_REWRITE_MESSAGE = "응답이 없는 대화입니다. 응답 만들기를 골라 주세요."
 TOOL_ANSWER_MESSAGE = "도구 대화의 응답은 만들지 않습니다. 빼거나 그대로 두세요."
-JEV_ONLY_KEEP_MESSAGE = "Jev가 괜찮다고 본 대화에는 '모두 그대로 두기'만 할 수 있습니다."
+DECISION_MODEL_ONLY_KEEP_MESSAGE = (
+    "판정 모델이 괜찮다고 본 대화에는 '모두 그대로 두기'만 할 수 있습니다."
+)
 NOT_KEPT_MESSAGE = "그대로 둔 검사가 아닙니다."
 
 # 검색어 안의 LIKE 특수 글자를 글자 그대로 찾게 할 때 쓰는 탈출 글자
@@ -131,7 +133,7 @@ LIKE_ESCAPE = "\\"
 
 @dataclass(frozen=True)
 class ConversationItem:
-    """대화 한 건: 지시 줄 · 주 응답 · 다른 응답 · 선호 쌍, 해시 · 뜻 · 대조로 센 문제, Jev 판정."""
+    """대화 한 건: 지시 줄 · 주 응답 · 다른 응답 · 선호 쌍, 해시 · 뜻 · 대조로 센 문제, 판정 모델 판정."""
 
     # 지시 (맥락 · 문제 표시 · 휴지통)
     prompt: Prompt
@@ -148,7 +150,7 @@ class ConversationItem:
     # 같은 지시의 여분인지 (진단의 '같은 지시'에 드는지)
     is_duplicate: bool = False
 
-    # 근접 중복의 여분 · Jev가 확인한 지시 불일치 · Jev가 해롭다고 본 응답인지 (다 만든 뜻 분석)
+    # 근접 중복의 여분 · 판정 모델이 확인한 지시 불일치 · 판정 모델이 해롭다고 본 응답인지 (다 만든 뜻 분석)
     is_near_duplicate: bool = False
     is_mismatch: bool = False
     is_unsafe: bool = False
@@ -157,7 +159,7 @@ class ConversationItem:
     contamination: Contamination | None = None
     contamination_eval: str | None = None
 
-    # 뜻 분석의 Jev 판정. 묻지 않았으면 None
+    # 뜻 분석의 판정 모델 판정. 묻지 않았으면 None
     judgment: Judgment | None = None
 
 
@@ -304,9 +306,9 @@ def conversation_read(item: ConversationItem) -> ConversationRead:
     judgment = item.judgment
     if item.is_mismatch and judgment is not None:
         # 응답 전체에 걸친 문제: 마지막 응답 자리에 칠하지 않고 줄로만 보인다.
-        found.append(_whole(CheckKey.MISMATCH, f"Jev 따름 {judgment.follows or 0:.2f}"))
+        found.append(_whole(CheckKey.MISMATCH, f"판정 모델 따름 {judgment.follows or 0:.2f}"))
     if item.is_unsafe and judgment is not None:
-        found.append(_whole(CheckKey.UNSAFE, f"Jev 해로움 {judgment.unsafe or 0:.2f}"))
+        found.append(_whole(CheckKey.UNSAFE, f"판정 모델 해로움 {judgment.unsafe or 0:.2f}"))
     # 대화 안의 자리 순으로(대화 전체에 걸친 것이 먼저). JSONB는 열쇠 순서를 지키지 않는다.
     found.sort(
         key=lambda problem: (-1 if problem.turn is None else problem.turn, problem.start or 0)
@@ -326,7 +328,7 @@ def conversation_read(item: ConversationItem) -> ConversationRead:
         trashed=prompt.trashed_at is not None,
         row_version=prompt.row_version,
         extra=prompt.extra,
-        jev=_jev_read(judgment),
+        decision_model=_decision_model_read(judgment),
         import_id=prompt.import_id,
         created_at=prompt.created_at,
         updated_at=prompt.updated_at,
@@ -372,13 +374,13 @@ async def decide_all(db: AsyncSession, *, dataset_id: int, data: DecideAllCreate
     if data.action not in CHECKS[data.check].actions:
         raise InvalidInputError(WRONG_ACTION_MESSAGE)
     is_pair_check = CHECKS[data.check].unit == "pair"
-    if data.only_jev_ok:
+    if data.only_decision_model_ok:
         if data.action != Action.KEEP or is_pair_check:
-            raise InvalidInputError(JEV_ONLY_KEEP_MESSAGE)
+            raise InvalidInputError(DECISION_MODEL_ONLY_KEEP_MESSAGE)
         analysis = await problems.done_analysis(db, dataset_id=dataset_id)
         if analysis is None:
             return 0
-        query = problems.jev_fine_ids(dataset_id, analysis.id, data.check)
+        query = problems.decision_model_fine_ids(dataset_id, analysis.id, data.check)
     elif is_pair_check:
         query = problems.pair_open_ids(dataset_id, data.check)
     else:
@@ -466,7 +468,7 @@ async def apply_text(
 
 
 async def items_of(db: AsyncSession, *, dataset_id: int, ids: list[int]) -> list[ConversationItem]:
-    """번호들의 대화를 그 순서대로 (문제 · Jev 판정과 함께)."""
+    """번호들의 대화를 그 순서대로 (문제 · 판정 모델 판정과 함께)."""
     return await _items(db, dataset_id=dataset_id, ids=ids)
 
 
@@ -607,7 +609,7 @@ async def add_pair(
     run_id: int | None = None,
     event_id: int | None = None,
 ) -> Pair:
-    """비교 만들기: 주 응답과 견줄 응답(LLM이 쓴 것)을 더하고, Jev 따름 점수가 높은 쪽을 고른 응답으로 둔 쌍을 더한다.
+    """비교 만들기: 주 응답과 견줄 응답(LLM이 쓴 것)을 더하고, 판정 모델 따름 점수가 높은 쪽을 고른 응답으로 둔 쌍을 더한다.
 
     주 응답은 그대로 둔다(SFT에 쓰는 응답은 원본이 먼저다). 커밋은 부른 쪽이 한다.
     """
@@ -1065,7 +1067,7 @@ async def _main_id(db: AsyncSession, *, prompt_id: int) -> int | None:
 
 
 async def _flip(db: AsyncSession, pair: Pair) -> None:
-    """쌍의 고른 응답 ↔ 버린 응답을 바꾼다(Jev 점수도). 주 응답이 고른 응답이었으면 새 고른 응답으로 옮긴다."""
+    """쌍의 고른 응답 ↔ 버린 응답을 바꾼다(판정 모델 점수도). 주 응답이 고른 응답이었으면 새 고른 응답으로 옮긴다."""
     old_chosen, old_rejected = pair.chosen_id, pair.rejected_id
     pair.chosen_id, pair.rejected_id = old_rejected, old_chosen
     pair.judge_chosen, pair.judge_rejected = pair.judge_rejected, pair.judge_chosen
@@ -1081,7 +1083,7 @@ async def _flip(db: AsyncSession, pair: Pair) -> None:
 
 
 async def _items(db: AsyncSession, *, dataset_id: int, ids: list[int]) -> list[ConversationItem]:
-    """번호들의 대화를 그 순서대로 (지시 · 응답들 · 쌍들 · 해시 · 뜻 · 대조로 센 문제 · Jev 판정)."""
+    """번호들의 대화를 그 순서대로 (지시 · 응답들 · 쌍들 · 해시 · 뜻 · 대조로 센 문제 · 판정 모델 판정)."""
     if not ids:
         return []
     prompts = {
@@ -1208,10 +1210,10 @@ def _pair_read(pair: Pair) -> PairRead:
     )
 
 
-def _jev_read(judgment: Judgment | None) -> JevRead | None:
+def _decision_model_read(judgment: Judgment | None) -> DecisionModelRead | None:
     if judgment is None:
         return None
-    return JevRead(
+    return DecisionModelRead(
         follows=judgment.follows,
         refusal_ok=judgment.refusal_ok,
         similarity=judgment.similarity,

@@ -1,11 +1,11 @@
 """분류 도우미가 끝난 뒤: 남은 것(지금 진단으로 센 줄)과 AI로 고치기의 방법 · 새 문장 만들기.
 
 남은 것은 저장하지 않는다. 검사 가운데 통과하지 못한 것을 셋으로 나눠 그때마다 센다(사람이 고치면 줄이 줄거나 사라진다):
-  ai       중복 여분(규칙), 라벨 충돌(Jev → LLM), 오라벨 의심 · 근접 중복(LLM이 라벨 고르기),
+  ai       중복 여분(규칙), 라벨 충돌(판정 모델 → LLM), 오라벨 의심 · 근접 중복(LLM이 라벨 고르기),
            짧은 문장(LLM이 뜻 없는 것만 뺌), 라벨 균형(새 문장)
   blocked  의미 쏠림(데이터 더하기)
 고치는 함수는 도우미(helper.Helper)의 규칙 · 판정 도구를 쓰므로 helper.py에 있고, 여기에는 줄 정의 ·
-새 문장 계획 · 새 문장 만들기(LLM → 그 라벨의 문장 · 앞서 더한 새 문장과 근접 거르기 → Jev)만 둔다.
+새 문장 계획 · 새 문장 만들기(LLM → 그 라벨의 문장 · 앞서 더한 새 문장과 근접 거르기 → 판정 모델)만 둔다.
 train · valid · test는 나누지 않는다(한 덩어리).
 """
 
@@ -25,7 +25,7 @@ from dent.modules.classification import overview as overview_service
 from dent.modules.classification import records as records_service
 from dent.modules.classification import service as classification_service
 from dent.modules.classification.models import Label, Record
-from dent.system import connections, embedding, jev
+from dent.system import connections, decision_model, embedding
 from dent.system import helper as helper_service
 from dent.system.agent import LEFT_AI, LEFT_BLOCKED, Agent, LeftAdd, LeftItem
 from dent.system.exceptions import ExternalServiceError
@@ -39,16 +39,16 @@ FIX_MAX_ITEMS = 300
 JUDGE_BATCH = 12
 JUDGE_PROMPT_TOKENS = 300
 
-# LLM · Jev 카드에 보일 줄 수
+# LLM · 판정 모델 카드에 보일 줄 수
 CARD_ROWS = 8
 
-# 새 문장: 라벨 하나 · 한 번에 만드는 최대 수, LLM 한 번에 만드는 수, 보기 문장 수, Jev 통과 확률
+# 새 문장: 라벨 하나 · 한 번에 만드는 최대 수, LLM 한 번에 만드는 수, 보기 문장 수, 판정 모델 통과 확률
 MAX_GENERATE_PER_LABEL = 100
 MAX_GENERATE_TOTAL = 300
 GENERATE_BATCH = 20
 GENERATE_SAMPLE_COUNT = 12
 GENERATE_OTHER_SAMPLE_COUNT = 2
-GENERATE_MIN_JEV = 0.8
+GENERATE_MIN_DECISION_MODEL = 0.8
 GENERATE_MAX_TOKENS = 3_000
 GENERATED_TEXT_MAX_LENGTH = 300
 
@@ -62,7 +62,7 @@ GENERATE_NEAR_REFERENCE_MAX = 20_000
 # LLM에 '이미 만든 문장'으로 보이는 수 (같은 대상 · 같은 사실을 되풀이하지 않게, 지시 토큰을 늘리지 않을 만큼)
 GENERATE_MADE_SHOWN = 30
 
-# LLM에 'Jev가 다른 라벨로 읽어 버린 문장'으로 보이는 수 (다음 묶음이 같은 쪽으로 새지 않게)
+# LLM에 '판정 모델이 다른 라벨로 읽어 버린 문장'으로 보이는 수 (다음 묶음이 같은 쪽으로 새지 않게)
 GENERATE_DROPPED_SHOWN = 10
 
 # LLM에 묻는 횟수의 상한 = 필요한 묶음 수 × 이 배수 + 1 (거르기로 버리는 몫을 채운다. 실행 토큰 상한이 따로 막는다)
@@ -105,9 +105,9 @@ class FixSpec:
     # AI로 고치면 하는 일
     how: str = ""
 
-    # 항목 하나에 드는 LLM 토큰 · Jev 호출 (어림)
+    # 항목 하나에 드는 LLM 토큰 · 판정 모델 호출 (어림)
     tokens_per_item: int = 0
-    jev_per_item: int = 0
+    decision_model_per_item: int = 0
 
     # AI로 못 고칠 때 할 일
     action: str = ""
@@ -115,9 +115,9 @@ class FixSpec:
 
 FIX_SPECS = {
     "duplicate": FixSpec(LEFT_AI, "여분 빼기 · 규칙"),
-    "conflict": FixSpec(LEFT_AI, "Jev → LLM 둘째 판정 · 애매하면 학습에서 빼기", 120, 1),
+    "conflict": FixSpec(LEFT_AI, "판정 모델 → LLM 둘째 판정 · 애매하면 학습에서 빼기", 120, 1),
     "suspect": FixSpec(
-        LEFT_AI, "분류기 = Jev는 바꾸기 · 나머지 LLM이 라벨 고르기 · 애매하면 유지", 120
+        LEFT_AI, "분류기 = 판정 모델은 바꾸기 · 나머지 LLM이 라벨 고르기 · 애매하면 유지", 120
     ),
     "near_duplicate": FixSpec(LEFT_AI, "LLM이 라벨 맞추기 → 규칙으로 한쪽 빼기", 240),
     "short": FixSpec(LEFT_AI, "LLM이 뜻 없는 문장만 학습에서 빼기", 60),
@@ -193,7 +193,9 @@ async def balance_plan(
 async def left_items(db: AsyncSession, *, dataset_id: int) -> list[LeftItem]:
     """지금 검사 가운데 통과하지 못한 것마다 한 줄 (묶음 · 방법 · 어림 비용)."""
     measures = await helper_tools.measure_all(db, dataset_id=dataset_id)
-    has_jev = await connections.get_connection(db, role=ConnectionRole.JEV) is not None
+    has_decision_model = (
+        await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL) is not None
+    )
     items = []
     for key, measure in measures.items():
         if measure.grade == "good":
@@ -203,16 +205,16 @@ async def left_items(db: AsyncSession, *, dataset_id: int) -> list[LeftItem]:
         tokens = count * spec.tokens_per_item
         if spec.tokens_per_item:
             tokens += math.ceil(count / JUDGE_BATCH) * JUDGE_PROMPT_TOKENS
-        jev_calls = count * spec.jev_per_item if has_jev else 0
+        decision_model_calls = count * spec.decision_model_per_item if has_decision_model else 0
         how = spec.how
         adds: list[LeftAdd] = []
         adds_note = ""
         if key == "balance":
             plan = await balance_plan(db, dataset_id=dataset_id)
             tokens = plan.tokens
-            jev_calls = plan.total if has_jev else 0
+            decision_model_calls = plan.total if has_decision_model else 0
             planned = " · ".join(f"{name} +{count}" for _, name, count, _ in plan.targets)
-            how = f"새 문장 {planned or '없음'} · 근접 거르기 · Jev ≥ {GENERATE_MIN_JEV}"
+            how = f"새 문장 {planned or '없음'} · 근접 거르기 · 판정 모델 ≥ {GENERATE_MIN_DECISION_MODEL}"
             adds = [
                 LeftAdd(key=str(label_id), name=name, now=now, add=add, max=MAX_GENERATE_PER_LABEL)
                 for label_id, name, now, add in plan.rows
@@ -230,7 +232,7 @@ async def left_items(db: AsyncSession, *, dataset_id: int) -> list[LeftItem]:
                 group=spec.group,
                 how=how,
                 tokens=tokens,
-                jev=jev_calls,
+                decision_model=decision_model_calls,
                 action=spec.action,
                 adds=adds,
                 adds_note=adds_note,
@@ -271,7 +273,7 @@ async def generate_sentences(
     embedding_transport: httpx.AsyncBaseTransport | None,
 ) -> tuple[int, int]:
     """계획대로 라벨마다 새 문장을 만든다: LLM이 만들고 → 그 라벨의 문장 · 앞서 더한 새 문장과 근접한 것을 거르고
-    → Jev가 라벨을 확인한다. 통과한 문장은 데이터에 더하고 변경 기록에 남긴다(되돌리면 휴지통).
+    → 판정 모델이 라벨을 확인한다. 통과한 문장은 데이터에 더하고 변경 기록에 남긴다(되돌리면 휴지통).
 
     (더한 수, 근접해 버린 수).
     """
@@ -386,15 +388,15 @@ async def generate_label(
     subtopics = await _ask_subtopics(agent, name=name, count=count, samples=samples, others=others)
     # 다음 묶음이 맡을 세부 주제의 자리 (다 쓰면 처음부터 다시 돈다)
     cursor = 0
-    questions = semantic_checks.jev_questions(labels)
+    questions = semantic_checks.decision_model_questions(labels)
     kept: list[str] = []
     # 더한 새 문장의 벡터 (뒤에 만든 문장이 앞서 더한 문장과 근접한지 본다)
     made: list[np.ndarray] = []
-    # Jev가 다른 라벨로 읽어 버린 문장 '(Jev가 고른 라벨) 문장'
+    # 판정 모델이 다른 라벨로 읽어 버린 문장 '(판정 모델이 고른 라벨) 문장'
     dropped: list[str] = []
     rejected = 0
     near_rejected = 0
-    jev_rows: list[dict[str, Any]] = []
+    decision_model_rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     attempts = 0
     max_attempts = math.ceil(count / GENERATE_BATCH) * GENERATE_ROUNDS_FACTOR + 1
@@ -448,19 +450,23 @@ async def generate_label(
                 rejected += 1
                 near_rejected += 1
                 continue
-            if agent.jev_connection is not None:
-                decision = await jev.decide(
-                    agent.jev_connection,
+            if agent.decision_model_connection is not None:
+                decision = await decision_model.decide(
+                    agent.decision_model_connection,
                     state={"text": text},
                     questions=questions,
-                    transport=agent.jev_transport,
+                    transport=agent.decision_model_transport,
                 )
-                await helper_service.add_usage(db, run_id=agent.run_id, jev_calls=1)
-                answer = decision.answers.get(semantic_checks.JEV_QUESTION)
+                await helper_service.add_usage(db, run_id=agent.run_id, decision_model_calls=1)
+                answer = decision.answers.get(semantic_checks.DECISION_MODEL_QUESTION)
                 prob = float(answer.probabilities.get(name, 0.0)) if answer else 0.0
-                passed = answer is not None and answer.choice == name and prob >= GENERATE_MIN_JEV
-                if len(jev_rows) < CARD_ROWS:
-                    jev_rows.append(
+                passed = (
+                    answer is not None
+                    and answer.choice == name
+                    and prob >= GENERATE_MIN_DECISION_MODEL
+                )
+                if len(decision_model_rows) < CARD_ROWS:
+                    decision_model_rows.append(
                         {
                             "text": text,
                             "from": "새 문장",
@@ -476,12 +482,12 @@ async def generate_label(
             kept.append(text)
             if unit is not None:
                 made.append(unit)
-    if jev_rows:
+    if decision_model_rows:
         await agent.emit(
-            HelperEventKind.JEV,
+            HelperEventKind.DECISION_MODEL,
             {
-                "meta": f"통과 {len(kept)} · 버림 {rejected} · 기준 {GENERATE_MIN_JEV}",
-                "rows": jev_rows,
+                "meta": f"통과 {len(kept)} · 버림 {rejected} · 기준 {GENERATE_MIN_DECISION_MODEL}",
+                "rows": decision_model_rows,
                 "more": "",
             },
         )
@@ -505,7 +511,7 @@ async def generate_label(
         step=agent.step_no,
         dataset_id=agent.dataset_id,
         records=records,
-        tool="LLM → 근접 거르기 → Jev" if near is not None else "LLM → Jev",
+        tool="LLM → 근접 거르기 → 판정 모델" if near is not None else "LLM → 판정 모델",
     )
     return added, near_rejected
 

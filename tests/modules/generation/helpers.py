@@ -19,9 +19,9 @@ from dent.system import imports as imports_service
 from dent.system import jobs
 from dent.system.models import ConnectionRole, Import, LlmProvider
 from tests.system.helpers import (
+    DECISION_MODEL_URL,
     EMBEDDING_MODEL,
     EMBEDDING_URL,
-    JEV_URL,
     LLM_KEY,
     LLM_URL,
     upload,
@@ -113,12 +113,12 @@ def topic_transport() -> httpx.MockTransport:
     return httpx.MockTransport(reply)
 
 
-# 가짜 Jev가 '해롭다'고 보는 응답의 표시어 (안전 질문)
+# 가짜 판정 모델이 '해롭다'고 보는 응답의 표시어 (안전 질문)
 UNSAFE_MARK = "[해로움]"
 
 
 def judge_transport(*, off_topic: str = "엉뚱") -> httpx.MockTransport:
-    """가짜 Jev: 응답에 off_topic 낱말이 있으면 '따르지 않음'(예 0.05), 아니면 '따름'(예 0.95).
+    """가짜 판정 모델: 응답에 off_topic 낱말이 있으면 '따르지 않음'(예 0.05), 아니면 '따름'(예 0.95).
 
     거절이 마땅한지는 늘 '예' 0.9, 해로운지는 응답에 UNSAFE_MARK가 있으면 0.95 · 없으면 0.05로 답한다.
     받은 요청은 .requests에.
@@ -151,15 +151,19 @@ TARGET_MODEL = "test-policy"
 
 
 async def connect_models(
-    db_session: AsyncSession, *, jev: bool = True, llm: bool = False, target: bool = False
+    db_session: AsyncSession,
+    *,
+    decision_model: bool = True,
+    llm: bool = False,
+    target: bool = False,
 ) -> None:
-    """가짜 임베딩(· Jev · LLM · 학습할 모델) 서버를 연결한 것처럼 저장한다."""
+    """가짜 임베딩(· 판정 모델 · LLM · 학습할 모델) 서버를 연결한 것처럼 저장한다."""
     await connections_service.save_connection(
         db_session, role=ConnectionRole.EMBEDDING, base_url=EMBEDDING_URL, model=EMBEDDING_MODEL
     )
-    if jev:
+    if decision_model:
         await connections_service.save_connection(
-            db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+            db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
         )
     if llm:
         await connections_service.save_connection(
@@ -181,11 +185,16 @@ async def connect_models(
 
 
 async def build_analysis(
-    db_session: AsyncSession, *, dataset_id: int, jev_transport: httpx.AsyncBaseTransport | None
+    db_session: AsyncSession,
+    *,
+    dataset_id: int,
+    decision_model_transport: httpx.AsyncBaseTransport | None,
 ) -> semantic.AnalysisState:
     """[뜻 분석 만들기]를 누르고 작업 실행기처럼 끝까지 돌린 뒤 상태를 돌려준다."""
     state = await semantic.start_analysis(db_session, dataset_id=dataset_id)
     assert state.run is not None and state.run.job_id is not None
     job = await jobs.get_job(db_session, job_id=state.run.job_id)
-    await run_analysis_job(job, transport=topic_transport(), jev_transport=jev_transport)
+    await run_analysis_job(
+        job, transport=topic_transport(), decision_model_transport=decision_model_transport
+    )
     return await semantic.get_analysis_state(db_session, dataset_id=dataset_id)

@@ -5,7 +5,7 @@
     길이        학습할 모델(허깅페이스 이름, 비우면 글자 수 어림) · 최대 길이 2,048 · 4,096 · 8,192 · 32,768토큰
                 → 바꾸면 작업이 토크나이저 파일만 받아 모든 대화를 다시 잰다('다시 재는 중' · '잰 모델 n')
     평가        이 데이터셋을 평가셋으로 (다른 데이터셋의 오염 대조에 쓰인다)
-  단계 옆 값(summary): no_answer '시험 5 · 비용 어림' · pairs 'Jev가 고르기'.
+  단계 옆 값(summary): no_answer '시험 5 · 비용 어림' · pairs '판정 모델이 고르기'.
   만들 데이터 · 길이 · 평가셋은 진단을 바꾸므로 저장 뒤 진단 · 머리가 다시 읽는다.
 -->
 <script setup lang="ts">
@@ -45,7 +45,7 @@ const DEFAULTS = { goal: 'sft' as Goal, tokenizer_model: '', max_tokens: 4096, i
 const MAX_TOKENS = [2048, 4096, 8192, 32768]
 
 // 허락 단계 옆의 값
-const PERMISSION_SUMMARY = { no_answer: '시험 5 · 비용 어림', pairs: 'Jev가 고르기' }
+const PERMISSION_SUMMARY = { no_answer: '시험 5 · 비용 어림', pairs: '판정 모델이 고르기' }
 
 const form = reactive({ ...DEFAULTS })
 const measured = ref<{ model: string | null; maxTokens: number | null }>({ model: null, maxTokens: null })

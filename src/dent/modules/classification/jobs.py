@@ -81,11 +81,11 @@ async def run_map_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """뜻 분석(의미 지도 포함) 작업 하나를 처리한다.
 
-    transport · jev_transport는 테스트가 임베딩 · Jev 서버 대신 가짜 응답을 줄 때만.
+    transport · decision_model_transport는 테스트가 임베딩 · 판정 모델 서버 대신 가짜 응답을 줄 때만.
     """
     map_id = int(job.params["map_id"])
     try:
@@ -95,7 +95,7 @@ async def run_map_job(
                 map_id=map_id,
                 job_id=job.id,
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
             )
     except AppError as error:
         # 임베딩 서버 · 연결 문제처럼 사용자가 고칠 수 있는 것: 그 문장을 그대로 보여 준다.
@@ -124,13 +124,13 @@ async def run_helper_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     embedding_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """도우미 실행(또는 AI로 고치기) 하나를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
 
     실패(LLM 답 없음 등)는 작업도 같은 문장으로 실패, 멈춤은 취소, 나머지는 결과(바꾼 수 · 토큰)와 함께 끝낸다.
-    transport · jev_transport · embedding_transport는 테스트가 서버 대신 가짜 응답을 줄 때만.
+    transport · decision_model_transport · embedding_transport는 테스트가 서버 대신 가짜 응답을 줄 때만.
     """
     run_id = int(job.params["run_id"])
     try:
@@ -139,7 +139,7 @@ async def run_helper_job(
                 session,
                 run_id=run_id,
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
                 embedding_transport=embedding_transport,
                 fix=[str(key) for key in job.params["fix"]] if "fix" in job.params else None,
                 round_no=int(job.params.get("round", 0)),
@@ -167,7 +167,7 @@ async def run_helper_job(
                     "changed": run.changed,
                     "held": run.held,
                     "llm_tokens": run.llm_tokens,
-                    "jev_calls": run.jev_calls,
+                    "decision_model_calls": run.decision_model_calls,
                 },
             )
         # fail_job은 스스로 커밋하고, 취소 · 끝내기는 부른 쪽이 커밋한다.
@@ -187,12 +187,12 @@ async def fail_interrupted_helper(job: Job) -> None:
 async def run_training_job(
     job: Job,
     *,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     command: list[str] | None = None,
 ) -> None:
     """학습 도우미 실행 하나(한 번 학습 · 자동 개선)를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
 
-    jev_transport · command는 테스트가 Jev 서버 · 학습 프로세스 대신 가짜를 줄 때만.
+    decision_model_transport · command는 테스트가 판정 모델 서버 · 학습 프로세스 대신 가짜를 줄 때만.
     """
     run_id = int(job.params["run_id"])
     try:
@@ -207,7 +207,7 @@ async def run_training_job(
                 settings=dict(job.params["settings"]),
                 manual_keys=list(job.params.get("manual") or []),
                 base=job.params.get("base"),
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
                 command=command,
             )
     except Exception:
@@ -229,7 +229,11 @@ async def run_training_job(
             await jobs.finish_job(
                 session,
                 job_id=job.id,
-                result={"status": run.status, "changed": run.changed, "jev_calls": run.jev_calls},
+                result={
+                    "status": run.status,
+                    "changed": run.changed,
+                    "decision_model_calls": run.decision_model_calls,
+                },
             )
         # fail_job은 스스로 커밋하고, 취소 · 끝내기는 부른 쪽이 커밋한다.
         await session.commit()

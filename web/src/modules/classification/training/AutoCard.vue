@@ -68,7 +68,7 @@ const loopNow = computed(() => {
   if (!running.value || !current) return null
   if (current.key === 'search' || current.key === 'probe') return 'search'
   if (String(current.key).startsWith('fix-')) return 'fix'
-  if (current.plan === 'Jev') return 'blame'
+  if (current.plan === '판정 모델') return 'blame'
   return 'train'
 })
 // 첫 판 전 단계(메모리 확인 · 설정 찾기): 있으면 고리 앞에 한 칸. 도는 동안은 그 단계의 이름과 지금 후보 · 배치

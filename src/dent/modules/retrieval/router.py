@@ -467,7 +467,7 @@ async def list_suggestions(
                 grade=row.grade,
                 rank=row.suggestion.rank,
                 similarity=row.suggestion.similarity,
-                jev_probability=row.suggestion.jev_probability,
+                decision_model_probability=row.suggestion.decision_model_probability,
                 is_confirmed=row.suggestion.is_confirmed,
                 decision=row.suggestion.decision,  # type: ignore[arg-type]
             )
@@ -497,7 +497,7 @@ async def keep_suggestion(suggestion_id: int, db: Db) -> ChangedRead:
 
 @router.post("/datasets/{dataset_id}/suggestions/accept-confirmed")
 async def accept_confirmed_suggestions(dataset_id: int, db: Db) -> ChangedRead:
-    """Jev가 확인한 대기 제안을 모두 수락한다."""
+    """판정 모델이 확인한 대기 제안을 모두 수락한다."""
     changed = await suggestions_service.accept_confirmed(db, dataset_id=dataset_id)
     return ChangedRead(changed=changed)
 
@@ -705,7 +705,7 @@ def _ranked_read(item: records_service.RankedItem) -> RankedDocumentRead:
         rank=item.rank,
         similarity=item.similarity,
         flag=item.flag,  # type: ignore[arg-type]
-        jev_probability=item.jev_probability,
+        decision_model_probability=item.decision_model_probability,
     )
 
 
@@ -716,5 +716,5 @@ def _judged_query_read(item: records_service.JudgedQuery) -> JudgedQueryRead:
         grade=item.grade,
         rank=item.rank,
         similarity=item.similarity,
-        jev_probability=item.jev_probability,
+        decision_model_probability=item.decision_model_probability,
     )

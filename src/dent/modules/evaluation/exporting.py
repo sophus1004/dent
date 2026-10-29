@@ -52,7 +52,7 @@ from dent.modules.evaluation.schemas import (
 )
 from dent.modules.evaluation.steps import (
     QUESTION_NAMES,
-    jev_question,
+    decision_model_question,
     state_of,
     step_label,
     steps_of,
@@ -396,7 +396,7 @@ def _step_lines(context: _Context) -> list[dict[str, Any]]:
         lines.append(
             {
                 "state": state_of(context.task, context.run.messages, step),
-                "questions": {question.value: jev_question(question, swapped=False)},
+                "questions": {question.value: decision_model_question(question, swapped=False)},
                 "answer": answer,
                 SOURCE_COLUMN: origin,
                 GROUP_COLUMN: context.group,

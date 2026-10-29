@@ -1,6 +1,6 @@
 <!--
   홈의 시스템 칸: /readyz를 줄로 보인다. DB · 스키마 · 저장 공간 · 작업 실행기.
-  머리에는 정상 · 오류 · 미연결 개수가 있다. 모델(임베딩 · Jev · LLM)은 옆의 모델 칸이 보인다.
+  머리에는 정상 · 오류 · 미연결 개수가 있다. 모델(임베딩 · 판정 모델 · LLM)은 옆의 모델 칸이 보인다.
 -->
 <script setup lang="ts">
 import { CircleCheck } from '@lucide/vue'

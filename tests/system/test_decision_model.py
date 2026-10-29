@@ -1,14 +1,19 @@
-"""Jev 판정 서버 테스트: 연결 확인(/health 있음 · 없음), 판정 받기, 모델 고르기. 가짜 서버를 쓴다."""
+"""판정 모델 서버 테스트: 연결 확인(/health 있음 · 없음), 판정 받기, 모델 고르기. 가짜 서버를 쓴다."""
 
 import json
 
 import pytest
 
-from dent.system import jev
+from dent.system import decision_model
 from dent.system.connections import new_connection
 from dent.system.exceptions import ExternalServiceError
 from dent.system.models import Connection, ConnectionRole
-from tests.system.helpers import JEV_URL, busy_transport, jev_transport, refused_transport
+from tests.system.helpers import (
+    DECISION_MODEL_URL,
+    busy_transport,
+    decision_model_transport,
+    refused_transport,
+)
 
 QUESTIONS = {
     "q": {
@@ -20,15 +25,17 @@ QUESTIONS = {
 
 
 def _connection(model: str | None = None) -> Connection:
-    return new_connection(role=ConnectionRole.JEV, base_url=JEV_URL, model=model)
+    return new_connection(
+        role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=model
+    )
 
 
-async def test_check_jev_server_reads_health_and_test_decision():
+async def test_check_decision_model_server_reads_health_and_test_decision():
     # 준비
-    transport = jev_transport()
+    transport = decision_model_transport()
 
     # 실행
-    result = await jev.check_jev_server(_connection(), transport=transport)
+    result = await decision_model.check_decision_model_server(_connection(), transport=transport)
 
     # 확인
     assert result.ok
@@ -40,9 +47,11 @@ async def test_check_jev_server_reads_health_and_test_decision():
     assert [request.url.path for request in transport.requests] == ["/health", "/v1/systemone"]
 
 
-async def test_check_jev_server_works_without_health_like_typesafe():
+async def test_check_decision_model_server_works_without_health_like_typesafe():
     # 실행
-    result = await jev.check_jev_server(_connection(), transport=jev_transport(with_health=False))
+    result = await decision_model.check_decision_model_server(
+        _connection(), transport=decision_model_transport(with_health=False)
+    )
 
     # 확인
     assert result.ok
@@ -51,18 +60,22 @@ async def test_check_jev_server_works_without_health_like_typesafe():
     assert result.detail.endswith("ms")
 
 
-async def test_check_jev_server_reports_refused_connection():
+async def test_check_decision_model_server_reports_refused_connection():
     # 실행
-    result = await jev.check_jev_server(_connection(), transport=refused_transport())
+    result = await decision_model.check_decision_model_server(
+        _connection(), transport=refused_transport()
+    )
 
     # 확인
     assert not result.ok
     assert result.detail == "연결 거부"
 
 
-async def test_check_jev_server_fails_when_answer_is_not_one_of_the_options():
+async def test_check_decision_model_server_fails_when_answer_is_not_one_of_the_options():
     # 실행
-    result = await jev.check_jev_server(_connection(), transport=jev_transport(choice="maybe"))
+    result = await decision_model.check_decision_model_server(
+        _connection(), transport=decision_model_transport(choice="maybe")
+    )
 
     # 확인
     assert not result.ok
@@ -71,10 +84,10 @@ async def test_check_jev_server_fails_when_answer_is_not_one_of_the_options():
 
 async def test_decide_returns_parsed_answers_and_omits_model_when_auto():
     # 준비
-    transport = jev_transport()
+    transport = decision_model_transport()
 
     # 실행
-    decision = await jev.decide(
+    decision = await decision_model.decide(
         _connection(), state={"text": "안녕"}, questions=QUESTIONS, transport=transport
     )
 
@@ -90,12 +103,12 @@ async def test_decide_returns_parsed_answers_and_omits_model_when_auto():
 
 async def test_decide_sends_connection_model_unless_overridden():
     # 준비
-    transport = jev_transport()
+    transport = decision_model_transport()
     connection = _connection(model="multilingual")
 
     # 실행
-    await jev.decide(connection, state={}, questions=QUESTIONS, transport=transport)
-    await jev.decide(
+    await decision_model.decide(connection, state={}, questions=QUESTIONS, transport=transport)
+    await decision_model.decide(
         connection, state={}, questions=QUESTIONS, model="english", transport=transport
     )
 
@@ -107,7 +120,7 @@ async def test_decide_sends_connection_model_unless_overridden():
 async def test_decide_raises_external_service_error_when_server_is_down():
     # 실행
     with pytest.raises(ExternalServiceError) as caught:
-        await jev.decide(
+        await decision_model.decide(
             _connection(), state={}, questions=QUESTIONS, transport=refused_transport()
         )
 
@@ -117,10 +130,10 @@ async def test_decide_raises_external_service_error_when_server_is_down():
 
 async def test_decide_waits_while_server_pushes_back():
     # 준비: 작업 여럿이 함께 물어 서버가 두 번 되민다
-    transport = busy_transport(jev_transport(), times=2)
+    transport = busy_transport(decision_model_transport(), times=2)
 
     # 실행
-    decision = await jev.decide(
+    decision = await decision_model.decide(
         _connection(), state={"text": "안녕"}, questions=QUESTIONS, transport=transport
     )
 

@@ -112,8 +112,11 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 def choose_embedded_models(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """실행할 때 내장 모델을 고른 것처럼 한다(런처가 넘기는 환경 변수). 비운 역할은 올리지 않은 것이다."""
 
-    def choose(*, embedding: str = "", jev: str = "", device: str = "cpu") -> None:
-        picked = {ConnectionRole.EMBEDDING: embedding, ConnectionRole.JEV: jev}
+    def choose(*, embedding: str = "", decision_model: str = "", device: str = "cpu") -> None:
+        picked = {
+            ConnectionRole.EMBEDDING: embedding,
+            ConnectionRole.DECISION_MODEL: decision_model,
+        }
         choices = [ModelChoice(role=role, device=device) for role, key in picked.items() if key]
         monkeypatch.setenv(RUN_ENV, encode_choices(choices))
 

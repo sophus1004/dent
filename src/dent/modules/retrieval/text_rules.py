@@ -201,7 +201,7 @@ def document_input(
     """학습 글: 머리말(제목 › 머리말 칸 › 구획 경로) + 본문. 머리말이 없으면 본문 그대로.
 
     본문이 구획 경로의 마지막 제목으로 시작하면 그 제목은 머리말에 다시 붙이지 않는다.
-    임베딩 · 오답 찾기 · Jev 판정 · 내보내기가 모두 이 글을 쓴다(학습 글 = 색인 글).
+    임베딩 · 오답 찾기 · 판정 모델 판정 · 내보내기가 모두 이 글을 쓴다(학습 글 = 색인 글).
     """
     parts = [part for part in (title.strip(), header.strip()) if part]
     if section_header and section:

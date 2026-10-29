@@ -69,10 +69,10 @@ const statusText = computed(() => {
   return `DB ${words.value.db} · 작업 실행기 ${words.value.worker}`
 })
 
-// 상태 줄 툴팁. 좁아서 잘리는 글자와 외부 모델 연결까지. 예: '… · 임베딩 연결됨 · Jev 연결됨'
+// 상태 줄 툴팁. 좁아서 잘리는 글자와 외부 모델 연결까지. 예: '… · 임베딩 연결됨 · 판정 모델 연결됨'
 const statusTooltip = computed(() => {
   if (!readiness.value) return statusText.value
-  return `${statusText.value} · 임베딩 ${words.value.embedding} · Jev ${words.value.jev}`
+  return `${statusText.value} · 임베딩 ${words.value.embedding} · 판정 모델 ${words.value.decision_model}`
 })
 </script>
 

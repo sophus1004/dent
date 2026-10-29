@@ -154,7 +154,7 @@ export function exportFileUrl(exportId: number): string {
 
 // ---------- 외부 모델 연결 ----------
 
-/** 세 역할(임베딩 · Jev · LLM)의 연결과 마지막 확인 결과. */
+/** 세 역할(임베딩 · 판정 모델 · LLM)의 연결과 마지막 확인 결과. */
 export function listConnections(signal?: AbortSignal): Promise<ConnectionRead[]> {
   return request('GET', `${BASE}/connections`, { signal })
 }

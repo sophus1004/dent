@@ -184,7 +184,7 @@ export function getMapMatches(datasetId: number, q: string, signal?: AbortSignal
 
 // ---------- 제안: 오라벨 의심 ----------
 
-/** 오라벨 의심 목록. Jev가 확인한 것 · 지금 라벨 확률이 낮은 것부터. 뜻 분석이 없으면 404. */
+/** 오라벨 의심 목록. 판정 모델이 확인한 것 · 지금 라벨 확률이 낮은 것부터. 뜻 분석이 없으면 404. */
 export function listSuspects(
   datasetId: number,
   query: SuspectQuery = {},
@@ -207,7 +207,7 @@ export function keepSuspect(datasetId: number, textHash: string): Promise<Change
   return request('POST', `${BASE}/datasets/${datasetId}/suspects/${textHash}/keep`)
 }
 
-/** Jev도 확인한 의심을 모두 추천 라벨로 수락한다. changed는 수락한 의심 수. */
+/** 판정 모델도 확인한 의심을 모두 추천 라벨로 수락한다. changed는 수락한 의심 수. */
 export function acceptConfirmedSuspects(datasetId: number): Promise<ChangedRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/suspects/accept-confirmed`)
 }

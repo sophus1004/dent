@@ -1,4 +1,4 @@
-"""검색 모듈 테스트 도우미: 파일을 올려 끝까지 가져오기, 가짜 임베딩 · Jev 연결, 뜻 분석 끝까지 돌리기.
+"""검색 모듈 테스트 도우미: 파일을 올려 끝까지 가져오기, 가짜 임베딩 · 판정 모델 연결, 뜻 분석 끝까지 돌리기.
 
 파일 올리기와 가짜 외부 서버는 시스템 도우미(tests.system.helpers)를 쓴다.
 """
@@ -19,7 +19,7 @@ from dent.system import connections as connections_service
 from dent.system import imports as imports_service
 from dent.system import jobs
 from dent.system.models import ConnectionRole, Import
-from tests.system.helpers import EMBEDDING_MODEL, EMBEDDING_URL, JEV_URL, upload
+from tests.system.helpers import DECISION_MODEL_URL, EMBEDDING_MODEL, EMBEDDING_URL, upload
 
 
 def csv_bytes(header: list[str], rows: list[list[Any]]) -> bytes:
@@ -71,10 +71,10 @@ async def connect_embedding(db_session: AsyncSession) -> None:
     )
 
 
-async def connect_jev(db_session: AsyncSession) -> None:
-    """가짜 Jev 서버를 연결한 것처럼 저장한다."""
+async def connect_decision_model(db_session: AsyncSession) -> None:
+    """가짜 판정 모델 서버를 연결한 것처럼 저장한다."""
     await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
     )
 
 
@@ -83,18 +83,20 @@ async def build_analysis(
     *,
     dataset_id: int,
     transport: httpx.AsyncBaseTransport,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> semantic.AnalysisState:
     """[뜻 분석 만들기]를 누르고 작업 실행기처럼 끝까지 돌린 뒤 상태를 돌려준다."""
     state = await semantic.start_analysis(db_session, dataset_id=dataset_id)
     assert state.run is not None and state.run.job_id is not None
     job = await jobs.get_job(db_session, job_id=state.run.job_id)
-    await run_analysis_job(job, transport=transport, jev_transport=jev_transport)
+    await run_analysis_job(
+        job, transport=transport, decision_model_transport=decision_model_transport
+    )
     return await semantic.get_analysis_state(db_session, dataset_id=dataset_id)
 
 
-def contains_jev(yes: float) -> httpx.MockTransport:
-    """'답을 담나'에 늘 같은 예 확률을 주는 가짜 Jev. 받은 요청은 .requests에."""
+def contains_decision_model(yes: float) -> httpx.MockTransport:
+    """'답을 담나'에 늘 같은 예 확률을 주는 가짜 판정 모델. 받은 요청은 .requests에."""
     requests: list[httpx.Request] = []
 
     def reply(request: httpx.Request) -> httpx.Response:

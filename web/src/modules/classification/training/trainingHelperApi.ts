@@ -27,7 +27,7 @@ export const trainingHelperApi: HelperApi = {
   intro: {
     does: '학습 → 틀린 것 나누기 → 데이터 탓 고치기 → 다시 학습',
     applies: '판마다 · 나빠지면 되돌림 · 영구 삭제 없음',
-    connections: ['jev'],
+    connections: ['decision_model'],
   },
 }
 

@@ -144,7 +144,7 @@ export interface NegativeScanCellRead {
   rank_from: number
   rank_to: number
   margin: number
-  // 문턱을 통과하는 후보 · 그 가운데 Jev 예(거짓 오답) · 남는 오답
+  // 문턱을 통과하는 후보 · 그 가운데 판정 모델 예(거짓 오답) · 남는 오답
   asked: number
   false_negatives: number
   kept: number
@@ -358,7 +358,7 @@ export interface RankedDocumentRead {
   rank: number | null
   similarity: number | null
   flag: SuggestionKind | null
-  jev_probability: number | null
+  decision_model_probability: number | null
 }
 
 export interface QueryDetailRead {
@@ -375,7 +375,7 @@ export interface JudgedQueryRead {
   grade: number | null
   rank: number | null
   similarity: number | null
-  jev_probability: number | null
+  decision_model_probability: number | null
 }
 
 export interface DocumentDetailRead {
@@ -525,7 +525,7 @@ export interface SuggestionRead {
   grade: number | null
   rank: number
   similarity: number
-  jev_probability: number | null
+  decision_model_probability: number | null
   is_confirmed: boolean
   decision: SuggestionDecision | null
 }
@@ -589,9 +589,9 @@ export interface ExportPreviewRead {
   // 오답이 목표보다 적은 학습 질의 수 · 학습 질의 평균 오답 수(풀 전체)
   lacking: number
   average_negatives: number
-  // 교사 점수가 없어 Jev에 물을 판정 수
+  // 교사 점수가 없어 판정 모델에 물을 판정 수
   teacher_missing: number
-  // 그 판정을 Jev에 묻는 데 걸릴 어림 시간(초). 가장 최근에 잰 속도로 센다. 잰 적이 없으면 null
+  // 그 판정을 판정 모델에 묻는 데 걸릴 어림 시간(초). 가장 최근에 잰 속도로 센다. 잰 적이 없으면 null
   teacher_seconds: number | null
   // 남은 주의 (검사 이름: 수)
   warnings: Record<string, number>

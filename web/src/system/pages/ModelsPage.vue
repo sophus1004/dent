@@ -63,7 +63,7 @@ function visible(entry: ModelEntryRead): boolean {
   const text = query.value.trim().toLowerCase()
   if (text && !entry.name.toLowerCase().includes(text)) return false
   if (filter.value === ALL) return true
-  // 내장 모델(임베딩 · Jev)은 모든 모듈이 쓴다. 토크나이저는 '전체'에서만.
+  // 내장 모델(임베딩 · 판정 모델)은 모든 모듈이 쓴다. 토크나이저는 '전체'에서만.
   if (entry.source === 'builtin') return true
   return entry.module === filter.value
 }

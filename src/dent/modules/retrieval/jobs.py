@@ -86,9 +86,9 @@ async def run_analysis_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
-    """뜻 분석 하나를 만든다. transport · jev_transport는 테스트가 가짜 임베딩 · Jev를 줄 때만."""
+    """뜻 분석 하나를 만든다. transport · decision_model_transport는 테스트가 가짜 임베딩 · 판정 모델을 줄 때만."""
     analysis_id = int(job.params["analysis_id"])
     try:
         async with get_sessionmaker()() as session:
@@ -97,7 +97,7 @@ async def run_analysis_job(
                 analysis_id=analysis_id,
                 job_id=job.id,
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
             )
     except AppError as error:
         logger.warning("뜻 분석 %d번이 실패했습니다: %s", analysis_id, error.message)
@@ -132,7 +132,7 @@ async def run_helper_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     embedding_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """도우미 실행(또는 허락 뒤 · 뜻 분석을 새로 만든 뒤 이어 돌기) 하나를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
@@ -155,7 +155,7 @@ async def run_helper_job(
                 round_no=int(job.params.get("round", 0)),
                 waited_fix=bool(job.params.get("waited", False)),
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
                 embedding_transport=embedding_transport,
             )
     except Exception:
@@ -179,7 +179,7 @@ async def run_helper_job(
                     "changed": run.changed,
                     "held": run.held,
                     "llm_tokens": run.llm_tokens,
-                    "jev_calls": run.jev_calls,
+                    "decision_model_calls": run.decision_model_calls,
                 },
             )
         await session.commit()
@@ -202,7 +202,7 @@ async def run_mine_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """오답 찾기(또는 다시 찾기) 작업 하나를 처리한다."""
     dataset_id = int(job.params["dataset_id"])
@@ -219,7 +219,7 @@ async def run_mine_job(
                 remine=bool(job.params.get("remine", False)),
                 is_canceled=canceled,
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
             )
             if result is None:
                 await jobs.cancel_job(session, job_id=job.id)
@@ -230,7 +230,7 @@ async def run_mine_job(
                     result={
                         "queries": result.queries,
                         "added": result.added,
-                        "jev_rejected": result.jev_rejected,
+                        "decision_model_rejected": result.decision_model_rejected,
                         "lacking": result.lacking,
                         "rank_from": result.rank_from,
                         "rank_to": result.rank_to,
@@ -250,7 +250,7 @@ async def run_negative_scan_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """오답 훑기 작업 하나를 처리한다(결과는 데이터셋 설정에 적는다)."""
     dataset_id = int(job.params["dataset_id"])
@@ -266,7 +266,7 @@ async def run_negative_scan_job(
                 job_id=job.id,
                 is_canceled=canceled,
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
             )
             if result is None:
                 await jobs.cancel_job(session, job_id=job.id)
@@ -352,14 +352,17 @@ async def _fail_job(*, job_id: int, message: str) -> None:
 
 
 async def run_export_job(
-    job: Job, *, jev_transport: httpx.AsyncBaseTransport | None = None
+    job: Job, *, decision_model_transport: httpx.AsyncBaseTransport | None = None
 ) -> None:
     """내보낼 파일 하나를 만든다."""
     export_id = int(job.params["export_id"])
     try:
         async with get_sessionmaker()() as session:
             await exporting.build_export(
-                session, export_id=export_id, job_id=job.id, jev_transport=jev_transport
+                session,
+                export_id=export_id,
+                job_id=job.id,
+                decision_model_transport=decision_model_transport,
             )
     except AppError as error:
         logger.warning("내보내기 %d번이 실패했습니다: %s", export_id, error.message)

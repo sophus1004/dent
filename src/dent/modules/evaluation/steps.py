@@ -4,7 +4,7 @@
 - 도구를 부른 응답: 맞는 도구 · 인자 근거 · 확인 없이 실행, 앞에 도구 결과가 있으면 결과 읽기.
 - 도구를 부르지 않은 응답: 마지막이면 답 근거, 앞에 도구 결과가 있으면 결과 읽기.
 - 실행 전체: 과제 성공.
-판정 모델(Jev)은 입력이 1,024토큰이라 실행 전체를 보이지 않고 단계마다 묻는다(긴 실행 전체를 한 번에 판정하면
+판정 모델은 입력이 1,024토큰이라 실행 전체를 보이지 않고 단계마다 묻는다(긴 실행 전체를 한 번에 판정하면
 판정기들이 크게 틀린다). 상태는 과제 글 · 최근 메시지 몇 개(글을 줄여서) · 이번 응답이다.
 질문 · 기준은 영어로 쓴다(laya가 영어 기준 문장으로 학습됐다). 상태의 글은 원래 언어 그대로다.
 """
@@ -165,7 +165,7 @@ def state_of(task: str, messages: list[dict[str, Any]], turn: int | None) -> dic
     return state
 
 
-def jev_question(question: Question, *, swapped: bool) -> dict[str, Any]:
+def decision_model_question(question: Question, *, swapped: bool) -> dict[str, Any]:
     """판정 모델(/v1/systemone)에 보낼 질문 하나. swapped면 선택지 순서를 거꾸로 둔다(순서 뒤집힘 재기)."""
     spec = JUDGE_QUESTIONS[question]
     items = list(spec.criteria.items())

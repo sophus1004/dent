@@ -39,7 +39,7 @@ class CheckRead(BaseModel):
 class ModelInfoRead(BaseModel):
     """홈의 모델 칸 한 줄: 역할 하나의 모델과 상태."""
 
-    # 역할: embedding · jev · llm · target
+    # 역할: embedding · decision_model · llm · target
     role: str
 
     # 내장 모델 이름(bge-m3 · laya). 내장이 아니면 null
@@ -48,7 +48,7 @@ class ModelInfoRead(BaseModel):
     # 연결 주소. 미연결이면 null
     base_url: str | None
 
-    # 모델 이름. 비어 있으면 null(Jev 자동 고르기 · 미연결)
+    # 모델 이름. 비어 있으면 null(판정 모델 자동 고르기 · 미연결)
     model: str | None
 
     # LLM 공급자. 없으면 null
@@ -78,17 +78,17 @@ class ReadinessRead(BaseModel):
     # 준비의 조건이 되는 확인들: storage, db, schema
     checks: dict[str, CheckRead]
 
-    # 참고로만 알려 주는 상태: worker, embedding, jev, llm.
+    # 참고로만 알려 주는 상태: worker, embedding, decision_model, llm.
     # 연결 상태는 '연결됨 · 1024차원 · 42ms' · '실패 · 연결 거부' · '미연결'처럼 낱말로 시작한다.
     # 내장 모델이 준비되기 전이면 '내려받는 중 · 43% · 0.9 / 2.2GB' · '불러오는 중'.
     info: dict[str, CheckRead]
 
-    # 홈의 모델 칸: 임베딩 · Jev · LLM · 학습할 모델 순서로 한 줄씩
+    # 홈의 모델 칸: 임베딩 · 판정 모델 · LLM · 학습할 모델 순서로 한 줄씩
     models: list[ModelInfoRead]
 
 
 def get_http_transport() -> httpx.AsyncBaseTransport | None:
-    """외부 서버(임베딩 · Jev)를 확인할 때 쓸 전송 계층. 평소에는 None이고 테스트가 가짜로 바꾼다."""
+    """외부 서버(임베딩 · 판정 모델)를 확인할 때 쓸 전송 계층. 평소에는 None이고 테스트가 가짜로 바꾼다."""
     return None
 
 
@@ -105,7 +105,7 @@ async def readyz(
 ) -> ReadinessRead:
     """DB 연결, 테이블 버전, storage가 모두 되면 200, 아니면 503.
 
-    작업 실행기와 외부 모델 연결(임베딩 · Jev · LLM · 학습할 모델)은 참고로만 알려 준다.
+    작업 실행기와 외부 모델 연결(임베딩 · 판정 모델 · LLM · 학습할 모델)은 참고로만 알려 준다.
     """
     readiness = await status_service.collect_readiness(get_settings(), transport=transport)
     if not readiness.ready:

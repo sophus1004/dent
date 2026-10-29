@@ -27,6 +27,7 @@ from dent.modules.classification.schemas import (
     ChangedRead,
     DatasetRead,
     DatasetSummaryRead,
+    DecisionModelCheckRead,
     DeviceFitRead,
     ExportCreate,
     ExportPreviewRead,
@@ -35,7 +36,6 @@ from dent.modules.classification.schemas import (
     HelperUndo,
     HelperUndoRead,
     ImportCreate,
-    JevCheckRead,
     LabelCreate,
     LabelOptionRead,
     LabelRead,
@@ -340,7 +340,7 @@ async def list_suspects(
     ] = DEFAULT_SUSPECT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> SuspectPageRead:
-    """다 만든 뜻 분석의 오라벨 의심. Jev가 확인한 것 · 지금 라벨 확률이 낮은 것부터. confirmed면 Jev 확인만."""
+    """다 만든 뜻 분석의 오라벨 의심. 판정 모델이 확인한 것 · 지금 라벨 확률이 낮은 것부터. confirmed면 판정 모델 확인만."""
     items, total = await checks_service.list_suspects(
         db,
         dataset_id=dataset_id,
@@ -354,7 +354,7 @@ async def list_suspects(
 
 @router.post("/datasets/{dataset_id}/suspects/accept-confirmed")
 async def accept_confirmed_suspects(dataset_id: int, db: Db) -> ChangedRead:
-    """Jev도 확인한 오라벨 의심을 모두 추천 라벨로 수락. changed는 수락한 의심 수."""
+    """판정 모델도 확인한 오라벨 의심을 모두 추천 라벨로 수락. changed는 수락한 의심 수."""
     accepted = await checks_service.accept_confirmed_suspects(db, dataset_id=dataset_id)
     return ChangedRead(changed=accepted)
 
@@ -553,7 +553,9 @@ def _checks_read(checks: checks_service.Checks) -> MapChecksRead:
             open_rate=counts.open_rate,
             open_by_label=counts.open_by_label,
         ),
-        jev=JevCheckRead(status=checks.jev["status"], detail=checks.jev["detail"]),
+        decision_model=DecisionModelCheckRead(
+            status=checks.decision_model["status"], detail=checks.decision_model["detail"]
+        ),
         skews=[
             SkewLabelRead(
                 label_id=skew.label_id,
@@ -575,9 +577,10 @@ def _checks_read(checks: checks_service.Checks) -> MapChecksRead:
 def _suspect_read(item: checks_service.SuspectItem) -> SuspectRead:
     """오라벨 의심 한 건을 응답으로 바꾼다."""
     suspect = item.suspect
-    jev_label = (
-        MapLabelRead(id=suspect.jev_label_id, name=item.jev_label_name)
-        if suspect.jev_label_id is not None and item.jev_label_name is not None
+    decision_model_label = (
+        MapLabelRead(id=suspect.decision_model_label_id, name=item.decision_model_label_name)
+        if suspect.decision_model_label_id is not None
+        and item.decision_model_label_name is not None
         else None
     )
     return SuspectRead(
@@ -588,9 +591,9 @@ def _suspect_read(item: checks_service.SuspectItem) -> SuspectRead:
         suggested_label=MapLabelRead(id=suspect.suggested_label_id, name=item.suggested_label_name),
         label_probability=suspect.label_probability,
         suggested_probability=suspect.suggested_probability,
-        jev_label=jev_label,
-        jev_label_probability=suspect.jev_label_probability,
-        jev_confidence=suspect.jev_confidence,
+        decision_model_label=decision_model_label,
+        decision_model_label_probability=suspect.decision_model_label_probability,
+        decision_model_confidence=suspect.decision_model_confidence,
         is_confirmed=suspect.is_confirmed,
         decision=suspect.decision,
         decided_at=suspect.decided_at,
@@ -677,7 +680,7 @@ async def get_training_plan(
 @router.post("/datasets/{dataset_id}/training", status_code=status.HTTP_201_CREATED)
 async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> HelperRunRead:
     """학습 시작(한 번 학습 · 자동 개선, 설정은 자동 또는 직접). 바탕 모델 · 문장이 모자라거나 장치가 맞지 않거나
-    자동 개선인데 Jev가 없거나 설정이 범위를 넘으면 422, 도우미가 도는 중이면 409."""
+    자동 개선인데 판정 모델이 없거나 설정이 범위를 넘으면 422, 도우미가 도는 중이면 409."""
     run = await training_service.start_training(
         db,
         dataset_id=dataset_id,

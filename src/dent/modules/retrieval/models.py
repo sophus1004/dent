@@ -171,11 +171,11 @@ class ItemKind(StrEnum):
 class SuggestionKind(StrEnum):
     """뜻 분석이 사람에게 묻는 판정 바꾸기."""
 
-    # 오답인데 정답만큼 가깝고 Jev가 '답을 담음' → 정답으로
+    # 오답인데 정답만큼 가깝고 판정 모델이 '답을 담음' → 정답으로
     FALSE_NEGATIVE = "false_negative"
-    # 판정 없는 상위 문서를 Jev가 '답을 담음' → 정답으로
+    # 판정 없는 상위 문서를 판정 모델이 '답을 담음' → 정답으로
     MISSING_POSITIVE = "missing_positive"
-    # 정답인데 멀고 Jev가 '아니오' → 떼기
+    # 정답인데 멀고 판정 모델이 '아니오' → 떼기
     SUSPECT_POSITIVE = "suspect_positive"
 
 
@@ -419,7 +419,7 @@ class Judgment(Base):
     # 같은 쌍이 원본에서 정답이자 오답으로 나왔는지 (판정 충돌). 사람 · 도우미가 정하면 끈다.
     conflict: Mapped[bool] = mapped_column(Boolean, server_default=sql_text("false"))
 
-    # 교사 점수 (Jev가 매긴 '답을 담나' 확률). 지식 증류로 내보낼 때 쓴다.
+    # 교사 점수 (판정 모델이 매긴 '답을 담나' 확률). 지식 증류로 내보낼 때 쓴다.
     teacher_score: Mapped[float | None] = mapped_column(REAL)
 
     # 질의의 글자 두 개 묶음 가운데 문서에도 있는 몫 (0~1, text_rules.lexical_overlap). 쉬운 쌍을 SQL로 찾으려고 넣을 때 적는다.
@@ -767,10 +767,10 @@ class Suggestion(Base):
     rank: Mapped[int] = mapped_column(Integer)
     similarity: Mapped[float] = mapped_column(REAL)
 
-    # Jev가 매긴 '답을 담나' 예 확률. Jev에 묻지 못했으면 비운다.
-    jev_probability: Mapped[float | None] = mapped_column(REAL)
+    # 판정 모델이 매긴 '답을 담나' 예 확률. 판정 모델에 묻지 못했으면 비운다.
+    decision_model_probability: Mapped[float | None] = mapped_column(REAL)
 
-    # Jev가 확인했는지 (예 ≥ 기준, 정답 의심은 아니오 ≥ 기준)
+    # 판정 모델이 확인했는지 (예 ≥ 기준, 정답 의심은 아니오 ≥ 기준)
     is_confirmed: Mapped[bool] = mapped_column(Boolean, server_default=sql_text("false"))
 
     # 사람의 판단: accepted · kept. 아직이면 비운다.

@@ -3,7 +3,7 @@
 .env와 환경 변수에서 값을 읽는다. 값이 빠졌거나 모양이 틀리면 무엇이 틀렸는지
 한국어 한 문장으로 알려 주는 StartupError를 낸다. 꼭 있어야 하는 값은 없다: DATABASE_URL을 비우면
 내장 DB(storage/pgdata, system/embedded_db.py)를 쓰므로 .env 없이도 실행된다.
-.env에는 실행하기 전에 있어야 하는 값(DB 주소, storage, 포트 …)만 둔다. 외부 모델 서버(임베딩 · Jev · LLM)
+.env에는 실행하기 전에 있어야 하는 값(DB 주소, storage, 포트 …)만 둔다. 외부 모델 서버(임베딩 · 판정 모델 · LLM)
 연결은 화면의 연결 설정에서 저장하고 system_connections에서 읽는다(system/connections.py).
 내장 모델은 .env에 두지 않고 런처가 실행할 때 묻는다(system/embedded_models.py). 여기에는 포트 · 폴더만 있다.
 """
@@ -35,9 +35,9 @@ EMBEDDED_DB_DIR_NAME = "pgdata"
 # 외부 DB 주소에 포트가 없을 때 PostgreSQL 기본 포트
 DEFAULT_DB_PORT = 5432
 
-# 내장 모델 서버의 포트: 화면 포트(PORT) 바로 뒤 (임베딩 +1, Jev +2). .env 값을 늘리지 않으려고 PORT에서 셈한다.
+# 내장 모델 서버의 포트: 화면 포트(PORT) 바로 뒤 (임베딩 +1, 판정 모델 +2). .env 값을 늘리지 않으려고 PORT에서 셈한다.
 EMBEDDED_EMBEDDING_PORT_OFFSET = 1
-EMBEDDED_JEV_PORT_OFFSET = 2
+EMBEDDED_DECISION_MODEL_PORT_OFFSET = 2
 
 # 내장 모델 파일을 두는 폴더 이름 (storage 안)
 EMBEDDED_MODELS_DIR_NAME = "models"
@@ -116,9 +116,9 @@ class Settings(BaseSettings):
         return self.port + EMBEDDED_EMBEDDING_PORT_OFFSET
 
     @property
-    def embedded_jev_port(self) -> int:
-        """내장 Jev 모델 서버의 포트 (PORT + 2)."""
-        return self.port + EMBEDDED_JEV_PORT_OFFSET
+    def embedded_decision_model_port(self) -> int:
+        """내장 판정 모델 서버의 포트 (PORT + 2)."""
+        return self.port + EMBEDDED_DECISION_MODEL_PORT_OFFSET
 
     def database_target(self) -> str:
         """DB를 사람이 읽는 모양으로: 내장이면 '내장 · 데이터 폴더', 외부면 'host:port/데이터베이스'."""

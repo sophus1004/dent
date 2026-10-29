@@ -34,14 +34,14 @@ from rich.text import Text
 ACCENT = "#8a74f5"
 
 # 이름마다 로그의 색: 모델 서버는 강조, API · 작업 실행기는 청록
-LABEL_STYLES = {"API": "cyan", "작업": "cyan", "임베딩": ACCENT, "Jev": ACCENT}
+LABEL_STYLES = {"API": "cyan", "작업": "cyan", "임베딩": ACCENT, "판정 모델": ACCENT}
 
 # 자식 프로세스의 로그 이름 → 짧은 이름. 번호가 붙은 작업 실행기('작업 실행기 2')는 '작업 2'.
-SHORT_LABELS = {"작업 실행기": "작업", "임베딩 모델": "임베딩", "Jev 모델": "Jev"}
+SHORT_LABELS = {"작업 실행기": "작업", "임베딩 모델": "임베딩"}
 WORKER_LABEL_PREFIX = "작업 실행기 "
 
-# 로그 이름 칸의 폭 (한글 두 칸 기준으로 맞춘다)
-LABEL_WIDTH = 8
+# 로그 이름 칸의 폭 (한글 두 칸 기준으로 맞춘다. 가장 긴 이름 '판정 모델'(9칸) + 띄움 한 칸)
+LABEL_WIDTH = 10
 
 # 자식 프로세스의 로그 한 줄: '[이름] 경고: 내용' · '[이름] 내용'
 CHILD_LINE = re.compile(r"^\[(?P<label>[^\]]+)\] (?:(?P<level>경고|오류): )?(?P<message>.*)$")

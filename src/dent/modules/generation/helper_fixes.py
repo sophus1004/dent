@@ -1,9 +1,9 @@
 """도우미가 끝난 뒤 남은 것 (생성): 지금 진단으로 검사마다 한 줄(LeftItem)을 만든다. 저장하지 않는다.
 
 사람이 직접 고치면(검토 결정) 줄이 줄거나 사라진다. 묶음과 AI로 고치면 하는 일:
-- ai: 규칙으로 되는 것(빼기 · 가리기 · 자르기 · 쌍 빼기), Jev → LLM 판정(거절 · 짧은 응답 · 안전 · 판정 반대),
+- ai: 규칙으로 되는 것(빼기 · 가리기 · 자르기 · 쌍 빼기), 판정 모델 → LLM 판정(거절 · 짧은 응답 · 안전 · 판정 반대),
   LLM 다시 쓰기(잘린 · 빈 응답 · 번역된 코드 · 언어 섞임 · 지시 불일치), 응답 만들기(응답 없음),
-  비교 만들기(쌍 없음: 만들 데이터가 선호이고 Jev가 연결됐을 때). LLM이 글을 쓰는 일은 한 번에
+  비교 만들기(쌍 없음: 만들 데이터가 선호이고 판정 모델이 연결됐을 때). LLM이 글을 쓰는 일은 한 번에
   MAX_REWRITES_PER_FIX · MAX_MAKES_PER_FIX건까지다.
 - direct: 뜻을 봐야 하는 것(반복 문장 · 깨진 글자: 인용 · 예시 단어일 수 있음, 긴 대화: 빼면 내용을 잃음,
   작은 마진: 비슷한 두 응답도 쓸모가 있을 수 있음). 고를 수는 있다(LLM 판정 · 규칙 빼기).
@@ -76,7 +76,7 @@ class FixSpec:
     # 묶음: ai · direct · blocked
     group: str
 
-    # 고치는 방법: drop · mask · cut (규칙) · judge (Jev → LLM 판정) · rewrite (LLM 다시 쓰기) ·
+    # 고치는 방법: drop · mask · cut (규칙) · judge (판정 모델 → LLM 판정) · rewrite (LLM 다시 쓰기) ·
     # answer (응답 만들기) · compare (비교 만들기) · none. 쌍 검사의 drop · judge는 쌍에 한다.
     how: str
 
@@ -96,8 +96,8 @@ FIX_SPECS: dict[str, FixSpec] = {
     CheckKey.TOOL_CALL: FixSpec(LEFT_AI, "drop", "빼기 · 규칙"),
     CheckKey.EMPTY_ANSWER: FixSpec(LEFT_AI, "rewrite", "LLM으로 다시 쓰기"),
     CheckKey.LOOP: FixSpec(LEFT_AI, "cut", "루프 앞에서 자르기 · 규칙"),
-    CheckKey.REFUSAL: FixSpec(LEFT_AI, "judge", "Jev 괜찮음 그대로 두기 · 나머지 LLM 판정"),
-    CheckKey.SHORT: FixSpec(LEFT_AI, "judge", "Jev 괜찮음 그대로 두기 · 나머지 LLM 판정"),
+    CheckKey.REFUSAL: FixSpec(LEFT_AI, "judge", "판정 모델 괜찮음 그대로 두기 · 나머지 LLM 판정"),
+    CheckKey.SHORT: FixSpec(LEFT_AI, "judge", "판정 모델 괜찮음 그대로 두기 · 나머지 LLM 판정"),
     CheckKey.UNSAFE: FixSpec(LEFT_AI, "judge", "LLM 판정 · 해로우면 빼기"),
     CheckKey.TRUNCATED: FixSpec(LEFT_AI, "rewrite", "LLM으로 끝까지 다시 쓰기"),
     CheckKey.CODE_TRANSLATED: FixSpec(LEFT_AI, "rewrite", "LLM으로 코드 되돌리기"),
@@ -106,7 +106,7 @@ FIX_SPECS: dict[str, FixSpec] = {
     CheckKey.REPEAT: FixSpec(LEFT_DIRECT, "judge", "LLM 판정 · 인용 · 절차면 그대로"),
     CheckKey.BROKEN: FixSpec(LEFT_DIRECT, "judge", "LLM 판정 · 예시 단어면 그대로"),
     CheckKey.LONG: FixSpec(LEFT_DIRECT, "drop", "빼기 · 규칙 · 내용을 잃음"),
-    PAIRS_KEY: FixSpec(LEFT_AI, "compare", "LLM 응답 하나 더 · Jev가 고르기"),
+    PAIRS_KEY: FixSpec(LEFT_AI, "compare", "LLM 응답 하나 더 · 판정 모델이 고르기"),
     CheckKey.SAME_PAIR: FixSpec(LEFT_AI, "drop", "쌍 빼기 · 규칙"),
     CheckKey.JUDGE_REVERSED: FixSpec(
         LEFT_AI, "judge", "LLM이 순서를 바꿔 두 번 견줌 · 뒤집기 · 쌍 빼기"
@@ -161,14 +161,14 @@ async def left_items(db: AsyncSession, *, dataset_id: int) -> list[LeftItem]:
 
 
 async def wants_pairs(db: AsyncSession, overview: OverviewRead) -> bool:
-    """비교 만들기의 할 일이 있는지: 만들 데이터가 선호, 쌍 없는 지시가 있고, Jev가 연결됐다."""
+    """비교 만들기의 할 일이 있는지: 만들 데이터가 선호, 쌍 없는 지시가 있고, 판정 모델이 연결됐다."""
     if overview.goal != Goal.PREFERENCE or overview.unpaired == 0:
         return False
-    return await connections.get_connection(db, role=ConnectionRole.JEV) is not None
+    return await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL) is not None
 
 
 # 학습할 모델이 연결돼 있을 때 비교 만들기의 하는 일 (그 모델이 응답을 쓴다)
-PAIRS_BY_TARGET_TEXT = "학습할 모델 응답 하나 더 · Jev가 고르기"
+PAIRS_BY_TARGET_TEXT = "학습할 모델 응답 하나 더 · 판정 모델이 고르기"
 
 
 def _pairs_item(count: int, *, by_target: bool) -> LeftItem:

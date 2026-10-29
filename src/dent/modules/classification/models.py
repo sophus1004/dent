@@ -318,7 +318,7 @@ class NearDuplicate(Base):
 class LabelSuspect(Base):
     """오라벨 의심 한 건: 뜻으로 보면 다른 라벨이 어울리는 문장(뜻 분석 한 번의 결과).
 
-    같은 문장(해시)은 한 줄이다. 근거는 임베딩 분류기(교차 검증 확률)와, 있으면 Jev 판정이다.
+    같은 문장(해시)은 한 줄이다. 근거는 임베딩 분류기(교차 검증 확률)와, 있으면 판정 모델 판정이다.
     사람이 수락하면 그 문장의 라벨을 바꾸고, 유지하면 다음 뜻 분석에서도 다시 묻지 않는다.
     """
 
@@ -349,18 +349,18 @@ class LabelSuspect(Base):
     # 분류기가 매긴 추천 라벨의 확률
     suggested_probability: Mapped[float] = mapped_column(REAL)
 
-    # Jev가 고른 라벨. Jev에 묻지 않았거나(미연결 · 상한 넘음) 고른 이름을 못 찾으면 비운다.
-    jev_label_id: Mapped[int | None] = mapped_column(
+    # 판정 모델이 고른 라벨. 판정 모델에 묻지 않았거나(미연결 · 상한 넘음) 고른 이름을 못 찾으면 비운다.
+    decision_model_label_id: Mapped[int | None] = mapped_column(
         ForeignKey("classification_labels.id", ondelete="SET NULL")
     )
 
-    # Jev가 매긴 지금 라벨의 확률
-    jev_label_probability: Mapped[float | None] = mapped_column(REAL)
+    # 판정 모델이 매긴 지금 라벨의 확률
+    decision_model_label_probability: Mapped[float | None] = mapped_column(REAL)
 
-    # Jev의 확신도
-    jev_confidence: Mapped[float | None] = mapped_column(REAL)
+    # 판정 모델의 확신도
+    decision_model_confidence: Mapped[float | None] = mapped_column(REAL)
 
-    # Jev도 지금 라벨이 아니라고 봤는지(다른 라벨을 고르고 지금 라벨 확률이 기준 아래)
+    # 판정 모델도 지금 라벨이 아니라고 봤는지(다른 라벨을 고르고 지금 라벨 확률이 기준 아래)
     is_confirmed: Mapped[bool] = mapped_column(server_default=text("false"))
 
     # 사람의 판단: accepted · kept. 아직이면 비운다.
@@ -450,11 +450,11 @@ class HelperChange(Base):
 class ModelBucket(StrEnum):
     """학습한 모델이 틀린 문장을 누가 고칠지로 나눈 칸."""
 
-    # 데이터 탓: 모델이 다른 라벨을 확신하고 Jev도 그 라벨을 골랐다 → 데이터 도우미가 라벨을 고친다
+    # 데이터 탓: 모델이 다른 라벨을 확신하고 판정 모델도 그 라벨을 골랐다 → 데이터 도우미가 라벨을 고친다
     DATA = "data"
-    # 모델 탓: 라벨이 맞다(Jev가 지금 라벨을 골랐다) → 다음 학습이 어려운 예로 배운다
+    # 모델 탓: 라벨이 맞다(판정 모델이 지금 라벨을 골랐다) → 다음 학습이 어려운 예로 배운다
     MODEL = "model"
-    # 애매: 모델 · Jev가 엇갈리거나 확신이 낮다 → 사람 확인
+    # 애매: 모델 · 판정 모델이 엇갈리거나 확신이 낮다 → 사람 확인
     UNSURE = "unsure"
 
 
@@ -504,8 +504,8 @@ class ModelPrediction(Base):
     # 틀린 문장의 칸: data · model · unsure. 맞힌 문장 · 평가셋 문장은 비운다.
     bucket: Mapped[str | None] = mapped_column(String(EXCLUDE_REASON_MAX_LENGTH))
 
-    # Jev가 고른 라벨과 그 확률 (물어본 문장만)
-    jev_label_id: Mapped[int | None] = mapped_column(
+    # 판정 모델이 고른 라벨과 그 확률 (물어본 문장만)
+    decision_model_label_id: Mapped[int | None] = mapped_column(
         ForeignKey("classification_labels.id", ondelete="SET NULL")
     )
-    jev_prob: Mapped[float | None] = mapped_column(REAL)
+    decision_model_prob: Mapped[float | None] = mapped_column(REAL)

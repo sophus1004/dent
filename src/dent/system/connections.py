@@ -1,9 +1,9 @@
-"""외부 모델 서버 연결 (임베딩 · Jev · LLM · 학습할 모델). 화면의 연결 설정이 저장하고, 모든 곳이 여기서 읽는다.
+"""외부 모델 서버 연결 (임베딩 · 판정 모델 · LLM · 학습할 모델). 화면의 연결 설정이 저장하고, 모든 곳이 여기서 읽는다.
 
 연결 값은 system_connections 한 곳에만 둔다(.env에 두지 않는다). 저장하면 다시 실행하지 않아도
 다음 확인부터 새 값을 쓴다: API 서버는 /readyz를 만들 때, 작업 실행기는 몇 초마다 이 테이블을 읽는다.
 연결을 확인한 결과(ConnectionCheck)의 모양과, 확인이 실패한 까닭을 낱말로 바꾸는 일도 여기에 둔다.
-확인 자체는 서버 종류마다 embedding.py · jev.py · llm.py가 하고, 기억(1분)은 status.py가 한다.
+확인 자체는 서버 종류마다 embedding.py · decision_model.py · llm.py가 하고, 기억(1분)은 status.py가 한다.
 
 LLM과 학습할 모델(글을 쓰는 역할)은 공급자(provider)와 API 키(api_key)도 적는다. 키를 비워 두고 저장 · 확인하면 저장된 키를 그대로 쓴다
 (모델만 바꿀 때 키를 다시 넣지 않게). 다만 공급자나 주소가 바뀌면 저장된 키를 쓰지 않는다(다른 서버로 키가 가지 않게).
@@ -70,7 +70,7 @@ class ConnectionCheck:
     # 화면은 앞에 '연결됨' · '실패'를 붙여 그대로 보인다.
     detail: str
 
-    # 확인하며 알아낸 값. 임베딩: dim · latency_ms, Jev: device · loaded · latency_ms · model
+    # 확인하며 알아낸 값. 임베딩: dim · latency_ms, 판정 모델: device · loaded · latency_ms · model
     facts: dict[str, FactValue] = field(default_factory=dict)
 
 
@@ -130,6 +130,10 @@ def normalize_base_url(value: str) -> str:
     return cleaned
 
 
+# 연결을 보이는 차례: 역할을 적은 차례 그대로(이름 순서로 두면 판정 모델이 임베딩 앞에 온다)
+ROLE_ORDER = list(ConnectionRole)
+
+
 async def get_connection(db: AsyncSession, *, role: ConnectionRole) -> Connection | None:
     """쓸 연결 하나: 내장 모델을 올린 역할이면 그 서버로 가는 연결, 아니면 저장된 연결. 없으면 None(미연결)."""
     embedded = embedded_models.embedded_connection(get_settings(), role)
@@ -139,7 +143,7 @@ async def get_connection(db: AsyncSession, *, role: ConnectionRole) -> Connectio
 
 
 async def list_connections(db: AsyncSession) -> list[Connection]:
-    """쓸 연결 모두(내장 모델을 올린 역할은 그 서버로 가는 연결). 역할 이름 순서."""
+    """쓸 연결 모두(내장 모델을 올린 역할은 그 서버로 가는 연결). 역할 차례(임베딩 · 판정 모델 · LLM · 학습할 모델)."""
     settings = get_settings()
     found: list[Connection] = []
     for row in await db.scalars(select(Connection).order_by(Connection.role)):
@@ -150,7 +154,7 @@ async def list_connections(db: AsyncSession) -> list[Connection]:
         embedded = embedded_models.embedded_connection(settings, role)
         if embedded is not None:
             found.append(embedded)
-    return sorted(found, key=lambda connection: connection.role)
+    return sorted(found, key=lambda connection: ROLE_ORDER.index(ConnectionRole(connection.role)))
 
 
 def refuse_embedded_role(role: ConnectionRole) -> None:

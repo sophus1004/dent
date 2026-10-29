@@ -126,7 +126,7 @@ async def test_overview_counts_checks_and_grades(client, db_session):
     assert (_check(body, "loop")["count"], _check(body, "loop")["grade"]) == (1, "warn")
     assert (_check(body, "short")["count"], _check(body, "short")["grade"]) == (1, "warn")
     assert (_check(body, "duplicate")["count"], _check(body, "duplicate")["grade"]) == (1, "bad")
-    assert _check(body, "short")["who"] == ["rule", "jev"]
+    assert _check(body, "short")["who"] == ["rule", "decision_model"]
     assert body["now_stage"] == 1
 
 

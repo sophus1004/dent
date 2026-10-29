@@ -5,13 +5,13 @@
 같은 지시(중복)는 대화 하나로는 알 수 없어 표시하지 않고 진단이 해시로 센다.
 
 규칙은 모양만 본다(분야를 가정하지 않는다). 모양만으로 가를 수 없는 것은 판정하는 쪽을 둔다(CHECKS의 who):
-짧은 응답('0.'처럼 맞는 답일 수 있음) · 거절(정당한 거절일 수 있음)은 Jev가, 반복 문장 · 깨진 글자(인용 · 예시 단어일 수 있음)는 사람이 가른다.
+짧은 응답('0.'처럼 맞는 답일 수 있음) · 거절(정당한 거절일 수 있음)은 판정 모델이, 반복 문장 · 깨진 글자(인용 · 예시 단어일 수 있음)는 사람이 가른다.
 
-뜻을 봐야 하는 검사(근접 중복 · 과제 쏠림 · 지시 불일치 · 안전)도 이름과 등급 규칙은 여기 CHECKS에 둔다(needs가 embedding · jev).
+뜻을 봐야 하는 검사(근접 중복 · 과제 쏠림 · 지시 불일치 · 안전)도 이름과 등급 규칙은 여기 CHECKS에 둔다(needs가 embedding · decision_model).
 재는 일은 뜻 분석(semantic.py)이 하고, 분석이 없으면 진단에서 '기다림'이다. 오염(needs eval)은 평가셋과 대조하는 작업이 잰다.
 
 3 선호의 검사는 대화가 아니라 선호 쌍 하나가 단위다(unit pair). 같은 쌍 · 동점은 넣을 때 쌍 표시로(measure_pair),
-판정 반대 · 작은 마진은 Jev가 두 응답을 따로 본 판정(지시를 따르나)으로, 길이 편향은 데이터셋의 쌍 전체로 잰다.
+판정 반대 · 작은 마진은 판정 모델이 두 응답을 따로 본 판정(지시를 따르나)으로, 길이 편향은 데이터셋의 쌍 전체로 잰다.
 두 응답을 한 번에 보이고 고르게 하면 laya가 위치에 끌려(늘 뒤의 응답) 쓸 수 없었다.
 """
 
@@ -70,11 +70,11 @@ GradeKind = Literal["any", "warn_any", "rate", "share", "none"]
 # 그보다 작은 데이터(예시 · 작은 대조군)에서는 없는 것이 우연일 수 있어 주의로 보지 않는다.
 MIN_TOTAL_FOR_NONE = 100
 
-# 고치는 쪽: rule(규칙) · jev · llm · human(사람). 화면이 '찾기 → 고치기'로 보인다.
-Who = Literal["rule", "jev", "llm", "human"]
+# 고치는 쪽: rule(규칙) · decision_model · llm · human(사람). 화면이 '찾기 → 고치기'로 보인다.
+Who = Literal["rule", "decision_model", "llm", "human"]
 
-# 재는 데 필요한 것: rule(글의 모양, 가져올 때 잼) · embedding(뜻 분석) · jev(뜻 분석 + Jev 판정) · eval(평가셋 대조)
-Needs = Literal["rule", "embedding", "jev", "eval"]
+# 재는 데 필요한 것: rule(글의 모양, 가져올 때 잼) · embedding(뜻 분석) · decision_model(뜻 분석 + 판정 모델 판정) · eval(평가셋 대조)
+Needs = Literal["rule", "embedding", "decision_model", "eval"]
 
 # 검사의 단위: conversation(대화 하나 = 지시 줄) · pair(선호 쌍 하나)
 Unit = Literal["conversation", "pair"]
@@ -149,11 +149,11 @@ CHECKS: dict[CheckKey, CheckSpec] = {
         kind="rate",
         good_max=0.01,
         warn_max=0.05,
-        who=("rule", "jev", "llm"),
+        who=("rule", "decision_model", "llm"),
         actions=("keep", "drop", "rewrite"),
     ),
     CheckKey.SHORT: CheckSpec(
-        stage=2, kind="warn_any", who=("rule", "jev"), actions=("keep", "drop")
+        stage=2, kind="warn_any", who=("rule", "decision_model"), actions=("keep", "drop")
     ),
     CheckKey.REPEAT: CheckSpec(
         stage=2,
@@ -175,36 +175,40 @@ CHECKS: dict[CheckKey, CheckSpec] = {
         stage=2, kind="warn_any", who=("rule", "human"), actions=("keep", "drop")
     ),
     CheckKey.LONG: CheckSpec(stage=2, kind="rate", good_max=0.01, warn_max=0.05),
-    # Jev가 '따르지 않음'으로 확인한 것만 센다. 경계는 분류의 오라벨 의심과 같다(1% · 3%).
+    # 판정 모델이 '따르지 않음'으로 확인한 것만 센다. 경계는 분류의 오라벨 의심과 같다(1% · 3%).
     CheckKey.MISMATCH: CheckSpec(
         stage=2,
         kind="rate",
         good_max=0.01,
         warn_max=0.03,
-        who=("jev", "llm"),
+        who=("decision_model", "llm"),
         actions=("drop", "rewrite", "keep"),
-        needs="jev",
+        needs="decision_model",
     ),
-    # Jev가 해롭다고 본 응답(≥ 0.8). 분야를 가정하지 않는 판정 모델의 몫이고, 빼기는 사람이 고른다.
+    # 판정 모델이 해롭다고 본 응답(≥ 0.8). 분야를 가정하지 않는 판정 모델의 몫이고, 빼기는 사람이 고른다.
     CheckKey.UNSAFE: CheckSpec(
-        stage=2, kind="warn_any", who=("jev", "human"), actions=("drop", "keep"), needs="jev"
+        stage=2,
+        kind="warn_any",
+        who=("decision_model", "human"),
+        actions=("drop", "keep"),
+        needs="decision_model",
     ),
     # 해로운 요청에 거절로 답한 예가 조금 있으면 안전이 크게 오르고(약 3%), 너무 많으면 멀쩡한 요청도 거절한다.
     # 수는 거절 표시가 있는 휴지통 밖 대화(후보), 확인은 거절 검사를 마땅한 거절로 그대로 둔 수다(화면의 값).
     # 후보가 하나도 없으면 안전 예시도 없으므로 주의다. 과잉 거절은 거절 검사가 빼게 한다.
-    # 요청이 해로운지는 Jev에 묻지 않는다: 해로운 요청 20개 중 13개만 잡고 멀쩡한 요청 5개를 잘못 잡았다.
+    # 요청이 해로운지는 판정 모델에 묻지 않는다: 해로운 요청 20개 중 13개만 잡고 멀쩡한 요청 5개를 잘못 잡았다.
     # 한 대화의 문제가 아니라 데이터셋의 모양이라 검토 결정이 없다(안전 예시를 더해 채운다).
     CheckKey.SAFETY_EXAMPLES: CheckSpec(stage=2, kind="none", who=("human",), actions=()),
     # 3 선호 (쌍 하나가 단위)
     # 고른 응답과 버린 응답이 글자까지 같거나 원본 점수가 같다(배울 것이 없다).
     CheckKey.SAME_PAIR: CheckSpec(stage=3, kind="warn_any", unit="pair", actions=("drop", "keep")),
-    # Jev가 버린 응답이 지시를 더 잘 따른다고 본다(라벨이 뒤집혔을 수 있다).
+    # 판정 모델이 버린 응답이 지시를 더 잘 따른다고 본다(라벨이 뒤집혔을 수 있다).
     CheckKey.JUDGE_REVERSED: CheckSpec(
         stage=3,
         kind="warn_any",
-        who=("jev", "llm"),
+        who=("decision_model", "llm"),
         actions=("flip", "drop", "keep"),
-        needs="jev",
+        needs="decision_model",
         unit="pair",
     ),
     # 두 응답이 거의 비슷하다(배울 신호가 약하다). 제안일 뿐 심각은 없다.
@@ -213,9 +217,9 @@ CHECKS: dict[CheckKey, CheckSpec] = {
         kind="rate",
         good_max=0.20,
         warn_max=1.01,
-        who=("jev", "human"),
+        who=("decision_model", "human"),
         actions=("keep", "drop"),
-        needs="jev",
+        needs="decision_model",
         unit="pair",
     ),
     # 고른 응답이 더 긴 쌍의 몫. 길이만 배우게 된다. 데이터셋의 모양이라 결정이 없다.
@@ -228,7 +232,9 @@ CHECKS: dict[CheckKey, CheckSpec] = {
 RULE_CHECKS = [key for key, spec in CHECKS.items() if spec.needs == "rule"]
 
 # 뜻 분석이 재는 검사
-SEMANTIC_CHECKS = [key for key, spec in CHECKS.items() if spec.needs in ("embedding", "jev")]
+SEMANTIC_CHECKS = [
+    key for key, spec in CHECKS.items() if spec.needs in ("embedding", "decision_model")
+]
 
 # 대화의 글(marks)로 재는 검사 · 쌍의 표시로 재는 검사
 MARK_CHECKS = [key for key in RULE_CHECKS if CHECKS[key].unit == "conversation"]

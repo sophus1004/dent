@@ -1,5 +1,5 @@
 """시스템 테스트 도우미: 파일 올리기와 올린 파일 상태, 테스트용 엑셀·Parquet 내용, 가짜 허깅페이스,
-가짜 외부 모델 서버(임베딩 · Jev), 학습한 모델 판 줄(make_trained_line). 임베딩은 연결 확인용(늘 같은 벡터)과 계산용(문장마다 다른 벡터) 두 가지다.
+가짜 외부 모델 서버(임베딩 · 판정 모델), 학습한 모델 판 줄(make_trained_line). 임베딩은 연결 확인용(늘 같은 벡터)과 계산용(문장마다 다른 벡터) 두 가지다.
 
 모듈 테스트도 가져오기를 돌릴 때 이 도우미를 쓴다(원본을 읽는 것은 시스템의 일이므로).
 """
@@ -29,7 +29,7 @@ VIEWER_HOST = "datasets-server.huggingface.co"
 # 가짜 외부 모델 서버의 주소와 모델 이름
 EMBEDDING_URL = "http://embedding.test/v1"
 EMBEDDING_MODEL = "test-embedding"
-JEV_URL = "http://jev.test"
+DECISION_MODEL_URL = "http://decision_model.test"
 LLM_URL = "http://llm.test/v1"
 LLM_KEY = "sk-test-0123456789abcdef"
 LLM_MODELS = ["test-chat-mini", "test-chat"]
@@ -211,8 +211,10 @@ def vector_of(text: str, *, dim: int) -> list[float]:
     return [digest[index % len(digest)] / 127.5 - 1 for index in range(dim)]
 
 
-def jev_transport(*, with_health: bool = True, choice: str = "yes") -> httpx.MockTransport:
-    """가짜 Jev 서버(laya 모양). with_health가 아니면 /health가 없는 TypeSafe처럼 404를 준다."""
+def decision_model_transport(
+    *, with_health: bool = True, choice: str = "yes"
+) -> httpx.MockTransport:
+    """가짜 판정 모델 서버(laya 모양). with_health가 아니면 /health가 없는 TypeSafe처럼 404를 준다."""
     requests: list[httpx.Request] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
@@ -257,13 +259,13 @@ def model_server_transport(
     detail: str = "",
     dim: int = 8,
 ) -> httpx.MockTransport:
-    """가짜 내장 모델 서버. /health에 단계 · 진행을 주고, 준비됐으면 임베딩 · Jev 요청에 답한다.
+    """가짜 내장 모델 서버. /health에 단계 · 진행을 주고, 준비됐으면 임베딩 · 판정 모델 요청에 답한다.
 
     준비되기 전에는 다른 요청에 503을 준다(모델 서버와 같다). 받은 요청은 .requests에.
     """
     requests: list[httpx.Request] = []
     embedding = embedding_transport(dim=dim)
-    jev = jev_transport()
+    decision_model = decision_model_transport()
 
     def reply(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -286,7 +288,7 @@ def model_server_transport(
             return httpx.Response(503, json={"detail": "준비 중"})
         if request.url.path.endswith("/embeddings"):
             return embedding.handle_request(request)
-        return jev.handle_request(request)
+        return decision_model.handle_request(request)
 
     transport = httpx.MockTransport(reply)
     transport.requests = requests  # type: ignore[attr-defined]

@@ -269,7 +269,7 @@ async def test_delete_builtin_returns_409_when_chosen_in_this_run(
     client, db_session, choose_embedded_models
 ):
     # 준비
-    choose_embedded_models(jev="laya")
+    choose_embedded_models(decision_model="laya")
 
     # 실행
     response = await client.delete(f"{API}/builtin/laya")

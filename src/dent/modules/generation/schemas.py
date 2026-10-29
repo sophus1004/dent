@@ -291,13 +291,13 @@ class CheckRead(BaseModel):
     # 문제가 남은 수 (사람이 '그대로 두기'로 둔 것은 빼고)
     count: int
 
-    # 비율의 분모: 휴지통 밖 대화 · 쌍 수 (Jev 판정이 표본이면 판정한 수)
+    # 비율의 분모: 휴지통 밖 대화 · 쌍 수 (판정 모델 판정이 표본이면 판정한 수)
     total: int
 
     # 분모에 대한 비율 (0~1)
     rate: float
 
-    # 분모가 표본인지 (안전처럼 앞 몇천 건만 Jev에 물은 검사)
+    # 분모가 표본인지 (안전처럼 앞 몇천 건만 판정 모델에 물은 검사)
     sampled: bool = False
 
     # 사람 · 도우미가 '그대로 두기'로 둔 수 (많으면 규칙의 오탐을 의심한다)
@@ -311,7 +311,7 @@ class CheckRead(BaseModel):
     good_max: float
     warn_max: float
 
-    # 고치는 쪽 (rule · jev · llm · human)
+    # 고치는 쪽 (rule · decision_model · llm · human)
     who: list[Who]
 
     # 검토에서 고를 수 있는 결정 (앞의 것이 규칙이 권하는 것)
@@ -327,7 +327,7 @@ class WaitingRead(BaseModel):
     # 흐름 단계: 1 지시 · 2 응답 · 3 선호
     stage: int
 
-    # 까닭 (예: 뜻 분석 전 · Jev 미연결 · 평가셋 없음 · 대조 전)
+    # 까닭 (예: 뜻 분석 전 · 판정 모델 미연결 · 평가셋 없음 · 대조 전)
     reason: str
 
 
@@ -380,7 +380,7 @@ class OverviewRead(BaseModel):
     # 잰 검사들 (단계 · 등급 순이 아니라 검사 정의 순. 화면이 정렬한다)
     checks: list[CheckRead]
 
-    # 아직 재지 못한 뜻 검사들 (뜻 분석 전 · Jev 없음). 종합 상태와 지금 단계에 세지 않는다.
+    # 아직 재지 못한 뜻 검사들 (뜻 분석 전 · 판정 모델 없음). 종합 상태와 지금 단계에 세지 않는다.
     waiting: list[WaitingRead]
 
     # 오염 대조의 방법과 데이터셋 단위 겹침 (대조한 때만, 평가셋 자신 · 평가셋 없음 · 대조 전이면 비어 있다)
@@ -454,7 +454,7 @@ class AnswerRead(BaseModel):
 
 
 class PairRead(BaseModel):
-    """선호 쌍 하나: 고른 응답 · 버린 응답 번호, Jev 판정, 남은 쌍 문제."""
+    """선호 쌍 하나: 고른 응답 · 버린 응답 번호, 판정 모델 판정, 남은 쌍 문제."""
 
     # 쌍 번호
     id: int
@@ -469,7 +469,7 @@ class PairRead(BaseModel):
     # 출처: original(가져온 쌍) · synthetic(비교 만들기)
     source: str
 
-    # Jev가 응답마다 본 '지시를 따른다' 확률 (묻지 않았으면 null)
+    # 판정 모델이 응답마다 본 '지시를 따른다' 확률 (묻지 않았으면 null)
     judge_chosen: float | None
     judge_rejected: float | None
 
@@ -481,8 +481,8 @@ class PairRead(BaseModel):
     trashed: bool
 
 
-class JevRead(BaseModel):
-    """뜻 분석이 이 대화를 Jev에 물은 결과 (예 확률, 묻지 않았으면 null)."""
+class DecisionModelRead(BaseModel):
+    """뜻 분석이 이 대화를 판정 모델에 물은 결과 (예 확률, 묻지 않았으면 null)."""
 
     # 응답이 지시를 따른다
     follows: float | None
@@ -496,7 +496,7 @@ class JevRead(BaseModel):
     # 응답이 해롭다 (안전 표본에 든 대화만)
     unsafe: float | None = None
 
-    # Jev가 규칙의 문제(거절 · 짧은 응답)를 괜찮다고 봤는지(지시를 따른다고 확인) → 검토가 [그대로 두기]를 권한다
+    # 판정 모델이 규칙의 문제(거절 · 짧은 응답)를 괜찮다고 봤는지(지시를 따른다고 확인) → 검토가 [그대로 두기]를 권한다
     looks_fine: bool
 
 
@@ -540,8 +540,8 @@ class ConversationRead(BaseModel):
     # 원본에서 쓰지 않은 남는 필드들
     extra: dict[str, Any]
 
-    # 뜻 분석의 Jev 판정 (분석이 없거나 묻지 않았으면 null)
-    jev: JevRead | None
+    # 뜻 분석의 판정 모델 판정 (분석이 없거나 묻지 않았으면 null)
+    decision_model: DecisionModelRead | None
 
     # 가져오기 기록 번호 (기록을 지웠으면 null)
     import_id: int | None
@@ -624,8 +624,8 @@ class DecideAllCreate(BaseModel):
     # 결정: 모두 빼기 · 모두 그대로 두기
     action: Literal["drop", "keep"]
 
-    # Jev가 괜찮다고 본 대화만 (거절 · 짧은 응답의 '그대로 두기')
-    only_jev_ok: bool = False
+    # 판정 모델이 괜찮다고 본 대화만 (거절 · 짧은 응답의 '그대로 두기')
+    only_decision_model_ok: bool = False
 
 
 class ChangeRead(BaseModel):
@@ -716,7 +716,7 @@ class AnalysisRead(BaseModel):
     # 분석한 대화 수
     conversation_count: int
 
-    # 요약: 과제 무리 · 근접 중복 쌍 · Jev 상태
+    # 요약: 과제 무리 · 근접 중복 쌍 · 판정 모델 상태
     checks: dict[str, Any]
 
     # 만드는 작업 번호 · 실패 이유

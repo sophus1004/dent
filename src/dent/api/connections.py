@@ -1,6 +1,6 @@
 """외부 모델 연결 API (/api/v1/connections). 화면의 연결 설정이 쓴다.
 
-역할은 셋이다: embedding(임베딩 서버) · jev(Jev 판정 서버) · llm(LLM, 공급자 · API 키 포함).
+역할은 셋이다: embedding(임베딩 서버) · decision_model(판정 모델 서버) · llm(LLM, 공급자 · API 키 포함).
 저장하면 바로 확인해 결과를 돌려주고, 상태(/readyz)도 다시 실행하지 않고 바로 새 연결로 바뀐다.
 API 키는 응답에 싣지 않는다(api_key_hint로 앞뒤 몇 글자만).
 실행할 때 내장 모델을 올린 역할은 embedded에 그 이름을 싣고, 저장 · 끊기는 409다(화면이 그 줄을 잠근다).
@@ -35,7 +35,7 @@ Transport = Annotated[httpx.AsyncBaseTransport | None, Depends(get_http_transpor
 
 @router.get("")
 async def list_connections(db: Db, transport: Transport) -> list[ConnectionRead]:
-    """역할마다(임베딩 · Jev · LLM · 학습할 모델) 연결과 마지막 확인 결과. 저장하지 않은 역할은 주소가 null."""
+    """역할마다(임베딩 · 판정 모델 · LLM · 학습할 모델) 연결과 마지막 확인 결과. 저장하지 않은 역할은 주소가 null."""
     statuses = await status_service.list_connection_statuses(db, transport=transport)
     return [_connection_read(item.role, item.connection, item.check) for item in statuses]
 
@@ -93,7 +93,7 @@ def _connection_read(
     embedded = embedded_models.chosen_model(role)
     return ConnectionRead(
         role=role,
-        embedded=None if embedded is None else embedded.key,
+        embedded=None if embedded is None else embedded.label,
         base_url=connection.base_url if connection else None,
         model=connection.model if connection else None,
         provider=connection.provider if connection else None,

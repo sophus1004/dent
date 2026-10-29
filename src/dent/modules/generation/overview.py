@@ -6,10 +6,10 @@
 - 도구 호출 형식: 도구 대화가 있을 때만 줄로 보인다.
 - 오염: 평가셋을 표시했을 때만 잰다(없으면 '평가셋 없음', 평가셋이 바뀌어 다시 대조할 때까지 '대조 전'으로 기다림).
   대조에 쓴 방법과 겹친 평가 문항의 몫(데이터셋 단위, 2%를 넘으면 출처 의심)을 함께 싣는다.
-- 뜻 검사(근접 중복 · 과제 쏠림 · 지시 불일치 · 안전)는 다 만든 뜻 분석으로 센다. 분석이 없거나 Jev가 묻지 못했으면 기다림.
-  안전은 Jev가 판정한 표본(앞 몇천 건)으로 세고 분모도 그 수다.
+- 뜻 검사(근접 중복 · 과제 쏠림 · 지시 불일치 · 안전)는 다 만든 뜻 분석으로 센다. 분석이 없거나 판정 모델이 묻지 못했으면 기다림.
+  안전은 판정 모델이 판정한 표본(앞 몇천 건)으로 세고 분모도 그 수다.
 - 3 선호(쌍 단위)는 만들 데이터가 선호이거나 쌍이 있을 때만: 같은 쌍 · 동점은 쌍 표시로, 판정 반대 · 작은 마진은
-  Jev가 두 응답을 따로 본 판정이 있는 쌍으로(없으면 기다림), 길이 편향은 고른 응답이 더 긴 쌍의 몫으로 센다.
+  판정 모델이 두 응답을 따로 본 판정이 있는 쌍으로(없으면 기다림), 길이 편향은 고른 응답이 더 긴 쌍의 몫으로 센다.
 기다림은 종합 상태 · 지금 단계에 세지 않는다. 조건은 problems.py 한 곳에 있다.
 검사마다 '그대로 두기'로 둔 수(kept)도 싣는다. 사람이 문제가 아니라고 둔 것이 많으면 규칙의 오탐을 의심한다.
 """
@@ -48,12 +48,15 @@ ASSISTANT_PATH = literal_column(f"'$[*] ? (@.role == \"{Role.ASSISTANT.value}\")
 
 # 기다림의 까닭
 NOT_ANALYZED_REASON = "뜻 분석 전"
-JEV_REASONS = {judging.JEV_NOT_CONNECTED: "Jev 미연결", judging.JEV_FAILED: "Jev 실패"}
+DECISION_MODEL_REASONS = {
+    judging.DECISION_MODEL_NOT_CONNECTED: "판정 모델 미연결",
+    judging.DECISION_MODEL_FAILED: "판정 모델 실패",
+}
 NO_EVAL_REASON = "평가셋 없음"
 STALE_EVAL_REASON = "대조 전"
 NOT_JUDGED_REASON = "판정 전"
 
-# Jev가 판정하는 쌍 검사
+# 판정 모델이 판정하는 쌍 검사
 JUDGED_PAIR_CHECKS = (CheckKey.JUDGE_REVERSED, CheckKey.SMALL_MARGIN)
 
 
@@ -109,8 +112,8 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
         tasks: dict[str, Any] = analysis.checks.get("tasks") or {}
         counts[CheckKey.TASK_SKEW] = int(tasks.get("largest_count", 0))
         totals[CheckKey.TASK_SKEW] = analysis.conversation_count
-        jev_status = (analysis.checks.get("jev") or {}).get("status")
-        if jev_status == judging.JEV_JUDGED:
+        decision_model_status = (analysis.checks.get("decision_model") or {}).get("status")
+        if decision_model_status == judging.DECISION_MODEL_JUDGED:
             counts[CheckKey.MISMATCH] = await _count(
                 db, problems.mismatch_ids(dataset_id, analysis.id)
             )
@@ -126,7 +129,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
             else:
                 waiting.append(_waiting(CheckKey.UNSAFE, NOT_JUDGED_REASON))
         else:
-            reason = JEV_REASONS.get(jev_status, NOT_ANALYZED_REASON)
+            reason = DECISION_MODEL_REASONS.get(decision_model_status, NOT_ANALYZED_REASON)
             waiting += [_waiting(CheckKey.MISMATCH, reason), _waiting(CheckKey.UNSAFE, reason)]
 
     pair_total = await _count(db, problems.active_pairs(dataset_id))
@@ -142,7 +145,9 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
                 counts=counts,
                 totals=totals,
                 waiting=waiting,
-                jev_status=(analysis.checks.get("jev") or {}).get("status") if analysis else None,
+                decision_model_status=(analysis.checks.get("decision_model") or {}).get("status")
+                if analysis
+                else None,
             )
 
     kept = await problems.kept_counts(db, dataset_id=dataset_id)
@@ -228,7 +233,7 @@ async def _pair_checks(
     counts: dict[CheckKey, int],
     totals: dict[CheckKey, int],
     waiting: list[WaitingRead],
-    jev_status: str | None,
+    decision_model_status: str | None,
 ) -> None:
     """3 선호의 쌍 검사들을 센다."""
     for key in rules.PAIR_CHECKS:
@@ -245,8 +250,8 @@ async def _pair_checks(
         return
     reason = (
         NOT_ANALYZED_REASON
-        if jev_status is None
-        else JEV_REASONS.get(jev_status, NOT_JUDGED_REASON)
+        if decision_model_status is None
+        else DECISION_MODEL_REASONS.get(decision_model_status, NOT_JUDGED_REASON)
     )
     waiting += [_waiting(key, reason) for key in JUDGED_PAIR_CHECKS]
 

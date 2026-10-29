@@ -1,10 +1,10 @@
 <!--
   학습 모드 · 틀린 것 탭 (#/classification/<id>/training/wrong) · 평가셋 탭 (…/training/eval):
     틀린 것  판(?model=, 없으면 쓰는 모델)이 평가셋 밖에서 틀린 문장. 칸(?bucket=: 데이터 탓 · 모델 탓 · 애매)으로 거르고,
-             확신이 큰 것부터. 줄마다 지금 라벨 · 모델 · 확률 · Jev · 누가 고칠지. [데이터에서 열기]는 쓰는 모델이면
+             확신이 큰 것부터. 줄마다 지금 라벨 · 모델 · 확률 · 판정 모델 · 누가 고칠지. [데이터에서 열기]는 쓰는 모델이면
              데이터 모드의 '모델' 거르기로 간다(문장을 고치는 곳).
     평가셋   데이터 쪽에서 나눈 평가셋 문장(학습 도우미는 고치지 않는다, 데이터 쪽은 고친다)과 그 판의 예측 · 맞음. [틀린 것만]으로 거른다.
-             평가셋은 Jev에 묻지 않으므로 Jev 칸이 없다.
+             평가셋은 판정 모델에 묻지 않으므로 판정 모델 칸이 없다.
   같은 부품이 mode(wrong · eval)로 둘을 그린다. 판의 예측은 GET …/training/models/{n}/rows로 쪽마다 읽는다.
 -->
 <script setup lang="ts">
@@ -163,7 +163,7 @@ const accuracy = computed(() => model.value?.metrics.accuracy ?? null)
               <th class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-3 text-left">라벨</th>
               <th class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-3 text-left">모델</th>
               <th class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-3 text-right">확률</th>
-              <th v-if="mode === 'wrong'" class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-3 text-left">Jev</th>
+              <th v-if="mode === 'wrong'" class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-3 text-left">판정 모델</th>
               <th class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-3 pr-4 text-left">{{ mode === 'eval' ? '맞음' : '누가' }}</th>
             </tr>
           </thead>
@@ -178,7 +178,7 @@ const accuracy = computed(() => model.value?.metrics.accuracy ?? null)
               <td class="px-3"><b class="font-semibold" :class="row.correct ? '' : 'text-warning-ink'">{{ row.predicted ?? '—' }}</b></td>
               <td class="px-3 text-right tabular-nums">{{ row.predicted_prob.toFixed(2) }}</td>
               <td v-if="mode === 'wrong'" class="px-3 text-muted-foreground">
-                {{ row.jev_label ? `${row.jev_label} ${row.jev_prob?.toFixed(2)}` : '—' }}
+                {{ row.decision_model_label ? `${row.decision_model_label} ${row.decision_model_prob?.toFixed(2)}` : '—' }}
               </td>
               <td class="px-3 pr-4">
                 <template v-if="mode === 'eval'">

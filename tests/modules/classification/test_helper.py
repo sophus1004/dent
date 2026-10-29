@@ -4,7 +4,7 @@
 
 LLM은 시스템 말로 할 일을 알아보는 가짜다: '지금 단계: … (열쇠)'면 규칙이 남긴 판단만 하고,
 라벨 판정 · 짧은 문장 판정 · 보고 두 줄 · 새 문장 요청(도구 없음)에는 정해 둔 JSON · 글을 준다.
-Jev는 문장마다 정해 둔 라벨을 고르는 가짜다.
+판정 모델은 문장마다 정해 둔 라벨을 고르는 가짜다.
 """
 
 import hashlib
@@ -27,7 +27,7 @@ from dent.system import jobs
 from dent.system.models import ConnectionRole, HelperEvent, HelperRunStatus, JobStatus, LlmProvider
 from dent.system.text import normalize_text
 from tests.modules.classification.helpers import Row, build_map, connect_embedding
-from tests.system.helpers import JEV_URL, LLM_KEY, LLM_URL
+from tests.system.helpers import DECISION_MODEL_URL, LLM_KEY, LLM_URL
 
 API = "/api/v1/classification"
 
@@ -36,7 +36,7 @@ CLEAR_CONFLICT = "알뜰폰에 SKT 저가 신규요금제 도매로 제공"
 VAGUE_CONFLICT = "게시판 한국언론학회 봄 정기학술대회"
 SHORT = "속보"
 DUPLICATE = "KB손보 배구단 유소년배구클럽 2기 수료식"
-# 가 · 나로 갈렸는데 Jev는 셋째 라벨 다를 확신하는 문장
+# 가 · 나로 갈렸는데 판정 모델은 셋째 라벨 다를 확신하는 문장
 THIRD_CONFLICT = "지역 축제 개막과 도심 교통 통제 안내"
 
 ROWS = [
@@ -51,8 +51,8 @@ ROWS = [
     *[Row(f"나 쪽 평범한 문장 {index}", "나") for index in range(6)],
 ]
 
-# 가짜 Jev: 문장 → (고른 라벨, 확률)
-JEV_ANSWERS = {
+# 가짜 판정 모델: 문장 → (고른 라벨, 확률)
+DECISION_MODEL_ANSWERS = {
     CLEAR_CONFLICT: ("나", 0.91),
     VAGUE_CONFLICT: ("나", 0.52),
     THIRD_CONFLICT: ("다", 0.95),
@@ -67,12 +67,16 @@ NEW_NEAR_MADE = "가 쪽에 새로 쓴 문장 둘을 살짝 바꾼 것"
 SUBTOPICS = ["산", "강"]
 
 
-def fake_jev(*, sure_of_vague: bool = False) -> httpx.MockTransport:
-    """문장마다 정해 둔 라벨을 고르는 가짜 Jev. 모르는 문장(새 문장)은 '가' 0.95, '엉뚱'이 든 문장은 '나'.
+def fake_decision_model(*, sure_of_vague: bool = False) -> httpx.MockTransport:
+    """문장마다 정해 둔 라벨을 고르는 가짜 판정 모델. 모르는 문장(새 문장)은 '가' 0.95, '엉뚱'이 든 문장은 '나'.
 
     sure_of_vague면 애매한 충돌도 '나' 0.9로 확신한다(충돌이 남지 않는다).
     """
-    answers = {**JEV_ANSWERS, VAGUE_CONFLICT: ("나", 0.9)} if sure_of_vague else JEV_ANSWERS
+    answers = (
+        {**DECISION_MODEL_ANSWERS, VAGUE_CONFLICT: ("나", 0.9)}
+        if sure_of_vague
+        else DECISION_MODEL_ANSWERS
+    )
 
     def reply(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -205,7 +209,7 @@ def _message(content: str, tool_calls: list[dict[str, Any]] | None = None) -> ht
     )
 
 
-async def _connect(db_session, *, with_jev: bool = True) -> None:
+async def _connect(db_session, *, with_decision_model: bool = True) -> None:
     await connections_service.save_connection(
         db_session,
         role=ConnectionRole.LLM,
@@ -214,9 +218,9 @@ async def _connect(db_session, *, with_jev: bool = True) -> None:
         provider=LlmProvider.OPENAI,
         api_key=LLM_KEY,
     )
-    if with_jev:
+    if with_decision_model:
         await connections_service.save_connection(
-            db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+            db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
         )
 
 
@@ -247,7 +251,7 @@ async def _started(
         db_session,
         run_id,
         transport=fake_llm(**llm_options),
-        jev_transport=fake_jev(sure_of_vague=sure_of_vague),
+        decision_model_transport=fake_decision_model(sure_of_vague=sure_of_vague),
     )
     return made, run_id
 
@@ -304,7 +308,7 @@ async def test_helper_fixes_conflict_short_and_duplicate_and_finishes(
     run = await helper_service.get_run(db_session, run_id=run_id)
     assert run.status == HelperRunStatus.DONE
     # 라벨 충돌을 통일하자 같은 문장 둘이 중복이 되어 중복 단계에서 하나 더 뺀다(바꿈 4).
-    assert (run.changed, run.held, run.jev_calls) == (4, 1, 2)
+    assert (run.changed, run.held, run.decision_model_calls) == (4, 1, 2)
     assert run.llm_tokens > 0
     steps = {step["key"]: step for step in run.steps}
     assert "leak" not in steps
@@ -314,10 +318,10 @@ async def test_helper_fixes_conflict_short_and_duplicate_and_finishes(
     assert job.status == JobStatus.DONE
 
 
-async def test_helper_leaves_conflict_to_llm_when_jev_picks_third_label(
+async def test_helper_leaves_conflict_to_llm_when_decision_model_picks_third_label(
     client, db_session, make_dataset
 ):
-    # 준비: 가 · 나로 갈린 문장을 Jev가 셋째 라벨 다로 확신한다.
+    # 준비: 가 · 나로 갈린 문장을 판정 모델이 셋째 라벨 다로 확신한다.
     rows = [
         *ROWS,
         Row(THIRD_CONFLICT, "가"),
@@ -334,8 +338,10 @@ async def test_helper_leaves_conflict_to_llm_when_jev_picks_third_label(
     assert {labels[record.label_id] for record in records[THIRD_CONFLICT]} == {"가", "나"}
     assert {labels[record.label_id] for record in records[CLEAR_CONFLICT]} == {"나"}
     events = await _events(db_session, run_id)
-    jev_rows = next(event.payload["rows"] for event in events if event.kind == "jev")
-    decisions = {row["text"]: row["decision"] for row in jev_rows}
+    decision_model_rows = next(
+        event.payload["rows"] for event in events if event.kind == "decision_model"
+    )
+    decisions = {row["text"]: row["decision"] for row in decision_model_rows}
     assert decisions[THIRD_CONFLICT] == "llm"
     assert decisions[CLEAR_CONFLICT] == "apply"
 
@@ -352,7 +358,7 @@ async def test_helper_records_self_talk_tool_cards_and_results(client, db_sessio
     # 규칙으로 한 일도 스스로 묻고 답하는 말을 남긴다.
     assert {"text": "같은 문장 · 라벨이 여럿인가?", "ask": True} in says
     kinds = [event.kind for event in events]
-    assert "jev" in kinds and "hold" in kinds
+    assert "decision_model" in kinds and "hold" in kinds
     changes = [event.payload for event in events if event.kind == "change"]
     assert [(change["action"], change["count"]) for change in changes] == [
         ("라벨 바꾸기", 1),
@@ -388,7 +394,9 @@ async def test_helper_sends_only_judgement_tools_and_a_fresh_conversation_each_s
     llm_transport = fake_llm()
 
     # 실행
-    await _run(db_session, run_id, transport=llm_transport, jev_transport=fake_jev())
+    await _run(
+        db_session, run_id, transport=llm_transport, decision_model_transport=fake_decision_model()
+    )
 
     # 확인: 단계마다 첫 요청은 system · user 두 말뿐이다(앞 단계 대화를 싣지 않는다).
     requests = llm_transport.requests  # type: ignore[attr-defined]
@@ -406,7 +414,11 @@ async def test_helper_sends_only_judgement_tools_and_a_fresh_conversation_each_s
     assert step_tools["short"] == {"exclude_all_short", "exclude", "hold", "relabel", "finish_step"}
     offered = {tool["function"]["name"] for body in requests for tool in body.get("tools") or []}
     assert offered.isdisjoint(
-        {"jev_judge_conflicts", "apply_jev_labels", "exclude_duplicate_extras"}
+        {
+            "decision_model_judge_conflicts",
+            "apply_decision_model_labels",
+            "exclude_duplicate_extras",
+        }
     )
 
 
@@ -464,7 +476,7 @@ async def test_helper_ends_with_report(client, db_session, make_dataset):
     assert report["overall"] == ["준비 안 됨", "준비 안 됨"]
     assert {"name": "라벨 충돌", "from": "4건", "to": "2건", "grade": "bad"} in report["rows"]
     assert "학습에서 빼기 3" in report["changed"]
-    assert report["cost"]["jev"] == 2
+    assert report["cost"]["decision_model"] == 2
     says = [event.payload["text"] for event in events if event.kind == "say"]
     assert says[-2:] == ["무엇을 고쳤나?", "고칠 것은 고쳤다."]
 
@@ -482,8 +494,8 @@ async def test_left_lists_remaining_checks_by_group(client, db_session, make_dat
     conflict = items["conflict"]
     assert (conflict["value"], conflict["unit"], conflict["grade"]) == ("2", "건", "bad")
     assert conflict["group"] == "ai"
-    assert conflict["how"].startswith("Jev → LLM")
-    assert conflict["tokens"] > 0 and conflict["jev"] == 2
+    assert conflict["how"].startswith("판정 모델 → LLM")
+    assert conflict["tokens"] > 0 and conflict["decision_model"] == 2
 
 
 async def test_left_shrinks_when_a_person_fixes_it(client, db_session, make_dataset):
@@ -626,7 +638,9 @@ async def test_stop_before_work_ends_run_as_stopped_and_cancels_job(
     stopped = await client.post(f"/api/v1/helper/runs/{run_id}/stop")
 
     # 실행
-    await _run(db_session, run_id, transport=fake_llm(), jev_transport=fake_jev())
+    await _run(
+        db_session, run_id, transport=fake_llm(), decision_model_transport=fake_decision_model()
+    )
 
     # 확인
     assert stopped.json()["stop_requested"] is True
@@ -702,7 +716,7 @@ async def _created(db_session, dataset_id: int) -> list[Record]:
 async def test_fix_conflict_lets_llm_pick_label_and_appends_steps_and_report(
     client, db_session, make_dataset
 ):
-    # 준비: 애매한 충돌(Jev 0.52)이 보류로 남았다.
+    # 준비: 애매한 충돌(판정 모델 0.52)이 보류로 남았다.
     made, run_id = await _started(client, db_session, make_dataset)
 
     # 실행
@@ -712,7 +726,7 @@ async def test_fix_conflict_lets_llm_pick_label_and_appends_steps_and_report(
         made.dataset.id,
         ["conflict"],
         transport=fake_llm(label="가"),
-        jev_transport=fake_jev(),
+        decision_model_transport=fake_decision_model(),
     )
 
     # 확인: 같은 실행에 'AI로 고치기' 단계 · 보고가 붙고, LLM이 고른 라벨로 통일했다.
@@ -749,13 +763,13 @@ async def test_fix_balance_adds_sentences_and_drops_ones_near_label_or_made(
         made.dataset.id,
         ["balance"],
         transport=llm_transport,
-        jev_transport=fake_jev(),
+        decision_model_transport=fake_decision_model(),
         embedding_transport=near_embedding(),
     )
 
     # 확인: 계획은 가 +2(가장 많은 8의 1/1.5 = 6까지)
     assert balance["how"].startswith("새 문장 가 +2")
-    assert balance["jev"] == 2
+    assert balance["decision_model"] == 2
     # 가의 문장을 보기로 싣는다.
     prompts = [
         body["messages"][-1]["content"]
@@ -767,11 +781,11 @@ async def test_fix_balance_adds_sentences_and_drops_ones_near_label_or_made(
     # (LLM이 더 줘도 자른다), 모자라 다시 물을 때도 그 세부 주제를 맡긴다.
     assert all("세부 주제(고르게 나눈다):\n- 산" in prompt for prompt in prompts[:2])
     assert all("- 강" not in prompt for prompt in prompts)
-    # 모자라 다시 물을 때는 더한 문장을 '이미 만든 문장', Jev가 버린 문장을 '피할 것'으로 싣는다.
+    # 모자라 다시 물을 때는 더한 문장을 '이미 만든 문장', 판정 모델이 버린 문장을 '피할 것'으로 싣는다.
     assert len(prompts) > 1
     assert f"- {NEW_KEPT}" in prompts[1].split("이미 만든 문장")[1]
     assert "- (나) 엉뚱하게 나로 읽힐 문장" in prompts[1]
-    # 가의 문장 KNOWN · 앞서 더한 NEW_KEPT와 뜻이 같은 새 문장은 버리고, Jev가 '나'로 본 문장도 버려
+    # 가의 문장 KNOWN · 앞서 더한 NEW_KEPT와 뜻이 같은 새 문장은 버리고, 판정 모델이 '나'로 본 문장도 버려
     # 하나만 더했다.
     created = await _created(db_session, made.dataset.id)
     assert [record.text for record in created] == [NEW_KEPT]
@@ -817,7 +831,9 @@ async def test_fix_balance_uses_counts_edited_by_person(client, db_session, make
         json={"keys": ["balance"], "adds": {"balance": {label_id: 1}}},
     )
     run_id = response.json()["id"]
-    await _run(db_session, run_id, transport=fake_llm(), jev_transport=fake_jev())
+    await _run(
+        db_session, run_id, transport=fake_llm(), decision_model_transport=fake_decision_model()
+    )
 
     # 확인: 가에 하나만 더한다.
     assert response.status_code == status.HTTP_201_CREATED
@@ -843,7 +859,7 @@ async def test_fix_balance_makes_nothing_when_bad_check_remains(client, db_sessi
         made.dataset.id,
         ["balance"],
         transport=fake_llm(),
-        jev_transport=fake_jev(),
+        decision_model_transport=fake_decision_model(),
     )
 
     # 확인: 고를 수는 있지만 문에 걸려 만들지 않는다.
@@ -864,7 +880,7 @@ async def test_undo_sends_generated_sentences_to_trash(client, db_session, make_
         made.dataset.id,
         ["balance"],
         transport=fake_llm(),
-        jev_transport=fake_jev(),
+        decision_model_transport=fake_decision_model(),
     )
 
     # 실행
@@ -953,7 +969,7 @@ async def test_helper_accepts_agreeing_suspect_and_resolves_same_label_near_dupl
     from tests.modules.classification.test_semantic_checks import (
         MISLABELED,
         NEAR_TWIN,
-        _confirming_jev,
+        _confirming_decision_model,
         _embedding_transport,
         _rows_and_vectors,
     )
@@ -966,12 +982,14 @@ async def test_helper_accepts_agreeing_suspect_and_resolves_same_label_near_dupl
         db_session,
         dataset_id=made.dataset.id,
         transport=_embedding_transport(),
-        jev_transport=_confirming_jev(),
+        decision_model_transport=_confirming_decision_model(),
     )
     run_id = (await client.post(f"{API}/datasets/{made.dataset.id}/helper")).json()["id"]
 
     # 실행
-    await _run(db_session, run_id, transport=fake_llm(), jev_transport=fake_jev())
+    await _run(
+        db_session, run_id, transport=fake_llm(), decision_model_transport=fake_decision_model()
+    )
 
     # 확인
     records = await _records(db_session, made.dataset.id)
@@ -983,10 +1001,12 @@ async def test_helper_accepts_agreeing_suspect_and_resolves_same_label_near_dupl
     steps = {step["key"]: step for step in run.steps}
     assert steps["suspect"]["delta"] == ["1건", "0건", "good"]
     assert steps["near_duplicate"]["delta"] == ["1쌍", "0쌍", "good"]
-    jev_card = next(
-        event.payload for event in await _events(db_session, run_id) if event.kind == "jev"
+    decision_model_card = next(
+        event.payload
+        for event in await _events(db_session, run_id)
+        if event.kind == "decision_model"
     )
-    assert jev_card["meta"] == "뜻 분석 때 판정 · 다시 묻지 않음"
+    assert decision_model_card["meta"] == "뜻 분석 때 판정 · 다시 묻지 않음"
 
 
 async def _label_sources(db_session, dataset_id: int) -> dict[str, list[str]]:

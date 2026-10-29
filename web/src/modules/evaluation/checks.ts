@@ -83,14 +83,14 @@ export const CHECK_WORDS: Record<CheckKey, CheckWords> = {
   agreement: {
     name: '채점기 ↔ 사람 일치',
     icon: Scale,
-    definition: '사람 정답이 있는 실행에서 채점기의 과제 성공 판정이 사람과 같은 몫 · 채점기는 분석의 Jev, 없으면 가져온 점수(≥ 0.5 성공)',
+    definition: '사람 정답이 있는 실행에서 채점기의 과제 성공 판정이 사람과 같은 몫 · 채점기는 분석의 판정 모델, 없으면 가져온 점수(≥ 0.5 성공)',
     impact: '틀린 점수',
     fix: '갈린 판정 다시 보기 · 채점기 다시 학습',
   },
   order_flip: {
     name: '순서 바꾸면 뒤집힘',
     icon: ArrowLeftRight,
-    definition: 'Jev에 선택지 순서만 바꿔 같은 질문을 두 번 물었을 때 답이 달라진 판정의 몫',
+    definition: '판정 모델에 선택지 순서만 바꿔 같은 질문을 두 번 물었을 때 답이 달라진 판정의 몫',
     impact: '점수 흔들림',
     fix: '채점기 다시 학습',
   },
@@ -112,7 +112,7 @@ export const CHECK_WORDS: Record<CheckKey, CheckWords> = {
   unlabeled_hard: {
     name: '정답 없는 어려운 판정',
     icon: Tag,
-    definition: '사람 정답이 없는데 Jev가 순서에 따라 뒤집히거나 확신이 넘길 범위 안인 실행 · 채점기가 배울 가장 값진 예',
+    definition: '사람 정답이 없는데 판정 모델이 순서에 따라 뒤집히거나 확신이 넘길 범위 안인 실행 · 채점기가 배울 가장 값진 예',
     impact: '채점기 약한 곳',
     fix: 'LLM이 두 순서로 정답',
   },
@@ -162,7 +162,7 @@ export const JUDGE_WORDS: Record<string, string> = {
   human: '사람',
   rule: '규칙',
   import: '가져온 점수',
-  jev: 'Jev',
+  decision_model: '판정 모델',
   llm: 'LLM',
 }
 
@@ -192,7 +192,7 @@ export const SOURCE_WORDS: Record<string, string> = {
 // 고치는 쪽의 낱말
 export const WHO_WORDS: Record<Who, { name: string; icon: LucideIcon; tone: string }> = {
   rule: { name: '규칙', icon: Ruler, tone: 'bg-[color-mix(in_oklab,var(--success)_12%,var(--card))] text-success-ink' },
-  jev: { name: 'Jev', icon: Scale, tone: 'bg-accent text-accent-foreground' },
+  decision_model: { name: '판정 모델', icon: Scale, tone: 'bg-accent text-accent-foreground' },
   llm: { name: 'LLM', icon: WandSparkles, tone: 'bg-[color-mix(in_oklab,var(--warning)_14%,var(--card))] text-warning-ink' },
   human: { name: '사람', icon: User, tone: 'bg-muted text-foreground' },
 }

@@ -1,6 +1,7 @@
-"""내장 모델: 실행할 때 고르면 DENT가 함께 띄우는 임베딩(bge-m3) · Jev 판정(laya) 모델.
+"""내장 모델: 실행할 때 고르면 DENT가 함께 띄우는 임베딩(bge-m3) · 판정 모델(laya 또는 d1-2B) 모델.
 
-런처가 실행할 때 터미널에서 모델마다 올릴 곳(GPU 번호 · Apple GPU · CPU · 올리지 않음)과 파일(받기 · 이 PC의 폴더)을 묻고,
+런처가 실행할 때 터미널에서 역할마다 올릴 곳(GPU 번호 · Apple GPU · CPU · 올리지 않음), 모델(판정 모델은 laya · d1-2B),
+파일(받기 · 이 PC의 폴더)을 묻고,
 모델 서버(dent.model_server)를 띄운다. 고른 것은 환경 변수(RUN_ENV, JSON)로 API 서버 · 작업 실행기 · 모델 서버에 넘기고
 (.env에서는 읽지 않는다), 다음에 실행할 때의 기본값으로 storage/models/choices.json에 적어 둔다.
 내장 모델을 올린 역할의 연결은 그 서버로 정해진다(화면의 연결 설정에서는 잠긴다). LLM은 내장하지 않는다.
@@ -12,11 +13,12 @@
   다음에 실행할 때는 크기와 시각만 본다(2GB를 매번 다시 재지 않게). 남의 폴더에는 아무것도 쓰지 않는다.
 - 내려받기(download_files): 파일마다 .part에 받으며 sha256을 재고, 맞으면 제자리로 옮긴다. 진행은 on_progress로 알린다.
 - 상태(read_server): 모델 서버의 /health를 읽어 내려받는 중 · 불러오는 중 · 준비됨 · 실패를 돌려준다.
-- 패키지: torch · transformers · laya는 쓸 때만 설치한다. 런처가 uv의 --torch-backend auto로 이 PC에 맞는 판
-  (NVIDIA CUDA · AMD ROCm · Apple · CPU)을 고정한 버전(MODEL_PACKAGES)으로 설치한다.
+- 패키지: torch · torchvision · transformers · laya는 쓸 때만 설치한다. 런처가 uv의 --torch-backend auto로 이 PC에 맞는 판
+  (NVIDIA CUDA · AMD ROCm · Apple · CPU)을 고정한 버전(MODEL_PACKAGES)으로 설치한다. 깔린 판이 고정한 판과 다르면 없는 것으로 본다.
 """
 
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -41,10 +43,19 @@ RUN_ENV = "DENT_EMBEDDED_MODELS"
 
 # 지난번에 고른 것(다음에 실행할 때의 기본값)과 확인한 폴더 기록. 둘 다 storage/models 안에 둔다.
 CHOICES_NAME = "choices.json"
+
+# choices.json에 남은 옛 역할 이름 → 지금 역할. 판정 모델은 'jev'라는 이름으로 적힌 적이 있다.
+LEGACY_ROLE_KEYS = {"jev": ConnectionRole.DECISION_MODEL}
 VERIFIED_NAME = "verified.json"
 
-# 모델 서버가 쓰는 패키지와 고정한 버전 (Apple GPU · CPU에서 bge-m3 · laya를 확인한 조합)
-MODEL_PACKAGES = ("torch==2.14.0", "transformers==5.17.0", "laya[serve]==0.3.20")
+# 모델 서버가 쓰는 패키지와 고정한 버전 (Apple GPU · CPU에서 bge-m3 · laya · d1-2B를 확인한 조합).
+# d1-2B는 transformers 5.19 이상과 torchvision(그림 처리 코드를 불러올 때)이 있어야 한다.
+MODEL_PACKAGES = (
+    "torch==2.14.0",
+    "torchvision==0.29.0",
+    "transformers==5.20.2",
+    "laya[serve]==0.3.20",
+)
 
 # 모델 파일을 받는 곳
 HUGGINGFACE_URL = "https://huggingface.co"
@@ -105,7 +116,7 @@ class EmbeddedModel:
     # 이름. storage/models 안의 폴더 이름 (예: bge-m3)
     key: str
 
-    # 역할: embedding · jev
+    # 역할: embedding · decision_model
     role: ConnectionRole
 
     # 허깅페이스 저장소
@@ -115,7 +126,7 @@ class EmbeddedModel:
     revision: str
 
     # 연결에 쓸 모델 이름. 임베딩 캐시는 이 이름으로 모델을 가르므로, 같은 모델을 외부 서버로 쓰던 캐시를 그대로 쓴다.
-    # Jev는 비워 둔다(서버가 체크포인트를 고른다).
+    # 판정 모델은 비워 둔다(서버가 체크포인트를 고른다).
     served_name: str | None
 
     # 모델 서버가 import하는 패키지 (없으면 런처가 실행할 때 설치를 묻는다)
@@ -123,6 +134,21 @@ class EmbeddedModel:
 
     # 받을 파일
     files: tuple[ModelFile, ...]
+
+    # 화면 · 터미널에 보일 이름 (비면 key)
+    name: str = ""
+
+    # 가중치의 라이선스와, 쓰기 전에 알릴 제한(없으면 '')
+    license: str = ""
+    license_note: str = ""
+
+    # 내려받은 모델 코드를 실행하는지(transformers trust_remote_code). 그래서 커밋 · sha256을 더 엄격히 맞춘다.
+    remote_code: bool = False
+
+    @property
+    def label(self) -> str:
+        """화면 · 터미널에 보일 이름."""
+        return self.name or self.key
 
     @property
     def total_bytes(self) -> int:
@@ -149,6 +175,7 @@ CATALOG: dict[str, EmbeddedModel] = {
         revision="5617a9f61b028005a4858fdac845db406aefb181",
         served_name="BAAI/bge-m3",
         packages=("torch", "transformers"),
+        license="MIT",
         # dense 벡터만 쓰므로 onnx/ · colbert_linear.pt · sparse_linear.pt는 받지 않는다.
         files=(
             ModelFile(
@@ -191,8 +218,9 @@ CATALOG: dict[str, EmbeddedModel] = {
     ),
     "laya": EmbeddedModel(
         key="laya",
-        role=ConnectionRole.JEV,
+        role=ConnectionRole.DECISION_MODEL,
         repo="convaiinnovations/laya",
+        license="Apache-2.0",
         revision="55cf4c4ebb4ebe31b2550e8bdf3bd21b99753851",
         served_name=None,
         packages=("torch", "transformers", "laya"),
@@ -290,18 +318,240 @@ CATALOG: dict[str, EmbeddedModel] = {
             ),
         ),
     ),
+    "d1-2b": EmbeddedModel(
+        key="d1-2b",
+        name="d1-2B",
+        role=ConnectionRole.DECISION_MODEL,
+        repo="LiquidAI/d1-2B",
+        revision="cfe5760ff5d5998f91d9ac56bd4b2dbd96996d41",
+        served_name=None,
+        packages=("torch", "torchvision", "transformers"),
+        license="LFM Open License v1.0",
+        license_note="연매출 1천만 달러 이상 기업은 상업 사용 불가",
+        remote_code=True,
+        # 모델 코드(.py) · 설정 · 토크나이저 · 가중치 · 라이선스. 설명 · 그림은 받지 않는다. 작은 파일부터 받는다.
+        files=(
+            ModelFile(
+                "LICENSE",
+                "LICENSE",
+                10_574,
+                "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c",
+            ),
+            ModelFile(
+                "api.py",
+                "api.py",
+                11_734,
+                "d57845b414b6766cd0410f0437080244320adebd4f9f031a03777acbec243d2a",
+            ),
+            ModelFile(
+                "attention.py",
+                "attention.py",
+                19_450,
+                "2608cc3f48bc3f906b64244322df81de5a18cd1faa8243680713289d5540fd2c",
+            ),
+            ModelFile(
+                "box.py",
+                "box.py",
+                7_747,
+                "1a123160ce3c94c25074132407c41d553601a6d8cb7056c814397ad0718dd16f",
+            ),
+            ModelFile(
+                "calibration.json",
+                "calibration.json",
+                4_924,
+                "e534464458f485d800fe6cc896ac241590bbc8cd54f5af08f7b3064b0d884d69",
+            ),
+            ModelFile(
+                "calibration.py",
+                "calibration.py",
+                2_867,
+                "04243c3a2c1c727440184901dd60a4b4b04f72204dc577bd9f30b0ea3373d114",
+            ),
+            ModelFile(
+                "chat_template.jinja",
+                "chat_template.jinja",
+                12_748,
+                "66f3050983faa01907ac9897dcb01827b669917badfb512e610449a9eab32041",
+            ),
+            ModelFile(
+                "config.json",
+                "config.json",
+                2_903,
+                "ffdc4c996152d23dbe8a2659a8c6aabe2992aa3fa3a41601dd0fca8771d6f332",
+            ),
+            ModelFile(
+                "configuration_lfm3.py",
+                "configuration_lfm3.py",
+                7_136,
+                "cd9e8499d5e764e058c7aa1bb62234a0592acdf086126bea36770eb9e45e48cf",
+            ),
+            ModelFile(
+                "configuration_lfm3_vl.py",
+                "configuration_lfm3_vl.py",
+                9_892,
+                "d65e130693c7415a0b20b527e2c8df5322112cd8e7e4b3793348a2ddcd0343be",
+            ),
+            ModelFile(
+                "depthwise.py",
+                "depthwise.py",
+                3_119,
+                "0e55c1d97227ebdb144503f1726b93693ea1232d8e9a98e4c60c044fbfdb6ce1",
+            ),
+            ModelFile(
+                "grid.py",
+                "grid.py",
+                1_714,
+                "a5626b67094eda0a4a22d50e73346f3bc2f1b4b6eb6d95ba64333c6f71592eff",
+            ),
+            ModelFile(
+                "image_processing_lfm3_vl.py",
+                "image_processing_lfm3_vl.py",
+                13_085,
+                "4f319e51f80051bce417db52df568a94ff3ea9a4527e1e0844f8ed3e21934b4b",
+            ),
+            ModelFile(
+                "integrations_lfm3.py",
+                "integrations_lfm3.py",
+                8_739,
+                "4c443aab5945ef28298f7c4b58fb4c303dd9dec8fcb21adfca966b92e9caef00",
+            ),
+            ModelFile(
+                "json_spans.py",
+                "json_spans.py",
+                2_060,
+                "91c4a6d585a58dfe7e06e4430f4516956f8143523a3e2de870bc8dd92ba20375",
+            ),
+            ModelFile(
+                "lfm3.py",
+                "lfm3.py",
+                10_067,
+                "7e90cdc38526be73d435a120ef1722099538255622186be6caa9c84afa2bc180",
+            ),
+            ModelFile(
+                "media.py",
+                "media.py",
+                13_064,
+                "1b2c76ba9fa13e75bf8b66caa9294682e76fbf463fe56c13b4e1f47c96e81e8e",
+            ),
+            ModelFile(
+                "modeling_d1.py",
+                "modeling_d1.py",
+                3_914,
+                "214d3477cef38e7831f2b4fb0250ace7fb1aeac5b02066fcfd5cc030c541fd72",
+            ),
+            ModelFile(
+                "modeling_d1_lfm3_vl.py",
+                "modeling_d1_lfm3_vl.py",
+                369,
+                "68d71f38188f07d11ad8af7cb557c8edc87536eb0db20870b7c5e6ae58fe5f30",
+            ),
+            ModelFile(
+                "modeling_lfm3.py",
+                "modeling_lfm3.py",
+                43_385,
+                "1617c42a7e3ccb97c810867536a8f6bb71f3543db00cafda9b3bd7a571ec72b9",
+            ),
+            ModelFile(
+                "modeling_lfm3_vl.py",
+                "modeling_lfm3_vl.py",
+                46_052,
+                "c61dd6d90425d126de8402a9aa0a2a9d0241910100b719b8ab2bfee65e5e974f",
+            ),
+            ModelFile(
+                "native_lfm3.py",
+                "native_lfm3.py",
+                1_268,
+                "8c7e7533b406315546d7a4eaceb83c8a49bed4dac7cb29328a76fa9f972e8a19",
+            ),
+            ModelFile(
+                "native_lfm3_vl.py",
+                "native_lfm3_vl.py",
+                1_387,
+                "90574b978c7138f36ea9970fff4fb691ad9ccd472580ae20c4110de090ed4b94",
+            ),
+            ModelFile(
+                "parsing.py",
+                "parsing.py",
+                16_157,
+                "0f0a05e7f2eee037f2e5ce1fefc984ff34824e07e7999120d94563a82642b54a",
+            ),
+            ModelFile(
+                "pointer.py",
+                "pointer.py",
+                7_700,
+                "53e7b403d5f9d6f24e18a3f08b4dd9e93fea6da1da7eaeea92d07a4700cfedb3",
+            ),
+            ModelFile(
+                "processing_lfm3_vl.py",
+                "processing_lfm3_vl.py",
+                13_012,
+                "f4198f935ff6474cb1f44d5bdf02248f800a11eb7fc782dc1a168889b0b53da8",
+            ),
+            ModelFile(
+                "processor_config.json",
+                "processor_config.json",
+                1_254,
+                "37396ef3370083a04381ef25f9e1b50dec184b8cdcf08cf718feb8944ad8f3bc",
+            ),
+            ModelFile(
+                "prompt.py",
+                "prompt.py",
+                34_677,
+                "e5344f65481374da6b30e5ceda2a5ee398100b13ee69ed2ce52ac42713a7a048",
+            ),
+            ModelFile(
+                "runner.py",
+                "runner.py",
+                22_405,
+                "ac195b19f60f985a6081ccecc1a5c9f7c9fbe6711e8916c0e9835aaaac0bc2a2",
+            ),
+            ModelFile(
+                "slots.py",
+                "slots.py",
+                2_463,
+                "67adea5fb377a79832827c43054b4ce94de0fa48f5ba0a39e6f2867b7e59f373",
+            ),
+            ModelFile(
+                "tokenizer_config.json",
+                "tokenizer_config.json",
+                623,
+                "594a96e4caedd07536a595b48f5dc84655bd672b715b6ac891ca3d503d439f76",
+            ),
+            ModelFile(
+                "video_processing_lfm3_vl.py",
+                "video_processing_lfm3_vl.py",
+                18_210,
+                "597ca93c1df97f746166b93f3431edec4da6d938a1b3a60a9bf9900e54ab4e93",
+            ),
+            ModelFile(
+                "model.safetensors",
+                "model.safetensors",
+                3_836_417_920,
+                "b5e573687315e82ea80f4f7dd8d76b5cec3b6ee97e3509fd0493cfebb203719f",
+            ),
+            ModelFile(
+                "tokenizer.json",
+                "tokenizer.json",
+                17_908_258,
+                "a39eed58008cbcbc09e5b629b81338a654269c64cd13348aaa6090f4db75c7e7",
+            ),
+        ),
+    ),
 }
 
-# 역할마다 모델 (한 역할에 하나)과 터미널 · 안내에 쓰는 이름
-MODEL_OF_ROLE = {ConnectionRole.EMBEDDING: "bge-m3", ConnectionRole.JEV: "laya"}
-ROLE_LABELS = {ConnectionRole.EMBEDDING: "임베딩", ConnectionRole.JEV: "Jev"}
+# 역할마다 고를 수 있는 모델(앞의 것이 처음 자리)과 터미널 · 안내에 쓰는 이름
+MODELS_OF_ROLE: dict[ConnectionRole, tuple[str, ...]] = {
+    ConnectionRole.EMBEDDING: ("bge-m3",),
+    ConnectionRole.DECISION_MODEL: ("laya", "d1-2b"),
+}
+ROLE_LABELS = {ConnectionRole.EMBEDDING: "임베딩", ConnectionRole.DECISION_MODEL: "판정 모델"}
 
 
 @dataclass(frozen=True)
 class ModelChoice:
     """실행할 때 고른 내장 모델 하나."""
 
-    # 역할: embedding · jev
+    # 역할: embedding · decision_model
     role: ConnectionRole
 
     # 올릴 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
@@ -310,10 +560,18 @@ class ModelChoice:
     # 이 PC의 폴더. None이면 storage/models/<이름>에 받아 둔 것(없으면 받는다)
     folder: str | None = None
 
+    # 고른 모델(CATALOG 열쇠). 주지 않으면 그 역할의 처음 자리 모델로 채운다
+    key: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.key is None:
+            # 얼린 dataclass라 만들 때 한 번만 채운다(지난번 기억과 견줄 때 같은 값이 되게).
+            object.__setattr__(self, "key", MODELS_OF_ROLE[self.role][0])
+
     @property
     def model(self) -> EmbeddedModel:
-        """이 역할의 내장 모델."""
-        return CATALOG[MODEL_OF_ROLE[self.role]]
+        """고른 내장 모델."""
+        return CATALOG[self.key]
 
     def to_json(self) -> dict[str, Any]:
         """choices.json · RUN_ENV에 적는 모양."""
@@ -364,6 +622,12 @@ def chosen_model(role: ConnectionRole) -> EmbeddedModel | None:
     return None if choice is None else choice.model
 
 
+def is_running(model: EmbeddedModel) -> bool:
+    """이 내장 모델을 이번 실행에 올렸는지(같은 역할의 다른 모델을 올렸으면 False)."""
+    chosen = chosen_model(model.role)
+    return chosen is not None and chosen.key == model.key
+
+
 def encode_choices(choices: list[ModelChoice]) -> str:
     """RUN_ENV에 넣을 JSON. 고르지 않은 역할은 빠진다."""
     return json.dumps({choice.role.value: choice.to_json() for choice in choices})
@@ -378,13 +642,18 @@ def parse_choices(raw: str) -> dict[ConnectionRole, ModelChoice]:
     if not isinstance(data, dict):
         return {}
     found: dict[ConnectionRole, ModelChoice] = {}
-    for role in MODEL_OF_ROLE:
+    for role, keys in MODELS_OF_ROLE.items():
         item = data.get(role.value)
         if not isinstance(item, dict) or not isinstance(item.get("device"), str):
             continue
         folder = item.get("folder")
+        # 모르는 모델 이름(목록에서 빠진 모델)은 그 역할의 처음 자리 모델로 본다.
+        key = item.get("model") if item.get("model") in keys else None
         found[role] = ModelChoice(
-            role=role, device=item["device"], folder=folder if isinstance(folder, str) else None
+            role=role,
+            device=item["device"],
+            folder=folder if isinstance(folder, str) else None,
+            key=key,
         )
     return found
 
@@ -398,9 +667,12 @@ def load_last_choices(settings: Settings) -> dict[ConnectionRole, ModelChoice | 
         return {}
     if not isinstance(data, dict):
         return {}
+    for legacy, role in LEGACY_ROLE_KEYS.items():
+        if legacy in data and role.value not in data:
+            data[role.value] = data.pop(legacy)
     chosen = parse_choices(json.dumps(data))
     decided: dict[ConnectionRole, ModelChoice | None] = {}
-    for role in MODEL_OF_ROLE:
+    for role in MODELS_OF_ROLE:
         if role.value in data:
             decided[role] = chosen.get(role)
     return decided
@@ -418,10 +690,10 @@ def save_choices(settings: Settings, decided: dict[ConnectionRole, ModelChoice |
 
 
 def model_port(settings: Settings, role: ConnectionRole) -> int:
-    """역할의 내장 모델 서버 포트 (임베딩 PORT + 1 · Jev PORT + 2)."""
+    """역할의 내장 모델 서버 포트 (임베딩 PORT + 1 · 판정 모델 PORT + 2)."""
     if role is ConnectionRole.EMBEDDING:
         return settings.embedded_embedding_port
-    return settings.embedded_jev_port
+    return settings.embedded_decision_model_port
 
 
 def model_folder(settings: Settings, choice: ModelChoice) -> Path:
@@ -454,9 +726,32 @@ def embedded_connection(settings: Settings, role: ConnectionRole) -> Connection 
 
 
 def missing_packages(models: list[EmbeddedModel]) -> list[str]:
-    """모델 서버에 필요한데 설치되지 않은 패키지 이름 (여러 모델이 겹치면 한 번만)."""
+    """모델 서버에 필요한데 없거나 고정한 판과 다른 패키지 이름 (여러 모델이 겹치면 한 번만)."""
     needed = dict.fromkeys(name for model in models for name in model.packages)
-    return [name for name in needed if importlib.util.find_spec(name) is None]
+    return [name for name in needed if not _has_package(name)]
+
+
+def _pinned_versions() -> dict[str, str]:
+    """MODEL_PACKAGES의 패키지 이름 → 고정한 판. 예: {'laya': '0.3.20'}"""
+    pinned: dict[str, str] = {}
+    for spec in MODEL_PACKAGES:
+        name, _, version = spec.partition("==")
+        pinned[name.split("[")[0]] = version
+    return pinned
+
+
+def _has_package(name: str) -> bool:
+    """패키지가 있고, 고정한 판이 있으면 그 판인지. GPU판의 붙임(+cu128 · +cpu)은 보지 않는다."""
+    if importlib.util.find_spec(name) is None:
+        return False
+    pinned = _pinned_versions().get(name)
+    if pinned is None:
+        return True
+    try:
+        installed = importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return installed.split("+")[0] == pinned
 
 
 def packages_missing_message(missing: list[str]) -> str:
@@ -607,7 +902,7 @@ def remove_downloaded(settings: Settings, model: EmbeddedModel) -> int:
         path.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
     decided = load_last_choices(settings)
     last = decided.get(model.role)
-    if last is not None and last.folder is None:
+    if last is not None and last.folder is None and last.model.key == model.key:
         decided[model.role] = None
         save_choices(settings, decided)
     return freed

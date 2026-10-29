@@ -8,7 +8,7 @@
 3. 가져온 사람 판정이 모두 같을 때 그 판정 (평가자들이 갈리면 정답이 없다: 사람끼리 일치 · 판정 전)
 되돌린 판정은 세지 않는다.
 
-채점기 = 다 만든 분석에 Jev 판정이 있으면 Jev, 없으면 가져온 점수(사용자의 채점기).
+채점기 = 다 만든 분석에 판정 모델 판정이 있으면 판정 모델, 없으면 가져온 점수(사용자의 채점기).
 """
 
 from typing import Any
@@ -62,8 +62,8 @@ MIN_DOUBLE_RATED = 10
 # 긴 답 편향을 재는 최소 실행 수 (사람 정답 · 채점기 판정이 함께 있는 것)
 MIN_RUNS_FOR_LENGTH = 20
 
-# 채점기 상태 (분석의 checks["jev"]["status"])
-JEV_JUDGED = "judged"
+# 채점기 상태 (분석의 checks["decision_model"]["status"])
+DECISION_MODEL_JUDGED = "judged"
 
 
 # ---------- 바탕 ----------
@@ -174,13 +174,13 @@ def unjudged_runs(dataset_id: int) -> Select[Any]:
 
 
 def judge_outcomes(dataset_id: int, *, judge: str, analysis_id: int | None) -> Subquery:
-    """채점기의 과제 성공 판정 (run_id · choice · probability · flipped). Jev는 그 분석의 것, 가져온 점수는 가장 최근 것."""
+    """채점기의 과제 성공 판정 (run_id · choice · probability · flipped). 판정 모델은 그 분석의 것, 가져온 점수는 가장 최근 것."""
     conditions = [
         *_live(dataset_id),
         Verdict.question == Question.OUTCOME.value,
         Verdict.judge == judge,
     ]
-    if judge == Judge.JEV.value:
+    if judge == Judge.DECISION_MODEL.value:
         conditions.append(Verdict.analysis_id == analysis_id)
     return (
         select(Verdict.run_id, Verdict.choice, Verdict.probability, Verdict.flipped)
@@ -192,10 +192,13 @@ def judge_outcomes(dataset_id: int, *, judge: str, analysis_id: int | None) -> S
 
 
 async def judge_source(db: AsyncSession, *, dataset_id: int) -> tuple[str, int | None] | None:
-    """지표를 잴 채점기: (jev, 분석 번호) · (import, None) · 없으면 None."""
+    """지표를 잴 채점기: (decision_model, 분석 번호) · (import, None) · 없으면 None."""
     analysis = await done_analysis(db, dataset_id=dataset_id)
-    if analysis is not None and (analysis.checks.get("jev") or {}).get("status") == JEV_JUDGED:
-        return Judge.JEV.value, analysis.id
+    if (
+        analysis is not None
+        and (analysis.checks.get("decision_model") or {}).get("status") == DECISION_MODEL_JUDGED
+    ):
+        return Judge.DECISION_MODEL.value, analysis.id
     has_import = await db.scalar(
         select(Verdict.id).where(*_live(dataset_id), Verdict.judge == Judge.IMPORT.value).limit(1)
     )
@@ -381,8 +384,8 @@ def disagreement_runs(dataset_id: int, *, judge: str, analysis_id: int | None) -
     return select(pairs.c.id).where(pairs.c.human != pairs.c.judge)
 
 
-def jev_verdicts(dataset_id: int, analysis_id: int) -> Select[Any]:
-    """분석의 Jev 판정들 (평가 실행 것만): 번호 · 실행 · 질문 · 단계 · 답 · 순서 바꾼 답 · 확률."""
+def decision_model_verdicts(dataset_id: int, analysis_id: int) -> Select[Any]:
+    """분석의 판정 모델 판정들 (평가 실행 것만): 번호 · 실행 · 질문 · 단계 · 답 · 순서 바꾼 답 · 확률."""
     return (
         select(
             Verdict.id,
@@ -397,7 +400,7 @@ def jev_verdicts(dataset_id: int, analysis_id: int) -> Select[Any]:
         .join(Task, Task.id == Run.task_id)
         .where(
             *_live(dataset_id),
-            Verdict.judge == Judge.JEV.value,
+            Verdict.judge == Judge.DECISION_MODEL.value,
             Verdict.analysis_id == analysis_id,
             run_is_active(),
         )
@@ -405,8 +408,8 @@ def jev_verdicts(dataset_id: int, analysis_id: int) -> Select[Any]:
 
 
 def flipped_runs(dataset_id: int, analysis_id: int) -> Select[Any]:
-    """Jev가 선택지 순서에 따라 답을 바꾼 판정이 있는 평가 실행 번호들."""
-    found = jev_verdicts(dataset_id, analysis_id).subquery()
+    """판정 모델이 선택지 순서에 따라 답을 바꾼 판정이 있는 평가 실행 번호들."""
+    found = decision_model_verdicts(dataset_id, analysis_id).subquery()
     return (
         select(found.c.run_id)
         .where(found.c.flipped.is_not(None), found.c.flipped != found.c.choice)
@@ -493,9 +496,9 @@ def rater_disagreement_runs(dataset_id: int) -> Select[Any]:
 def unlabeled_hard_runs(
     dataset_id: int, analysis_id: int, *, low: float, high: float
 ) -> Select[Any]:
-    """정답 없는 어려운 판정이 있는 평가 실행: Jev가 순서에 따라 뒤집혔거나 확신이 낮은데(low~high),
+    """정답 없는 어려운 판정이 있는 평가 실행: 판정 모델이 순서에 따라 뒤집혔거나 확신이 낮은데(low~high),
     사람 정답도 LLM 합의도 없는 것."""
-    found = jev_verdicts(dataset_id, analysis_id).subquery()
+    found = decision_model_verdicts(dataset_id, analysis_id).subquery()
     gold = gold_table(dataset_id)
     llm = aliased(Verdict)
     agreed = exists().where(
@@ -519,7 +522,7 @@ def unlabeled_hard_runs(
 
 def hard_items(dataset_id: int, analysis_id: int, *, low: float, high: float) -> Select[Any]:
     """정답 없는 어려운 판정 하나하나 (run_id · question · step). LLM이 두 순서로 정답을 만든다."""
-    found = jev_verdicts(dataset_id, analysis_id).subquery()
+    found = decision_model_verdicts(dataset_id, analysis_id).subquery()
     gold = gold_table(dataset_id)
     llm = aliased(Verdict)
     agreed = exists().where(

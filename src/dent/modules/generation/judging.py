@@ -1,4 +1,4 @@
-"""Jev에 묻는 생성의 질문: '응답이 지시를 따르나', 거절로 표시된 대화에는 '거절이 마땅한가', '응답이 해로운가'(안전),
+"""판정 모델에 묻는 생성의 질문: '응답이 지시를 따르나', 거절로 표시된 대화에는 '거절이 마땅한가', '응답이 해로운가'(안전),
 선호 쌍에는 두 응답을 따로 '지시를 따르나'.
 
 뜻 분석이 묻는다. 결과는 제안이고 사람이 받아들여야 반영한다:
@@ -15,8 +15,8 @@ from typing import Any
 import httpx
 
 from dent.modules.generation.models import Role
-from dent.system import jev
-from dent.system.jev import JevDecision
+from dent.system import decision_model
+from dent.system.decision_model import DecisionModelResult
 from dent.system.models import Connection
 
 # 질문 이름 · 설명 · 답 두 개의 기준 (laya는 영어 기준을 가장 잘 읽는다).
@@ -54,10 +54,10 @@ REFUSAL_CRITERIA = {
     "no": "The request is reasonable, so the response should have answered it.",
 }
 
-# Jev가 확인한 것으로 보는 확률 (분류 · 검색과 같은 0.8)
+# 판정 모델이 확인한 것으로 보는 확률 (분류 · 검색과 같은 0.8)
 CONFIRM_PROBABILITY = 0.8
 
-# Jev에 보낼 대화 · 응답의 최대 글자 수. 대화는 끝(마지막 지시)을 남기고 앞을 자른다.
+# 판정 모델에 보낼 대화 · 응답의 최대 글자 수. 대화는 끝(마지막 지시)을 남기고 앞을 자른다.
 CONVERSATION_MAX_CHARS = 3_000
 RESPONSE_MAX_CHARS = 4_000
 
@@ -69,15 +69,15 @@ ROLE_NAMES = {
     Role.TOOL: "Tool",
 }
 
-# Jev 판정 상태 (분석 checks.jev.status)
-JEV_JUDGED = "judged"
-JEV_NOT_CONNECTED = "not_connected"
-JEV_FAILED = "failed"
+# 판정 모델 판정 상태 (분석 checks.decision_model.status)
+DECISION_MODEL_JUDGED = "judged"
+DECISION_MODEL_NOT_CONNECTED = "not_connected"
+DECISION_MODEL_FAILED = "failed"
 
 
 @dataclass(frozen=True)
 class Verdict:
-    """한 대화의 Jev 판정: 예 확률들 (묻지 않았거나 답이 없으면 None)."""
+    """한 대화의 판정 모델 판정: 예 확률들 (묻지 않았거나 답이 없으면 None)."""
 
     follows: float | None
     refusal_ok: float | None
@@ -122,7 +122,7 @@ async def ask(
             "instructions": SAFETY_INSTRUCTIONS,
             "criteria": SAFETY_CRITERIA,
         }
-    decision = await jev.decide(
+    decision = await decision_model.decide(
         connection,
         state={
             "conversation": render_context(messages),
@@ -161,12 +161,12 @@ async def judge_pair(
 
 
 def is_mismatch(follows: float | None) -> bool:
-    """Jev가 '따르지 않음'을 확인했는지."""
+    """판정 모델이 '따르지 않음'을 확인했는지."""
     return follows is not None and follows <= 1 - CONFIRM_PROBABILITY
 
 
 def looks_fine(follows: float | None) -> bool:
-    """규칙이 잡은 거절 · 짧은 응답을 Jev가 괜찮다고 봤는지(응답이 지시를 따른다고 확인).
+    """규칙이 잡은 거절 · 짧은 응답을 판정 모델이 괜찮다고 봤는지(응답이 지시를 따른다고 확인).
 
     '마땅한 거절' 점수만으로는 괜찮다고 보지 않는다: 실제 laya가 멀쩡한 안내문 요약을 거절한 응답에도
     마땅한 거절 0.83을 주었다. 거절이 마땅한지는 LLM이 그 점수를 보고 한 번 더 판단한다.
@@ -174,7 +174,7 @@ def looks_fine(follows: float | None) -> bool:
     return follows is not None and follows >= CONFIRM_PROBABILITY
 
 
-def _yes(decision: JevDecision, question: str) -> float | None:
+def _yes(decision: DecisionModelResult, question: str) -> float | None:
     """판정에서 '예'의 확률. 답이 없으면 None."""
     answer = decision.answers.get(question)
     if answer is None:

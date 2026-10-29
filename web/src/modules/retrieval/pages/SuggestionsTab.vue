@@ -1,9 +1,9 @@
 <!--
   제안 탭 (#/retrieval/<id>/suggestions): 뜻 분석이 사람에게 묻는 판정 바꾸기.
-    머리    [거짓 오답 | 빠진 정답 | 정답 의심] (수 = 대기) · 상태 [대기 | 판단함] · [Jev 확인 모두 수락 n]
-    표      질의 · 문서 · 지금 → 제안 · 순위 · 유사도 · Jev(확인 표시) · [수락] [유지]
+    머리    [거짓 오답 | 빠진 정답 | 정답 의심] (수 = 대기) · 상태 [대기 | 판단함] · [판정 모델 확인 모두 수락 n]
+    표      질의 · 문서 · 지금 → 제안 · 순위 · 유사도 · 판정 모델(확인 표시) · [수락] [유지]
   한 줄 = (질의, 문서) 판정 하나. 수락 전에는 데이터가 바뀌지 않는다. [유지]한 판단은 다음 뜻 분석에서도 다시 묻지 않는다.
-  Jev 확인 = 예 ≥ 0.8(거짓 오답 · 빠진 정답) 또는 아니오 ≥ 0.8(정답 의심). 주소 ?kind= 로 종류를 고른다(진단의 → 버튼).
+  판정 모델 확인 = 예 ≥ 0.8(거짓 오답 · 빠진 정답) 또는 아니오 ≥ 0.8(정답 의심). 주소 ?kind= 로 종류를 고른다(진단의 → 버튼).
 -->
 <script setup lang="ts">
 import { ArrowRight, Check, CheckCheck, ChevronLeft, ChevronRight, CircleMinus, LoaderCircle, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
@@ -178,7 +178,7 @@ function decisionText(item: SuggestionRead): string {
         data-action="accept-confirmed"
         @click="confirmOpen = true"
       >
-        <CheckCheck />Jev 확인 모두 수락<span class="count-pill bg-primary-foreground/20 text-primary-foreground">{{ fmt(result.confirmed_pending) }}</span>
+        <CheckCheck />판정 모델 확인 모두 수락<span class="count-pill bg-primary-foreground/20 text-primary-foreground">{{ fmt(result.confirmed_pending) }}</span>
       </Button>
     </div>
 
@@ -236,7 +236,7 @@ function decisionText(item: SuggestionRead): string {
             <th :class="TH_CLASS">지금 → 제안</th>
             <th :class="[TH_CLASS, 'text-right']">순위</th>
             <th :class="[TH_CLASS, 'text-right']">유사도</th>
-            <th :class="TH_CLASS">Jev</th>
+            <th :class="TH_CLASS">판정 모델</th>
             <th :class="[TH_CLASS, 'pr-4']"><span class="sr-only">동작</span></th>
           </tr>
         </thead>
@@ -263,7 +263,7 @@ function decisionText(item: SuggestionRead): string {
             <td :class="[TD_CLASS, 'text-right font-mono text-meta']">{{ item.rank }}</td>
             <td :class="[TD_CLASS, 'text-right font-mono text-meta']">{{ item.similarity.toFixed(3) }}</td>
             <td :class="TD_CLASS">
-              <span v-if="item.jev_probability !== null" class="font-mono text-meta font-semibold">{{ item.jev_probability.toFixed(2) }}</span>
+              <span v-if="item.decision_model_probability !== null" class="font-mono text-meta font-semibold">{{ item.decision_model_probability.toFixed(2) }}</span>
               <span v-else class="text-subtle-foreground">—</span>
               <span v-if="item.is_confirmed" class="ml-1 inline-flex items-center gap-0.5 text-[11px] font-[650] text-muted-foreground">
                 <ShieldCheck class="size-3" />확인
@@ -297,8 +297,8 @@ function decisionText(item: SuggestionRead): string {
       <DialogContent class="w-[min(420px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-card p-0 shadow-(--shadow-pop) sm:max-w-none">
         <DialogHeader class="flex-row items-center gap-2 border-b px-5 py-3.5 pr-12 text-left">
           <CheckCheck class="size-4 text-primary" />
-          <DialogTitle class="text-title font-semibold">Jev 확인 모두 수락</DialogTitle>
-          <DialogDescription class="sr-only">Jev가 확인한 제안을 모두 수락한다</DialogDescription>
+          <DialogTitle class="text-title font-semibold">판정 모델 확인 모두 수락</DialogTitle>
+          <DialogDescription class="sr-only">판정 모델이 확인한 제안을 모두 수락한다</DialogDescription>
         </DialogHeader>
         <div class="space-y-4 px-5 py-4">
           <dl class="grid grid-cols-[84px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5 text-ui">

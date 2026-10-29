@@ -1,4 +1,4 @@
-"""오답 찾기 테스트: 오답 풀만큼 · 순위 범위 · 정답과 같은 중복 묶음 빼기 · Jev가 답이라 한 문서 빼기 · 다시 찾기 ·
+"""오답 찾기 테스트: 오답 풀만큼 · 순위 범위 · 정답과 같은 중복 묶음 빼기 · 판정 모델이 답이라 한 문서 빼기 · 다시 찾기 ·
 문서 풀이 늘면 스스로 다시 찾기 · 오답 훑기 · API."""
 
 from fastapi import status
@@ -11,7 +11,12 @@ from dent.modules.retrieval.mining import SCAN_BUCKETS, SCAN_MARGINS
 from dent.modules.retrieval.models import Document, Judgment, JudgmentSource
 from dent.system import jobs
 from dent.system.models import JobStatus
-from tests.modules.retrieval.helpers import connect_embedding, connect_jev, contains_jev, import_csv
+from tests.modules.retrieval.helpers import (
+    connect_decision_model,
+    connect_embedding,
+    contains_decision_model,
+    import_csv,
+)
 from tests.system.helpers import vector_transport
 
 API = "/api/v1/retrieval"
@@ -47,11 +52,15 @@ async def _dataset(client, db_session) -> int:
     return finished.dataset_id
 
 
-async def _mine(client, db_session, dataset_id: int, *, remine: bool = False, jev=None) -> int:
+async def _mine(
+    client, db_session, dataset_id: int, *, remine: bool = False, decision_model=None
+) -> int:
     response = await client.post(f"{API}/datasets/{dataset_id}/{'remine' if remine else 'mine'}")
     assert response.status_code == status.HTTP_201_CREATED, response.text
     job = await jobs.get_job(db_session, job_id=response.json()["job_id"])
-    await run_mine_job(job, transport=vector_transport(dim=16), jev_transport=jev)
+    await run_mine_job(
+        job, transport=vector_transport(dim=16), decision_model_transport=decision_model
+    )
     return job.id
 
 
@@ -88,20 +97,22 @@ async def test_mine_adds_negatives_up_to_pool(client, db_session):
     assert not positives & {(judgment.query_id, judgment.document_id) for judgment in mined}
 
 
-async def test_mine_skips_documents_jev_calls_answers(client, db_session):
+async def test_mine_skips_documents_decision_model_calls_answers(client, db_session):
     # 준비
     dataset_id = await _dataset(client, db_session)
     await connect_embedding(db_session)
-    await connect_jev(db_session)
+    await connect_decision_model(db_session)
 
     # 실행
-    job_id = await _mine(client, db_session, dataset_id, jev=contains_jev(0.95))
+    job_id = await _mine(
+        client, db_session, dataset_id, decision_model=contains_decision_model(0.95)
+    )
 
     # 확인
     job = await jobs.get_job(db_session, job_id=job_id)
     await db_session.refresh(job)
     assert job.result["added"] == 0
-    assert job.result["jev_rejected"] > 0
+    assert job.result["decision_model_rejected"] > 0
 
 
 async def test_remine_replaces_mined_negatives(client, db_session):
@@ -197,13 +208,15 @@ async def test_negative_scan_writes_cells_to_settings(client, db_session):
     # 준비
     dataset_id = await _dataset(client, db_session)
     await connect_embedding(db_session)
-    await connect_jev(db_session)
+    await connect_decision_model(db_session)
 
     # 실행
     response = await client.post(f"{API}/datasets/{dataset_id}/negative-scan")
     job = await jobs.get_job(db_session, job_id=response.json()["job_id"])
     await run_negative_scan_job(
-        job, transport=vector_transport(dim=16), jev_transport=contains_jev(0.9)
+        job,
+        transport=vector_transport(dim=16),
+        decision_model_transport=contains_decision_model(0.9),
     )
 
     # 확인
@@ -218,7 +231,7 @@ async def test_negative_scan_writes_cells_to_settings(client, db_session):
     assert all(cell["false_negatives"] == cell["asked"] for cell in asked)
 
 
-async def test_negative_scan_returns_422_without_jev(client, db_session):
+async def test_negative_scan_returns_422_without_decision_model(client, db_session):
     # 준비
     dataset_id = await _dataset(client, db_session)
     await connect_embedding(db_session)
@@ -228,7 +241,7 @@ async def test_negative_scan_returns_422_without_jev(client, db_session):
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert "Jev" in response.json()["detail"]
+    assert "판정 모델" in response.json()["detail"]
 
 
 async def test_mine_again_for_all_queries_when_corpus_grew(client, db_session):

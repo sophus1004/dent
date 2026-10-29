@@ -7,10 +7,10 @@ from dent.system.config import get_settings
 from dent.system.connections import new_connection
 from dent.system.models import ConnectionRole, LlmProvider
 from tests.system.helpers import (
-    JEV_URL,
+    DECISION_MODEL_URL,
     LLM_KEY,
     LLM_URL,
-    jev_transport,
+    decision_model_transport,
     llm_transport,
     model_server_transport,
     refused_transport,
@@ -22,9 +22,9 @@ GB = 1024**3
 
 async def test_connection_status_reuses_recent_result_for_same_connection(db_session):
     # 준비
-    transport = jev_transport()
+    transport = decision_model_transport()
     connection = await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
     )
 
     # 실행
@@ -38,15 +38,15 @@ async def test_connection_status_reuses_recent_result_for_same_connection(db_ses
 
 async def test_connection_status_checks_again_when_connection_changes(db_session):
     # 준비
-    transport = jev_transport()
+    transport = decision_model_transport()
     connection = await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
     )
     await status_service.connection_status(db_session, connection, transport=transport)
 
     # 실행
     changed = await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model="english"
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model="english"
     )
     await status_service.connection_status(db_session, changed, transport=transport)
 
@@ -56,9 +56,9 @@ async def test_connection_status_checks_again_when_connection_changes(db_session
 
 async def test_connection_status_checks_again_when_recheck_is_asked(db_session):
     # 준비
-    transport = jev_transport()
+    transport = decision_model_transport()
     connection = await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
     )
     await status_service.connection_status(db_session, connection, transport=transport)
 
@@ -120,19 +120,23 @@ async def test_readiness_checks_embedded_model_like_server_when_ready(
     db_session, choose_embedded_models
 ):
     # 준비
-    choose_embedded_models(jev="laya")
+    choose_embedded_models(decision_model="laya")
     transport = model_server_transport(model="laya")
 
     # 실행
     readiness = await status_service.collect_readiness(get_settings(), transport=transport)
 
     # 확인: 준비되면 판정 하나로 확인한다
-    jev = readiness.models[1]
-    assert readiness.info["jev"].ok
-    assert readiness.info["jev"].detail.startswith(
+    decision_model = readiness.models[1]
+    assert readiness.info["decision_model"].ok
+    assert readiness.info["decision_model"].detail.startswith(
         "연결됨 · mps · english,multilingual,typed-decisions"
     )
-    assert (jev.embedded, jev.state, jev.device) == ("laya", "ok", "mps")
+    assert (decision_model.embedded, decision_model.state, decision_model.device) == (
+        "laya",
+        "ok",
+        "mps",
+    )
 
 
 async def test_readiness_shows_embedded_model_server_off(db_session, choose_embedded_models):
@@ -179,7 +183,7 @@ async def test_readiness_lists_four_models_off_when_nothing_is_connected(db_sess
     # 확인
     assert [(model.role, model.state, model.embedded) for model in readiness.models] == [
         ("embedding", "off", None),
-        ("jev", "off", None),
+        ("decision_model", "off", None),
         ("llm", "off", None),
         ("target", "off", None),
     ]

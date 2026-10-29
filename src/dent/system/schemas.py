@@ -451,7 +451,7 @@ class ConnectionUpdate(BaseModel):
     # 서버 주소. http:// 또는 https://로 시작한다. 끝의 /는 떼고 저장한다.
     base_url: str = Field(min_length=1, max_length=BASE_URL_MAX_LENGTH)
 
-    # 모델 이름. 비우면 서버가 고른다(Jev는 자동 고르기). 임베딩은 꼭, LLM은 저장할 때 꼭 있어야 한다.
+    # 모델 이름. 비우면 서버가 고른다(판정 모델은 자동 고르기). 임베딩은 꼭, LLM은 저장할 때 꼭 있어야 한다.
     model: str | None = Field(default=None, max_length=MODEL_NAME_MAX_LENGTH)
 
     # LLM 공급자. LLM이면 꼭 있어야 하고, 다른 역할이면 버린다.
@@ -470,7 +470,7 @@ class ConnectionCheckRead(BaseModel):
     # 짧은 낱말 줄. 되면 사실(예: '1024차원 · 42ms'), 안 되면 까닭(예: '연결 거부')
     detail: str
 
-    # 알아낸 값. 임베딩: dim · latency_ms, Jev: device · loaded · latency_ms · model,
+    # 알아낸 값. 임베딩: dim · latency_ms, 판정 모델: device · loaded · latency_ms · model,
     # LLM: models(이름 순) · latency_ms · model
     facts: dict[str, FactValue]
 
@@ -478,7 +478,7 @@ class ConnectionCheckRead(BaseModel):
 class ConnectionRead(BaseModel):
     """역할 하나의 연결과 마지막 확인 결과."""
 
-    # 역할: embedding · jev · llm
+    # 역할: embedding · decision_model · llm
     role: ConnectionRole
 
     # 실행할 때 올린 내장 모델 이름(bge-m3 · laya). 내장이면 화면에서 바꿀 수 없다. 아니면 null
@@ -533,9 +533,9 @@ class HelperRunRead(BaseModel):
     # 쓴 LLM 모델 이름
     model: str | None
 
-    # 쓴 LLM 토큰 · Jev에 물은 수 · 바꾼 문장 수 · 사람에게 넘긴 수
+    # 쓴 LLM 토큰 · 판정 모델에 물은 수 · 바꾼 문장 수 · 사람에게 넘긴 수
     llm_tokens: int
-    jev_calls: int
+    decision_model_calls: int
     changed: int
     held: int
 
@@ -562,7 +562,7 @@ class HelperEventRead(BaseModel):
     # 단계 번호 (0 = 계획)
     step: int
 
-    # say · jev · llm · change · result · hold · permission · notice · report
+    # say · decision_model · llm · change · result · hold · permission · notice · report
     kind: HelperEventKind
 
     # 종류마다 다른 내용 (화면이 그대로 그린다)
@@ -620,9 +620,9 @@ class HelperLeftItemRead(BaseModel):
     # AI로 고치면 하는 일 (blocked면 빈 글)
     how: str
 
-    # 어림 비용: LLM 토큰 · Jev 호출
+    # 어림 비용: LLM 토큰 · 판정 모델 호출
     tokens: int
-    jev: int
+    decision_model: int
 
     # AI로 못 고칠 때 할 일 (blocked만)
     action: str
@@ -720,7 +720,7 @@ class ModelUseRead(BaseModel):
     # 모듈 이름(예: classification). 모든 모듈이 같이 쓰는 연결이면 null
     module: str | None
 
-    # 쓰는 일: 쓰는 모델 · 학습한 판 · 임베딩 연결 · Jev 연결 · 학습 베이스 · 길이 세기
+    # 쓰는 일: 쓰는 모델 · 학습한 판 · 임베딩 연결 · 판정 모델 연결 · 학습 베이스 · 길이 세기
     role: str
 
 

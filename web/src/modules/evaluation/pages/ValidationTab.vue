@@ -6,7 +6,7 @@
     넘기기      확신 낮은 것부터 사람에게 넘긴 몫 → 남은 판정의 오류(곡선) · 지금 넘길 범위로 넘기는 몫 · 남은 오류
                 · 넘길 범위 고르기(데이터셋 설정에 바로 저장, 진단의 '정답 없는 어려운 판정'도 이 범위를 쓴다)
     보정        확률 칸마다 판정 수 · 평균 확률 · 실제 성공 몫
-  채점기는 분석의 Jev(두 순서로 물음), 없으면 가져온 점수. 둘 다 없으면 빈 칸과 [분석 만들기].
+  채점기는 분석의 판정 모델(두 순서로 물음), 없으면 가져온 점수. 둘 다 없으면 빈 칸과 [분석 만들기].
   숫자는 GET …/validation 한 번. 분석이 끝나거나 작업 · 도우미가 데이터를 바꾸면 다시 읽는다.
 -->
 <script setup lang="ts">
@@ -66,7 +66,7 @@ const savingBand = ref(false)
 const bandError = ref<string | null>(null)
 let controller: AbortController | null = null
 
-const canAnalyze = computed(() => isConnected('embedding') || isConnected('jev') || props.dataset.reference_count > 0)
+const canAnalyze = computed(() => isConnected('embedding') || isConnected('decision_model') || props.dataset.reference_count > 0)
 
 /** 아래로 떨어지면 나쁜 지표의 등급. */
 function floorGrade(value: number | null, good: number, warn: number): Grade | null {
@@ -104,7 +104,7 @@ const kpis = computed<Kpi[]>(() => {
       name: '순서 바꾸면 뒤집힘',
       value: found.flip_rate === null ? '—' : percent(found.flip_rate, 0),
       grade: ceilingGrade(found.flip_rate, FLIP_GOOD, FLIP_WARN),
-      note: found.judge === 'jev' ? `기준 ≤ ${percent(FLIP_GOOD, 0)}` : 'Jev만 잼',
+      note: found.judge === 'decision_model' ? `기준 ≤ ${percent(FLIP_GOOD, 0)}` : '판정 모델만 잼',
     },
     {
       key: 'ece',
@@ -231,7 +231,7 @@ function tone(grade: Grade | null): string {
     <section v-else-if="!validation.judge" class="card flex flex-col items-center gap-3 px-6 py-12 text-center" data-validation-empty>
       <span class="grid size-11 place-items-center rounded-xl bg-muted"><Scale class="size-5 text-muted-foreground" /></span>
       <div class="text-title font-semibold">채점기 없음</div>
-      <div class="text-ui text-muted-foreground">Jev 판정(분석) · 가져온 점수 칸</div>
+      <div class="text-ui text-muted-foreground">판정 모델(분석) · 가져온 점수 칸</div>
       <div class="flex flex-wrap items-center justify-center gap-2">
         <AnalysisAction
           :state="analysis.state.value"
@@ -242,7 +242,7 @@ function tone(grade: Grade | null): string {
           @start="analysis.start"
           @cancel="analysis.cancel"
         />
-        <Button v-if="!isConnected('jev')" type="button" variant="outline" size="sm" @click="openConnectionSettings"><Plug />연결 설정</Button>
+        <Button v-if="!isConnected('decision_model')" type="button" variant="outline" size="sm" @click="openConnectionSettings"><Plug />연결 설정</Button>
       </div>
     </section>
 
@@ -252,7 +252,7 @@ function tone(grade: Grade | null): string {
           <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Gauge class="size-4 text-muted-foreground" />채점기</h2>
           <span class="text-meta text-muted-foreground">
             <b class="font-semibold text-foreground" data-validation-judge>{{ validation.judge_name }}</b>
-            · {{ validation.judge === 'jev' ? '두 순서로 물음' : '가져온 점수 ≥ 0.5 성공' }}
+            · {{ validation.judge === 'decision_model' ? '두 순서로 물음' : '가져온 점수 ≥ 0.5 성공' }}
             · 사람 정답과 견줌 <b class="font-semibold text-foreground">{{ fmt(validation.compared) }}</b>
           </span>
           <span class="ml-auto">

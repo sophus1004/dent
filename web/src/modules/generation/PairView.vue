@@ -1,7 +1,7 @@
 <!--
   선호 쌍 보기 (검토 큐의 쌍 검사 · 대화 패널): 지시(맥락) 아래 고른 응답 · 버린 응답을 나란히 둔다.
     지시      ConversationView를 맥락만으로(주 응답을 빼고) 그린다
-    판정 줄   Jev 따름 고른 n · 버린 n (응답마다 따로 물은 점수) · 길이 n : n자 · 출처(원본 · 합성) · 남은 쌍 문제 칩
+    판정 줄   판정 모델 따름 고른 n · 버린 n (응답마다 따로 물은 점수) · 길이 n : n자 · 출처(원본 · 합성) · 남은 쌍 문제 칩
     두 칸     고른 응답(초록 머리) · 버린 응답(빨강 머리). 주 응답(SFT에 쓰는 것)에 '주 응답' 태그. 원본 점수가 있으면 머리에.
   칸의 폭이 30rem보다 좁으면(도우미 창을 옆에 둘 때) 두 응답을 위아래로 쌓는다(@container).
   글을 HTML로 그리지 않는다. 코드 울타리(```) 안은 고정폭으로 그린다.
@@ -63,10 +63,10 @@ const HEAD_TONE: Record<string, string> = {
     <ConversationView :conversation="conversation" :grades="grades" context-only />
     <div v-if="pair" class="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground" data-pair-facts>
       <span v-if="pair.judge_chosen !== null && pair.judge_rejected !== null">
-        Jev 따름 고른 <b class="font-semibold text-foreground">{{ pair.judge_chosen.toFixed(2) }}</b>
+        판정 모델 따름 고른 <b class="font-semibold text-foreground">{{ pair.judge_chosen.toFixed(2) }}</b>
         · 버린 <b class="font-semibold text-foreground">{{ pair.judge_rejected.toFixed(2) }}</b>
       </span>
-      <span v-else>Jev 판정 전</span>
+      <span v-else>판정 모델 묻기 전</span>
       <span class="text-border-strong">·</span>
       <span>길이 {{ fmt(chosen?.content.length ?? 0) }} : {{ fmt(rejected?.content.length ?? 0) }}자</span>
       <span class="text-border-strong">·</span>

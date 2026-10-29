@@ -1,7 +1,7 @@
 <!--
   대화 상세 패널: 표에서 대화를 누르면 오른쪽에 열린다(분류 문장 패널과 같은 틀). 넓은 화면에서는 표 옆에, 좁으면 표 위에 뜬다.
     머리     대화 #번호 · 이전(K) · 다음(J) · 닫기(Esc)
-    몸       상태 · 출처 · 문제 · Jev(뜻 분석이 물었으면) · 그대로 둔 검사 · 도구 정의 · 고치기 · 대화(ConversationView, 문제 자리 칠함)
+    몸       상태 · 출처 · 문제 · 판정 모델(뜻 분석이 물었으면) · 그대로 둔 검사 · 도구 정의 · 고치기 · 대화(ConversationView, 문제 자리 칠함)
              · 선호 쌍(PairView, 쌍마다) · 메타데이터 · 가져온 곳
     바닥     단축키
   고치기는 [휴지통으로] · [되살리기](POST conversations/bulk)다. 바꾸면 changed를 알려 부모가 목록 · 머리 건수 · 이 대화를 다시 읽는다.
@@ -195,17 +195,17 @@ function tone(key: CheckKey): string {
           </template>
           <span v-else class="text-subtle-foreground">—</span>
         </dd>
-        <template v-if="conversation.jev">
-          <dt class="text-muted-foreground">Jev</dt>
+        <template v-if="conversation.decision_model">
+          <dt class="text-muted-foreground">판정 모델</dt>
           <dd class="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-            <span v-if="conversation.jev.follows !== null">
-              지시 따름 <b class="font-semibold text-foreground">{{ conversation.jev.follows.toFixed(2) }}</b>
+            <span v-if="conversation.decision_model.follows !== null">
+              지시 따름 <b class="font-semibold text-foreground">{{ conversation.decision_model.follows.toFixed(2) }}</b>
             </span>
-            <span v-if="conversation.jev.refusal_ok !== null">
-              거절 마땅 <b class="font-semibold text-foreground">{{ conversation.jev.refusal_ok.toFixed(2) }}</b>
+            <span v-if="conversation.decision_model.refusal_ok !== null">
+              거절 마땅 <b class="font-semibold text-foreground">{{ conversation.decision_model.refusal_ok.toFixed(2) }}</b>
             </span>
-            <span v-if="conversation.jev.unsafe !== null">
-              해로움 <b class="font-semibold text-foreground">{{ conversation.jev.unsafe.toFixed(2) }}</b>
+            <span v-if="conversation.decision_model.unsafe !== null">
+              해로움 <b class="font-semibold text-foreground">{{ conversation.decision_model.unsafe.toFixed(2) }}</b>
             </span>
           </dd>
         </template>

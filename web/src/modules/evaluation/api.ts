@@ -93,7 +93,7 @@ export function getAnalysis(datasetId: number, signal?: AbortSignal): Promise<An
   return request('GET', `${BASE}/datasets/${datasetId}/analysis`, { signal })
 }
 
-/** 분석 만들기(임베딩 · 학습 데이터 대조 · Jev 두 순서 판정). 할 수 있는 일이 없으면 422, 만드는 중이면 409. */
+/** 분석 만들기(임베딩 · 학습 데이터 대조 · 판정 모델 두 순서 판정). 할 수 있는 일이 없으면 422, 만드는 중이면 409. */
 export function startAnalysis(datasetId: number): Promise<AnalysisStateRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/analysis`)
 }

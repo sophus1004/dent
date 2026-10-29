@@ -1,5 +1,5 @@
 """내보내기 테스트: 미리 보기 · 학습 jsonl(오답 풀 전체) · 학습 표 · 평가 BEIR(중복 묶음 정답) · 코퍼스 · 심각이 남으면 409 ·
-교사 점수(Jev, 로짓) · 출처 칸 · 묶음 칸(같은 원문의 정답). 분할이 없어 모든 파일에 정답이 있는 질의를 모두 넣는다."""
+교사 점수(판정 모델, 로짓) · 출처 칸 · 묶음 칸(같은 원문의 정답). 분할이 없어 모든 파일에 정답이 있는 질의를 모두 넣는다."""
 
 import csv
 import io
@@ -19,18 +19,22 @@ from dent.modules.retrieval.schemas import ExportCreate
 from dent.system import exports as exports_service
 from dent.system import jobs
 from dent.system.models import Job, JobStatus
-from tests.modules.retrieval.helpers import connect_jev, contains_jev, import_csv
+from tests.modules.retrieval.helpers import (
+    connect_decision_model,
+    contains_decision_model,
+    import_csv,
+)
 
 API = "/api/v1/retrieval"
 
 
-async def _run_exports(client, db_session, body: dict, *, jev=None) -> list[dict]:
+async def _run_exports(client, db_session, body: dict, *, decision_model=None) -> list[dict]:
     response = await client.post(f"{API}/datasets/{body['dataset_id']}/exports", json=body["data"])
     assert response.status_code == status.HTTP_201_CREATED, response.text
     made = response.json()
     for item in made:
         job = await jobs.get_job(db_session, job_id=item["job_id"])
-        await run_export_job(job, jev_transport=jev)
+        await run_export_job(job, decision_model_transport=decision_model)
     return made
 
 
@@ -163,10 +167,10 @@ async def test_export_returns_409_when_bad_checks_remain(client, db_session):
     assert "정답 없음" in response.json()["detail"]
 
 
-async def test_export_fills_teacher_scores_with_jev(client, db_session, import_triplets):
+async def test_export_fills_teacher_scores_with_decision_model(client, db_session, import_triplets):
     # 준비
     finished = await import_triplets()
-    await connect_jev(db_session)
+    await connect_decision_model(db_session)
 
     # 실행
     [made] = await _run_exports(
@@ -176,7 +180,7 @@ async def test_export_fills_teacher_scores_with_jev(client, db_session, import_t
             "dataset_id": finished.dataset_id,
             "data": {"formats": ["train_jsonl"], "negatives": 2, "teacher_scores": True},
         },
-        jev=contains_jev(0.9),
+        decision_model=contains_decision_model(0.9),
     )
 
     # 확인
@@ -188,7 +192,7 @@ async def test_export_fills_teacher_scores_with_jev(client, db_session, import_t
     assert first["neg_scores"] == [logit, logit]
 
 
-async def test_export_returns_422_for_teacher_scores_without_jev(
+async def test_export_returns_422_for_teacher_scores_without_decision_model(
     client, db_session, import_triplets
 ):
     # 준비
@@ -202,7 +206,7 @@ async def test_export_returns_422_for_teacher_scores_without_jev(
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "교사 점수를 넣으려면 Jev를 연결하세요."}
+    assert response.json() == {"detail": "교사 점수를 넣으려면 판정 모델을 연결하세요."}
 
 
 async def test_export_corpus_writes_training_texts_and_rules(client, db_session):
@@ -283,11 +287,11 @@ async def test_preview_counts_teacher_scores_to_fill(client, db_session, import_
         json={"formats": ["train_jsonl"]},
     )
 
-    # 확인: 교사 점수는 기본으로 켜져 있고, Jev가 없으면 주의로 알린다.
+    # 확인: 교사 점수는 기본으로 켜져 있고, 판정 모델이 없으면 주의로 알린다.
     body = response.json()
     # 정답 3 + 오답 4 = 7 판정 (분할 없이 모든 질의)
     assert body["teacher_missing"] == 7
-    assert body["warnings"]["teacher_no_jev"] == 7
+    assert body["warnings"]["teacher_no_decision_model"] == 7
     # 교사 점수를 잰 적이 없으면 걸릴 시간을 어림하지 않는다.
     assert body["teacher_seconds"] is None
 
@@ -332,7 +336,7 @@ async def test_create_export_puts_teacher_files_after_other_files(
 ):
     # 준비
     finished = await import_triplets()
-    await connect_jev(db_session)
+    await connect_decision_model(db_session)
 
     # 실행: 학습 jsonl을 먼저 골라도
     response = await client.post(
@@ -340,7 +344,7 @@ async def test_create_export_puts_teacher_files_after_other_files(
         json={"formats": ["train_jsonl", "beir", "corpus"]},
     )
 
-    # 확인: 교사 점수를 채울 학습 파일(Jev에 한 판정씩 묻는다)은 빠른 파일 뒤에 줄을 선다.
+    # 확인: 교사 점수를 채울 학습 파일(판정 모델에 한 판정씩 묻는다)은 빠른 파일 뒤에 줄을 선다.
     assert response.status_code == status.HTTP_201_CREATED
     made = response.json()
     assert [item["format"] for item in made] == ["beir", "corpus", "train_jsonl"]

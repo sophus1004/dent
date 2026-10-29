@@ -1,21 +1,21 @@
-"""LLM 도우미 (분류): 진단을 읽고, 스스로 묻고 답하며, 규칙 · Jev · LLM으로 데이터를 고친다. 채팅이 아니다.
+"""LLM 도우미 (분류): 진단을 읽고, 스스로 묻고 답하며, 규칙 · 판정 모델 · LLM으로 데이터를 고친다. 채팅이 아니다.
 
 한 번 실행 (작업 ("classification", "helper"))
   0 계획      진단 요약을 LLM에 보이고 무엇이 급한지 말하게 한다(도구 plan). 순서는 흐름을 따른다.
   1~5 단계    라벨 충돌 → 오라벨 의심 → 짧은 문장 → 중복 여분 → 근접 중복. train · valid · test는 나누지 않는다.
               단계에 닿은 때 재서 문제가 없으면 건너뛴다(앞 단계의 고치기가 만든 문제도 잡힌다. 예: 충돌 통일 → 중복 여분).
-              규칙 먼저: 판단이 필요 없는 고치기(Jev 확신 통일 · 분류기 = Jev · 여분 빼기 · 같은 라벨의 근접 중복
+              규칙 먼저: 판단이 필요 없는 고치기(판정 모델 확신 통일 · 분류기 = 판정 모델 · 여분 빼기 · 같은 라벨의 근접 중복
               하나 남기기)는 LLM이 고르지 않고 단계 처음에 한다. 남은 것이 있을 때만 LLM이
               그 단계의 판단 도구로 finish_step까지 돈다.
   6 보고      처음과 끝의 진단을 견줘 고친 검사 · 바꿈 · 비용을 싣고 LLM이 두 줄로 말한다. 실행은 여기서 끝난다.
 남은 것 · AI로 고치기 (helper_fixes): 끝난 뒤 남은 것은 화면이 지금 진단으로 다시 센다. 사람이 고른 것만
-  같은 실행에 단계로 붙여 고친다(작업 ("classification", "helper"), 줄마다 규칙 → Jev → LLM).
+  같은 실행에 단계로 붙여 고친다(작업 ("classification", "helper"), 줄마다 규칙 → 판정 모델 → LLM).
   새 문장은 '라벨 균형' 줄이다: 가장 많은 라벨의 1/1.5까지 모자란 라벨을 채우고, 심각이 남으면 만들지 않는다.
   이미 있는 문장 · 보기와 뜻이 거의 같은 새 문장은 거른다(임베딩이 있을 때).
 말하기: 도구마다 say 인자(스스로 묻고 답한 짧은 한국어)를 받아 사건으로 적는다. '?'로 끝나는 줄이 스스로 묻는 말이다.
   규칙으로 한 일도 스스로 묻고 답하는 말을 남긴다.
 토큰 아끼기: 단계마다 대화를 새로 시작하고(앞 단계 대화를 싣지 않는다), 도구 결과는 수와 몇 줄만 보인다.
-  문장 하나하나 판정은 Jev가 하고, LLM은 Jev도 애매한 문장만 본다. 실행마다 토큰 상한(MAX_RUN_TOKENS)이 있다.
+  문장 하나하나 판정은 판정 모델이 하고, LLM은 판정 모델도 애매한 문장만 본다. 실행마다 토큰 상한(MAX_RUN_TOKENS)이 있다.
 고치기는 바로 반영하고 모두 변경 기록에 남긴다(helper_tools). 영구 삭제는 없다.
 멈춤: 사람이 [멈추기]를 누르면 다음 도구 전에, 토큰 상한에 닿으면 그 자리에서 멈춘다.
 """
@@ -35,7 +35,7 @@ from dent.modules.classification import service as classification_service
 from dent.modules.classification.helper_tools import CHECK_TITLES, Measure
 from dent.modules.classification.models import Label, SuspectDecision
 from dent.system import agent as agent_service
-from dent.system import connections, jev, jobs
+from dent.system import connections, decision_model, jobs
 from dent.system import helper as helper_service
 from dent.system.agent import (
     GRADE_BAD,
@@ -87,14 +87,14 @@ MAX_REPLY_TOKENS = 1_500
 # LLM에 한 번에 보이는 문장 수 (애매한 것만 본다)
 REVIEW_LIMIT = 12
 
-# Jev 카드에 보일 줄 수
-JEV_TABLE_ROWS = 8
+# 판정 모델 카드에 보일 줄 수
+DECISION_MODEL_TABLE_ROWS = 8
 
-# 라벨 충돌: Jev 확신이 이 값 이상이면 규칙으로 Jev 라벨로 통일한다(아래는 LLM이 본다).
-DEFAULT_JEV_MIN = 0.8
+# 라벨 충돌: 판정 모델 확신이 이 값 이상이면 규칙으로 판정 모델 라벨로 통일한다(아래는 LLM이 본다).
+DEFAULT_DECISION_MODEL_MIN = 0.8
 
-# 한 단계에서 Jev에 묻는 최대 수
-MAX_JEV_PER_STEP = 3_000
+# 한 단계에서 판정 모델에 묻는 최대 수
+MAX_DECISION_MODEL_PER_STEP = 3_000
 
 PLAN_KEY = "plan"
 
@@ -102,10 +102,10 @@ SYSTEM_BASE = """너는 분류 학습 데이터 도구 DENT의 도우미다. 진
 말하기: 도구를 부를 때마다 say에 스스로 묻고 답한 짧은 한국어를 쓴다. 물음은 한 줄로 '?'로 끝내고, 답은 한두 줄.
   존댓말 없이 짧게. 예: "어느 라벨이 맞을까?\\n보기 문장이 모두 환불 요청이다. 환불로 통일한다."
 원칙:
-- 규칙으로 되는 일은 규칙 도구로 한 번에 한다. 문장 하나하나의 판정은 Jev에 맡긴다.
-- 네가 문장을 직접 보는 것은 Jev도 애매할 때뿐이다. Jev가 애매하다는 것은 근거가 없다는 뜻이 아니다:
+- 규칙으로 되는 일은 규칙 도구로 한 번에 한다. 문장 하나하나의 판정은 판정 모델에 맡긴다.
+- 네가 문장을 직접 보는 것은 판정 모델도 애매할 때뿐이다. 판정 모델이 애매하다는 것은 근거가 없다는 뜻이 아니다:
   문장의 뜻과 라벨 목록을 보고 한 라벨이 분명하면 그 라벨로 고친다. 두 라벨 모두 맞을 만큼 문장이 애매할 때만
-  hold로 사람에게 넘긴다(Jev 점수가 낮다는 것만으로는 넘기지 않는다).
+  hold로 사람에게 넘긴다(판정 모델 점수가 낮다는 것만으로는 넘기지 않는다).
 - 영구 삭제는 없다. 할 수 있는 일은 학습에서 빼기 · 라벨 바꾸기 · 유지 · 보류뿐이다.
 - 도구 결과의 수를 보고 판단하고, 같은 도구를 되풀이하지 않는다. 단계를 다 하면 finish_step을 부른다.
 - 라벨 이름은 주어진 목록의 이름을 그대로 쓴다."""
@@ -132,13 +132,13 @@ STEPS: tuple[StepDef, ...] = (
     StepDef(
         "conflict",
         CHECK_TITLES["conflict"],
-        "같은 문장에 라벨이 둘 이상인 무리 가운데 Jev도 애매한 것(또는 Jev 미연결)이 남았다. "
+        "같은 문장에 라벨이 둘 이상인 무리 가운데 판정 모델도 애매한 것(또는 판정 모델 미연결)이 남았다. "
         "보기(ref)의 문장 뜻으로 맞는 라벨을 골라 relabel한다. 두 라벨 모두 맞을 만큼 애매한 문장만 hold한다.",
     ),
     StepDef(
         "suspect",
         CHECK_TITLES["suspect"],
-        "분류기와 Jev가 같은 답인 의심은 규칙으로 바꾸거나 유지했다. 둘이 다르거나 약한 것이 남았다. "
+        "분류기와 판정 모델이 같은 답인 의심은 규칙으로 바꾸거나 유지했다. 둘이 다르거나 약한 것이 남았다. "
         "review_suspects로 보고 relabel · keep · hold.",
     ),
     StepDef(
@@ -309,7 +309,7 @@ class Ref:
 
 @dataclass
 class StepState:
-    """단계 하나를 도는 동안의 것: 보인 대상, Jev 판정, 사실(바꿈 · 보류 · 유지 · Jev · LLM)."""
+    """단계 하나를 도는 동안의 것: 보인 대상, 판정 모델 판정, 사실(바꿈 · 보류 · 유지 · 판정 모델 · LLM)."""
 
     def_: StepDef
     no: int
@@ -338,10 +338,10 @@ class Helper(Agent):
         *,
         run: HelperRun,
         llm_connection: Connection,
-        jev_connection: Connection | None,
+        decision_model_connection: Connection | None,
         labels: list[Label],
         transport: httpx.AsyncBaseTransport | None,
-        jev_transport: httpx.AsyncBaseTransport | None,
+        decision_model_transport: httpx.AsyncBaseTransport | None,
         embedding_transport: httpx.AsyncBaseTransport | None = None,
         adds: dict[str, dict[str, int]] | None = None,
     ) -> None:
@@ -349,9 +349,9 @@ class Helper(Agent):
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
         )
         self.embedding_transport = embedding_transport
         # AI로 고치기에 사람이 고친 더할 수 {검사: {칸: 수}} (라벨 균형: 라벨 번호 → 새 문장 수)
@@ -409,7 +409,7 @@ class Helper(Agent):
         brief = (
             "진단:\n"
             + ("\n".join(lines) if lines else "- 고칠 문제 없음")
-            + f"\nJev: {'연결됨' if self.jev_connection else '미연결'}"
+            + f"\nDecisionModel: {'연결됨' if self.decision_model_connection else '미연결'}"
             + f"\n라벨: {', '.join(self.label_ids)}"
             + "\n흐름 순서대로 고친다: 라벨 충돌 → 오라벨 의심 → 짧은 문장 → 중복 여분 → 근접 중복."
             + "\n판단이 필요 없는 고치기는 규칙이 먼저 하고, 너는 남은 애매한 것만 본다."
@@ -475,29 +475,31 @@ class Helper(Agent):
         """규칙 먼저: 판단이 필요 없는 고치기는 LLM이 고르지 않고 단계 처음에 한다(스스로 묻고 답하는 말과 함께)."""
         key = state.def_.key
         if key == "conflict":
-            if self.jev_connection is None:
-                await self.say("Jev가 없나?\n무리를 직접 보고, 근거가 없으면 사람에게 넘긴다.")
+            if self.decision_model_connection is None:
+                await self.say(
+                    "판정 모델이 없나?\n무리를 직접 보고, 근거가 없으면 사람에게 넘긴다."
+                )
                 return
             await self.say(
                 "어느 라벨이 맞을까?\n"
-                f"Jev에 묻고, 무리의 라벨 가운데 하나를 {DEFAULT_JEV_MIN} 이상으로 고르면 통일한다. "
+                f"판정 모델에 묻고, 무리의 라벨 가운데 하나를 {DEFAULT_DECISION_MODEL_MIN} 이상으로 고르면 통일한다. "
                 "셋째 라벨은 직접 본다."
             )
             state.groups = await helper_tools.problem_groups(
                 db=self.db, dataset_id=self.dataset_id, problem="conflict"
             )
-            await self._jev_judge_conflicts(state)
-            await self._apply_jev_labels(state, minimum=DEFAULT_JEV_MIN)
+            await self._decision_model_judge_conflicts(state)
+            await self._apply_decision_model_labels(state, minimum=DEFAULT_DECISION_MODEL_MIN)
         elif key == "suspect":
             state.suspects = await helper_tools.open_suspects(self.db, dataset_id=self.dataset_id)
             buckets = _suspect_buckets(state.suspects)
             if buckets["agree"] or buckets["keeps"]:
                 await self.say(
-                    "분류기와 Jev가 같은 답인가?\n"
-                    "둘이 같은 라벨을 고른 것은 바꾸고, Jev가 지금 라벨을 고른 것은 둔다."
+                    "분류기와 판정 모델이 같은 답인가?\n"
+                    "둘이 같은 라벨을 고른 것은 바꾸고, 판정 모델이 지금 라벨을 고른 것은 둔다."
                 )
                 await self._accept_agreeing(state)
-                await self._keep_where_jev_keeps(state)
+                await self._keep_where_decision_model_keeps(state)
         elif key == "duplicate":
             await self.say("같은 문장 · 라벨이 여럿인가?\n무리마다 하나만 남기고 뺀다.")
             await self._exclude_duplicates(state)
@@ -516,13 +518,13 @@ class Helper(Agent):
             groups = await helper_tools.problem_groups(
                 db=self.db, dataset_id=self.dataset_id, problem="conflict"
             )
-            jev_line = (
-                f"Jev: 무리의 라벨을 {DEFAULT_JEV_MIN} 이상으로 고른 것은 통일함 · "
-                "남은 것은 애매하거나 Jev가 셋째 라벨을 고름"
-                if self.jev_connection
-                else "Jev: 미연결 (네가 보거나 hold)"
+            decision_model_line = (
+                f"판정 모델: 무리의 라벨을 {DEFAULT_DECISION_MODEL_MIN} 이상으로 고른 것은 통일함 · "
+                "남은 것은 애매하거나 판정 모델이 셋째 라벨을 고름"
+                if self.decision_model_connection
+                else "판정 모델: 미연결 (네가 보거나 hold)"
             )
-            lines = [head, f"무리 {len(groups)}", jev_line, "보기:"]
+            lines = [head, f"무리 {len(groups)}", decision_model_line, "보기:"]
             for shown in self._refs_for_groups(state, groups[:REVIEW_LIMIT]):
                 lines.append(f'{shown["ref"]} "{shown["문장"]}" · {shown["사실"]}')
             return "\n".join(lines)
@@ -532,7 +534,7 @@ class Helper(Agent):
                 [
                     head,
                     f"대기 {len(state.suspects)}",
-                    f"Jev가 셋째 라벨 {len(buckets['third'])} · Jev 없음/약함 {len(buckets['weak'])}",
+                    f"판정 모델이 셋째 라벨 {len(buckets['third'])} · 판정 모델 없음/약함 {len(buckets['weak'])}",
                 ]
             )
         if key == "short":
@@ -568,7 +570,7 @@ class Helper(Agent):
     def _tools_for(self, state: StepState) -> Tools:
         """LLM에 주는 그 단계의 판단 도구들 (이름 → (알림, 처리 함수)). 공통: relabel · hold · finish_step.
 
-        규칙(Jev 통일 · 분류기 = Jev · 여분 빼기 · 근접 중복 규칙)은 단계 처음에 이미 했으므로 주지 않는다.
+        규칙(판정 모델 통일 · 분류기 = 판정 모델 · 여분 빼기 · 근접 중복 규칙)은 단계 처음에 이미 했으므로 주지 않는다.
         """
         key = state.def_.key
         items = {
@@ -611,7 +613,7 @@ class Helper(Agent):
             tools["review_suspects"] = (
                 agent_tool(
                     "review_suspects",
-                    "애매한 의심을 몇 개씩 본다. bucket=third(Jev가 셋째 라벨) · weak(Jev 없음/약함).",
+                    "애매한 의심을 몇 개씩 본다. bucket=third(판정 모델이 셋째 라벨) · weak(판정 모델 없음/약함).",
                     {"bucket": {"type": "string", "enum": ["third", "weak"]}},
                     ["bucket"],
                 ),
@@ -696,35 +698,35 @@ class Helper(Agent):
         state.facts["changed"] += changed
         return {"바꾼 문장": changed}
 
-    # ----- 규칙: 라벨 충돌 (Jev) -----
+    # ----- 규칙: 라벨 충돌 (판정 모델) -----
 
-    async def _jev_judge_conflicts(self, state: StepState) -> None:
-        """무리마다 Jev에 라벨을 묻고 Jev 카드를 적는다(판정은 state.verdicts에)."""
-        if self.jev_connection is None:
+    async def _decision_model_judge_conflicts(self, state: StepState) -> None:
+        """무리마다 판정 모델에 라벨을 묻고 판정 모델 카드를 적는다(판정은 state.verdicts에)."""
+        if self.decision_model_connection is None:
             return
-        questions = semantic_checks.jev_questions(self.labels)
+        questions = semantic_checks.decision_model_questions(self.labels)
         asked = 0
-        for group in state.groups[:MAX_JEV_PER_STEP]:
+        for group in state.groups[:MAX_DECISION_MODEL_PER_STEP]:
             try:
-                decision = await jev.decide(
-                    self.jev_connection,
+                decision = await decision_model.decide(
+                    self.decision_model_connection,
                     state={"text": group.text},
                     questions=questions,
-                    transport=self.jev_transport,
+                    transport=self.decision_model_transport,
                 )
             except ExternalServiceError as error:
                 await self.notice(error.message, tone="warn")
                 break
             asked += 1
-            answer = decision.answers.get(semantic_checks.JEV_QUESTION)
+            answer = decision.answers.get(semantic_checks.DECISION_MODEL_QUESTION)
             if answer is None or answer.choice not in self.label_ids:
                 continue
             state.verdicts[group.text_hash] = (
                 answer.choice,
                 float(answer.probabilities.get(answer.choice, 0.0)),
             )
-        await helper_service.add_usage(self.db, run_id=self.run_id, jev_calls=asked)
-        state.facts["jev"] += asked
+        await helper_service.add_usage(self.db, run_id=self.run_id, decision_model_calls=asked)
+        state.facts["decision_model"] += asked
         confident = sum(
             1
             for group in state.groups
@@ -733,7 +735,7 @@ class Helper(Agent):
         rows = []
         for group in sorted(
             state.groups, key=lambda item: -state.verdicts.get(item.text_hash, ("", 0.0))[1]
-        )[:JEV_TABLE_ROWS]:
+        )[:DECISION_MODEL_TABLE_ROWS]:
             verdict = state.verdicts.get(group.text_hash)
             if verdict is None:
                 continue
@@ -747,16 +749,16 @@ class Helper(Agent):
                 }
             )
         await self.emit(
-            HelperEventKind.JEV,
+            HelperEventKind.DECISION_MODEL,
             {
-                "meta": f"{asked}문장 · 라벨 {len(self.labels)} · {DEFAULT_JEV_MIN} 이상 {confident}",
+                "meta": f"{asked}문장 · 라벨 {len(self.labels)} · {DEFAULT_DECISION_MODEL_MIN} 이상 {confident}",
                 "rows": rows,
                 "more": more(asked, len(rows)),
             },
         )
 
-    async def _apply_jev_labels(self, state: StepState, *, minimum: float) -> None:
-        """Jev가 무리의 라벨 가운데 하나를 기준 이상으로 고른 무리를 그 라벨로 통일한다.
+    async def _apply_decision_model_labels(self, state: StepState, *, minimum: float) -> None:
+        """판정 모델이 무리의 라벨 가운데 하나를 기준 이상으로 고른 무리를 그 라벨로 통일한다.
 
         셋째 라벨(무리의 어느 라벨도 아닌 것)은 두 사람이 모두 틀렸다는 판단이라 규칙으로 하지 않고 LLM에 넘긴다.
         """
@@ -775,32 +777,32 @@ class Helper(Agent):
             step=self.step_no,
             dataset_id=self.dataset_id,
             targets=targets,
-            tool=f"Jev ≥ {minimum:g} · 무리 {applied}",
+            tool=f"판정 모델 ≥ {minimum:g} · 무리 {applied}",
         )
         state.facts["changed"] += changed
 
-    # ----- 규칙: 오라벨 의심 (분류기 · Jev) -----
+    # ----- 규칙: 오라벨 의심 (분류기 · 판정 모델) -----
 
     async def _accept_agreeing(self, state: StepState) -> None:
-        """분류기와 Jev가 같은 라벨을 고른 의심을 그 라벨로 바꾼다. Jev 카드(뜻 분석 때 판정)와 바꾼 카드."""
+        """분류기와 판정 모델이 같은 라벨을 고른 의심을 그 라벨로 바꾼다. 판정 모델 카드(뜻 분석 때 판정)와 바꾼 카드."""
         agree = _suspect_buckets(state.suspects)["agree"]
         if not agree:
             return
         await self.emit(
-            HelperEventKind.JEV,
+            HelperEventKind.DECISION_MODEL,
             {
                 "meta": "뜻 분석 때 판정 · 다시 묻지 않음",
                 "rows": [
                     {
                         "text": suspect.text,
                         "from": suspect.label_name,
-                        "choice": suspect.jev_name,
-                        "prob": round(suspect.jev_confidence or 0.0, 3),
+                        "choice": suspect.decision_model_name,
+                        "prob": round(suspect.decision_model_confidence or 0.0, 3),
                         "decision": "apply",
                     }
-                    for suspect in agree[:JEV_TABLE_ROWS]
+                    for suspect in agree[:DECISION_MODEL_TABLE_ROWS]
                 ],
-                "more": more(len(agree), JEV_TABLE_ROWS),
+                "more": more(len(agree), DECISION_MODEL_TABLE_ROWS),
             },
         )
         targets = {
@@ -814,7 +816,7 @@ class Helper(Agent):
             step=self.step_no,
             dataset_id=self.dataset_id,
             targets=targets,
-            tool="분류기 = Jev",
+            tool="분류기 = 판정 모델",
         )
         await helper_tools.decide_suspects(
             self.db,
@@ -826,8 +828,8 @@ class Helper(Agent):
         state.suspects = [suspect for suspect in state.suspects if suspect not in agree]
         state.facts["changed"] += changed
 
-    async def _keep_where_jev_keeps(self, state: StepState) -> None:
-        """Jev가 지금 라벨이 맞다고 본 의심을 유지한다(데이터는 그대로, 판단만 적는다)."""
+    async def _keep_where_decision_model_keeps(self, state: StepState) -> None:
+        """판정 모델이 지금 라벨이 맞다고 본 의심을 유지한다(데이터는 그대로, 판단만 적는다)."""
         keeps = _suspect_buckets(state.suspects)["keeps"]
         if not keeps:
             return
@@ -842,7 +844,7 @@ class Helper(Agent):
             {
                 "action": "유지",
                 "count": len(keeps),
-                "tool": "Jev = 지금 라벨",
+                "tool": "판정 모델 = 지금 라벨",
                 "keep": True,
                 "samples": [suspect.text for suspect in keeps[:3]],
             },
@@ -857,12 +859,12 @@ class Helper(Agent):
         bucket = _suspect_buckets(state.suspects).get(str(args.get("bucket") or "third"), [])
         shown = []
         for suspect in bucket[:REVIEW_LIMIT]:
-            jev_text = (
-                f"Jev {suspect.jev_name} {suspect.jev_confidence:.2f}"
-                if suspect.jev_name
-                else "Jev 없음"
+            decision_model_text = (
+                f"판정 모델 {suspect.decision_model_name} {suspect.decision_model_confidence:.2f}"
+                if suspect.decision_model_name
+                else "판정 모델 없음"
             )
-            facts = f"지금 {suspect.label_name} · 분류기 {suspect.suggested_name} {suspect.suggested_probability:.2f} · {jev_text}"
+            facts = f"지금 {suspect.label_name} · 분류기 {suspect.suggested_name} {suspect.suggested_probability:.2f} · {decision_model_text}"
             ref = self._add_ref(state, suspect.text, facts, suspect.record_ids, suspect=suspect)
             shown.append({"ref": ref.ref, "문장": suspect.text, "사실": facts})
         return {"보기": shown, "이 묶음 전체": len(bucket)}
@@ -978,7 +980,7 @@ class Helper(Agent):
         return dict(state.facts)
 
     async def _fix_conflict(self) -> dict[str, Any]:
-        """라벨 충돌: Jev가 무리의 라벨을 확신하면 통일(규칙), 셋째 라벨 · 남은 무리는 LLM이 라벨을 고르고, 그래도 애매하면 학습에서 뺀다."""
+        """라벨 충돌: 판정 모델이 무리의 라벨을 확신하면 통일(규칙), 셋째 라벨 · 남은 무리는 LLM이 라벨을 고르고, 그래도 애매하면 학습에서 뺀다."""
         state = self._fix_state("conflict")
         await self._rules(state)
         groups = await helper_tools.problem_groups(
@@ -1015,7 +1017,7 @@ class Helper(Agent):
         return dict(state.facts)
 
     async def _fix_suspect(self) -> dict[str, Any]:
-        """오라벨 의심: 분류기 = Jev는 규칙, 남은 것은 LLM이 라벨을 고른다. 지금 라벨이거나 애매하면 유지."""
+        """오라벨 의심: 분류기 = 판정 모델은 규칙, 남은 것은 LLM이 라벨을 고른다. 지금 라벨이거나 애매하면 유지."""
         state = self._fix_state("suspect")
         state.suspects = await helper_tools.open_suspects(self.db, dataset_id=self.dataset_id)
         await self._rules(state)
@@ -1169,7 +1171,7 @@ class Helper(Agent):
                 "meta": f"LLM 라벨 {sum(1 for label in chosen.values() if label)} / {len(items)}",
                 "rows": [
                     {"text": texts[index][0], "from": texts[index][1], "to": label or "", "why": ""}
-                    for index, label in list(chosen.items())[:JEV_TABLE_ROWS]
+                    for index, label in list(chosen.items())[:DECISION_MODEL_TABLE_ROWS]
                     if index in texts
                 ],
             },
@@ -1226,7 +1228,7 @@ class Helper(Agent):
         for group in groups:
             verdict = state.verdicts.get(group.text_hash)
             facts = _group_facts(group) + (
-                f" · Jev {verdict[0]} {verdict[1]:.2f}" if verdict else ""
+                f" · 판정 모델 {verdict[0]} {verdict[1]:.2f}" if verdict else ""
             )
             ref = self._add_ref(state, group.text, facts, [record.id for record in group.records])
             shown.append({"ref": ref.ref, "문장": group.text, "사실": facts})
@@ -1257,7 +1259,7 @@ async def run_helper(
     round_no: int = 0,
     adds: dict[str, dict[str, int]] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     embedding_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """실행 한 번(또는 AI로 고치기 한 번)을 끝까지 돈다. 멈춤 · 상한 · LLM 실패는 실행 상태와 알림으로 남긴다."""
@@ -1268,7 +1270,9 @@ async def run_helper(
         llm_connection = await connections.get_connection(db, role=ConnectionRole.LLM)
         if llm_connection is None or llm_connection.model is None:
             raise ExternalServiceError(LLM_NOT_CONNECTED_MESSAGE)
-        jev_connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+        decision_model_connection = await connections.get_connection(
+            db, role=ConnectionRole.DECISION_MODEL
+        )
         labels = list(
             await db.scalars(
                 select(Label).where(Label.dataset_id == run.dataset_id).order_by(Label.name)
@@ -1278,10 +1282,10 @@ async def run_helper(
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             labels=labels,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
             embedding_transport=embedding_transport,
             adds=adds,
         )
@@ -1312,9 +1316,12 @@ def _group_facts(group: helper_tools.TextGroup) -> str:
 
 
 def _is_sure_pick(
-    group: helper_tools.TextGroup, verdict: tuple[str, float], *, minimum: float = DEFAULT_JEV_MIN
+    group: helper_tools.TextGroup,
+    verdict: tuple[str, float],
+    *,
+    minimum: float = DEFAULT_DECISION_MODEL_MIN,
 ) -> bool:
-    """충돌 무리의 Jev 판정이 규칙으로 통일할 만한지: 무리의 라벨 가운데 하나를 기준 이상으로 골랐다."""
+    """충돌 무리의 판정 모델 판정이 규칙으로 통일할 만한지: 무리의 라벨 가운데 하나를 기준 이상으로 골랐다."""
     choice, probability = verdict
     return choice in group.label_counts() and probability >= minimum
 
@@ -1322,7 +1329,7 @@ def _is_sure_pick(
 def _suspect_buckets(
     suspects: list[helper_tools.SuspectInfo],
 ) -> dict[str, list[helper_tools.SuspectInfo]]:
-    """오라벨 의심 나눔: agree(분류기 = Jev 확인) · keeps(Jev = 지금 라벨) · third(Jev가 셋째 라벨) · weak(그 밖)."""
+    """오라벨 의심 나눔: agree(분류기 = 판정 모델 확인) · keeps(판정 모델 = 지금 라벨) · third(판정 모델이 셋째 라벨) · weak(그 밖)."""
     buckets: dict[str, list[helper_tools.SuspectInfo]] = {
         "agree": [],
         "keeps": [],
@@ -1330,11 +1337,11 @@ def _suspect_buckets(
         "weak": [],
     }
     for suspect in suspects:
-        if suspect.jev_label_id is None:
+        if suspect.decision_model_label_id is None:
             buckets["weak"].append(suspect)
-        elif suspect.jev_label_id == suspect.label_id:
+        elif suspect.decision_model_label_id == suspect.label_id:
             buckets["keeps"].append(suspect)
-        elif suspect.jev_label_id == suspect.suggested_label_id:
+        elif suspect.decision_model_label_id == suspect.suggested_label_id:
             buckets["agree" if suspect.is_confirmed else "weak"].append(suspect)
         else:
             buckets["third"].append(suspect)

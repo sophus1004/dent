@@ -1,7 +1,7 @@
 """실행된 뒤의 상태. API 서버의 /readyz가 이것을 돌려준다.
 
 DB 연결, 테이블 버전, storage는 '쓸 준비'의 조건이다. 하나라도 안 되면 준비되지 않은 것이다.
-작업 실행기와 외부 모델 서버(임베딩 · Jev · LLM · 학습할 모델)는 참고로만 알려 준다. 이것들이 안 돼도 데이터를 보고 고칠 수는 있다.
+작업 실행기와 외부 모델 서버(임베딩 · 판정 모델 · LLM · 학습할 모델)는 참고로만 알려 준다. 이것들이 안 돼도 데이터를 보고 고칠 수는 있다.
 
 외부 서버 연결은 system_connections에서 읽고, 확인 결과를 1분 동안 기억한다(화면이 부를 때마다 누르지 않게).
 기억은 (주소, 모델, 공급자, 키)를 함께 적어 두므로 연결을 바꾸면 바로 새로 확인한다. 저장 · 삭제할 때도 기억을 지운다.
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.system import connections, embedded_models, embedding, jev, jobs, llm, workers
+from dent.system import connections, decision_model, embedded_models, embedding, jobs, llm, workers
 from dent.system.checks import check_schema as check_schema_version
 from dent.system.checks import check_storage, check_vector, connect_database
 from dent.system.config import Settings, get_settings
@@ -61,7 +61,7 @@ PERCENT = 100
 # /readyz가 확인하는 외부 서버
 CHECKED_ROLES = (
     ConnectionRole.EMBEDDING,
-    ConnectionRole.JEV,
+    ConnectionRole.DECISION_MODEL,
     ConnectionRole.LLM,
     ConnectionRole.TARGET,
 )
@@ -82,7 +82,7 @@ class Check:
 class ModelInfo:
     """홈의 모델 칸 한 줄: 역할 하나의 모델과 상태."""
 
-    # 역할: embedding · jev · llm
+    # 역할: embedding · decision_model · llm
     role: str
 
     # 내장 모델 이름(bge-m3 · laya). 내장이 아니면 None
@@ -91,7 +91,7 @@ class ModelInfo:
     # 연결 주소. 미연결이면 None
     base_url: str | None
 
-    # 모델 이름. 비어 있으면 None(Jev 자동 고르기 · 미연결)
+    # 모델 이름. 비어 있으면 None(판정 모델 자동 고르기 · 미연결)
     model: str | None
 
     # LLM 공급자. 없으면 None
@@ -122,10 +122,10 @@ class Readiness:
     # 준비의 조건이 되는 확인들
     checks: dict[str, Check] = field(default_factory=dict)
 
-    # 참고로만 알려 주는 상태 (작업 실행기, 임베딩, Jev, LLM)
+    # 참고로만 알려 주는 상태 (작업 실행기, 임베딩, 판정 모델, LLM)
     info: dict[str, Check] = field(default_factory=dict)
 
-    # 홈의 모델 칸: 임베딩 · Jev · LLM · 학습할 모델 순서로 한 줄씩
+    # 홈의 모델 칸: 임베딩 · 판정 모델 · LLM · 학습할 모델 순서로 한 줄씩
     models: list[ModelInfo] = field(default_factory=list)
 
 
@@ -133,7 +133,7 @@ class Readiness:
 class ConnectionStatus:
     """역할 하나의 연결과 그 상태."""
 
-    # 역할: embedding · jev · llm
+    # 역할: embedding · decision_model · llm
     role: ConnectionRole
 
     # 저장된 연결. 없으면 None(미연결).
@@ -197,7 +197,7 @@ async def collect_readiness(
             models.append(
                 ModelInfo(
                     role=role.value,
-                    embedded=None if embedded is None else embedded.key,
+                    embedded=None if embedded is None else embedded.label,
                     base_url=None,
                     model=None,
                     provider=None,
@@ -285,7 +285,7 @@ def _model_info(
     device = facts.get("device")
     return ModelInfo(
         role=role.value,
-        embedded=None if embedded is None else embedded.key,
+        embedded=None if embedded is None else embedded.label,
         base_url=None if connection is None else connection.base_url,
         model=None if connection is None else connection.model,
         provider=None if connection is None else connection.provider,
@@ -308,8 +308,8 @@ async def check_connection(
     role = ConnectionRole(connection.role)
     if role is ConnectionRole.EMBEDDING:
         return await embedding.check_embedding(db, connection, transport=transport)
-    if role is ConnectionRole.JEV:
-        return await jev.check_jev_server(connection, transport=transport)
+    if role is ConnectionRole.DECISION_MODEL:
+        return await decision_model.check_decision_model_server(connection, transport=transport)
     return await llm.check_llm(connection, transport=transport)
 
 
@@ -405,7 +405,7 @@ def forget_connection_status(role: ConnectionRole | None = None) -> None:
 async def list_connection_statuses(
     db: AsyncSession, *, transport: httpx.AsyncBaseTransport | None = None
 ) -> list[ConnectionStatus]:
-    """역할마다(임베딩 · Jev · LLM · 학습할 모델) 연결과 상태. 저장하지 않은 역할도 빈 줄로 넣는다."""
+    """역할마다(임베딩 · 판정 모델 · LLM · 학습할 모델) 연결과 상태. 저장하지 않은 역할도 빈 줄로 넣는다."""
     saved = {row.role: row for row in await connections.list_connections(db)}
     statuses: list[ConnectionStatus] = []
     for role in ConnectionRole:

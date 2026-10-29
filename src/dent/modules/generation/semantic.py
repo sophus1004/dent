@@ -1,4 +1,4 @@
-"""생성 뜻 분석: 지시 · 응답을 임베딩해 지도 · 과제 무리 · 근접 중복을 만들고, Jev에 지시 따름을 묻는다.
+"""생성 뜻 분석: 지시 · 응답을 임베딩해 지도 · 과제 무리 · 근접 중복을 만들고, 판정 모델에 지시 따름을 묻는다.
 시작 · 상태 · 멈추기 · 지도 점 · 가까운 짝과 작업 실행. 분석 한 줄(generation_analyses)이 뜻 분석 한 번이다.
 
 사용자가 [뜻 분석 만들기]를 누르면 분석 한 줄과 작업 하나를 넣고, 작업 실행기가 build_analysis를 부른다.
@@ -6,8 +6,8 @@
    지시 글에 system 말은 넣지 않는다(흔히 모든 대화에 같은 글이라 뜻을 가린다).
 2. 좌표: 지시 벡터를 UMAP으로 2차원에 놓는다(스레드에서).
 3. 분석: 과제 무리 · 근접 중복 · 지시 불일치 후보(semantic_checks.analyze, 스레드에서).
-4. Jev: 규칙이 거절 · 짧은 응답으로 잡은 대화와 지시 불일치 후보를 묻는다(최대 MAX_JEV_JUDGMENTS건).
-   Jev가 없거나 실패해도 분석은 끝난다(지시 불일치는 '기다림'으로 남는다).
+4. 판정 모델: 규칙이 거절 · 짧은 응답으로 잡은 대화와 지시 불일치 후보를 묻는다(최대 MAX_DECISION_MODEL_JUDGMENTS건).
+   판정 모델이 없거나 실패해도 분석은 끝난다(지시 불일치는 '기다림'으로 남는다).
 5. 저장: 점 · 근접 중복 쌍 · 판정과 요약(checks).
 끝나면 이 데이터셋의 다른 분석(앞의 것, 실패 · 취소한 시도)을 지운다. 실패하면 앞의 분석은 그대로 남는다.
 """
@@ -88,14 +88,14 @@ EMBED_TEXT_MAX_CHARS = 4_000
 EMPTY_INSTRUCTION_TEXT = "(빈 지시)"
 EMPTY_RESPONSE_TEXT = "(빈 응답)"
 
-# Jev: 이만큼 할 때마다 진행률을 적고 멈추라고 했는지 본다. 묻는 최대 수(laya 1건 30~60ms면 2분쯤).
-JEV_PROGRESS_EVERY = 20
-MAX_JEV_JUDGMENTS = 2_000
+# 판정 모델: 이만큼 할 때마다 진행률을 적고 멈추라고 했는지 본다. 묻는 최대 수(laya 1건 30~60ms면 2분쯤).
+DECISION_MODEL_PROGRESS_EVERY = 20
+MAX_DECISION_MODEL_JUDGMENTS = 2_000
 
-# 안전을 Jev에 묻는 최대 대화 수. 넘으면 섞인 순서(번호의 해시)로 앞에서부터 묻고 진단에 '표본'으로 보인다.
+# 안전을 판정 모델에 묻는 최대 대화 수. 넘으면 섞인 순서(번호의 해시)로 앞에서부터 묻고 진단에 '표본'으로 보인다.
 MAX_SAFETY_JUDGMENTS = 2_000
 
-# 선호 쌍을 Jev에 묻는 최대 쌍 수 (쌍마다 두 번: 고른 응답 · 버린 응답)
+# 선호 쌍을 판정 모델에 묻는 최대 쌍 수 (쌍마다 두 번: 고른 응답 · 버린 응답)
 MAX_PAIR_JUDGMENTS = 1_000
 
 # 저장 · 읽기에서 쿼리 하나로 다루는 줄 수
@@ -117,8 +117,8 @@ NEAR_PARTNERS_LIMIT = 10
 # 지도 점의 문제 표시 비트 (자리 = 비트)
 FLAG_NAMES = ("rule", "duplicate", "near_duplicate", "mismatch")
 
-# 규칙이 잡았지만 Jev에게 한 번 더 묻는 검사 (정당한 거절 · 맞는 짧은 답일 수 있다)
-JEV_REVIEW_CHECKS = (CheckKey.REFUSAL, CheckKey.SHORT)
+# 규칙이 잡았지만 판정 모델에게 한 번 더 묻는 검사 (정당한 거절 · 맞는 짧은 답일 수 있다)
+DECISION_MODEL_REVIEW_CHECKS = (CheckKey.REFUSAL, CheckKey.SHORT)
 
 EMBEDDING_NOT_CONNECTED_MESSAGE = "임베딩 미연결: 연결 설정에서 임베딩 서버를 연결하세요."
 ALREADY_BUILDING_MESSAGE = "뜻 분석을 이미 만드는 중입니다."
@@ -368,7 +368,7 @@ async def near_partners(db: AsyncSession, *, prompt_id: int) -> list[NearPartner
 async def judgments_for(
     db: AsyncSession, *, dataset_id: int, prompt_ids: Sequence[int]
 ) -> dict[int, Judgment]:
-    """다 만든 분석의 Jev 판정 (대화 번호 → 판정). 분석이 없으면 빈 사전."""
+    """다 만든 분석의 판정 모델 판정 (대화 번호 → 판정). 분석이 없으면 빈 사전."""
     analysis = await problems.done_analysis(db, dataset_id=dataset_id)
     if analysis is None or not prompt_ids:
         return {}
@@ -381,7 +381,7 @@ async def judgments_for(
 
 
 async def forget_judgments(db: AsyncSession, *, prompt_id: int, keep_pairs: bool = False) -> None:
-    """글이 바뀐 대화의 Jev 판정(대화 · 그 지시의 선호 쌍)을 지운다(옛 글의 판정이라서). 커밋은 부른 쪽이 한다.
+    """글이 바뀐 대화의 판정 모델 판정(대화 · 그 지시의 선호 쌍)을 지운다(옛 글의 판정이라서). 커밋은 부른 쪽이 한다.
 
     keep_pairs면 대화의 판정만 지운다(쌍을 뒤집어 주 응답만 바뀌었을 때: 응답마다의 쌍 판정은 그대로 맞다).
     """
@@ -415,7 +415,7 @@ async def build_analysis(
     analysis_id: int,
     job_id: int,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """뜻 분석 하나를 처음부터 끝까지 만든다. 멈추라고 하면 멈춘 것으로 끝낸다.
 
@@ -501,14 +501,19 @@ async def build_analysis(
     if await _stop_if_canceled(db, analysis=analysis, job_id=job_id):
         return
 
-    # 4. Jev
+    # 4. 판정 모델
     started = time.perf_counter()
     judged = await _judge(
-        db, analysis=analysis, job_id=job_id, rows=rows, findings=findings, transport=jev_transport
+        db,
+        analysis=analysis,
+        job_id=job_id,
+        rows=rows,
+        findings=findings,
+        transport=decision_model_transport,
     )
     if judged is None:
         return
-    verdicts, jev_state = judged
+    verdicts, decision_model_state = judged
     timings["judge_seconds"] = time.perf_counter() - started
 
     # 5. 저장
@@ -530,9 +535,13 @@ async def build_analysis(
             "largest_count": largest,
         },
         "near": {"pairs": len(findings.near_pairs)},
-        "jev": {key: value for key, value in jev_state.items() if key not in ("safety", "pairs")},
-        "safety": jev_state.get("safety") or {"judged": 0},
-        "pairs": jev_state.get("pairs") or {"judged": 0},
+        "decision_model": {
+            key: value
+            for key, value in decision_model_state.items()
+            if key not in ("safety", "pairs")
+        },
+        "safety": decision_model_state.get("safety") or {"judged": 0},
+        "pairs": decision_model_state.get("pairs") or {"judged": 0},
     }
     analysis.status = AnalysisStatus.DONE
     analysis.params = projected.params
@@ -708,28 +717,32 @@ async def _judge(
     findings: semantic_checks.Findings,
     transport: httpx.AsyncBaseTransport | None,
 ) -> tuple[dict[int, judging.Verdict], dict[str, Any]] | None:
-    """Jev에 묻는다: 규칙이 잡은 거절 · 짧은 응답과 지시 불일치 후보는 '따르나'(거절이면 '마땅한가'도),
-    안전 표본은 '해로운가', 선호 쌍은 두 응답을 따로. (대화 번호 → 판정, Jev 상태).
+    """판정 모델에 묻는다: 규칙이 잡은 거절 · 짧은 응답과 지시 불일치 후보는 '따르나'(거절이면 '마땅한가'도),
+    안전 표본은 '해로운가', 선호 쌍은 두 응답을 따로. (대화 번호 → 판정, 판정 모델 상태).
 
-    멈추라고 했으면 None. Jev가 없거나 실패하면 거기까지의 판정과 그 상태를 돌려준다(분석은 이어 간다).
+    멈추라고 했으면 None. 판정 모델이 없거나 실패하면 거기까지의 판정과 그 상태를 돌려준다(분석은 이어 간다).
     """
-    flagged = await _flagged_for_jev(db, dataset_id=analysis.dataset_id)
+    flagged = await _flagged_for_decision_model(db, dataset_id=analysis.dataset_id)
     candidates = list(dict.fromkeys([*sorted(flagged), *_mismatch_prompt_ids(rows, findings)]))
-    capped = candidates[:MAX_JEV_JUDGMENTS]
+    capped = candidates[:MAX_DECISION_MODEL_JUDGMENTS]
     follows_ids = set(capped)
     safety_ids = set(_safety_sample(rows))
     asked = sorted(follows_ids | safety_ids)
     pairs = await _pairs_to_judge(db, dataset_id=analysis.dataset_id)
     if not asked and not pairs:
-        return {}, {"status": judging.JEV_JUDGED, "detail": "후보 없음", "safety": {"judged": 0}}
-    connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+        return {}, {
+            "status": judging.DECISION_MODEL_JUDGED,
+            "detail": "후보 없음",
+            "safety": {"judged": 0},
+        }
+    connection = await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL)
     if connection is None:
-        return {}, {"status": judging.JEV_NOT_CONNECTED, "detail": "미연결"}
+        return {}, {"status": judging.DECISION_MODEL_NOT_CONNECTED, "detail": "미연결"}
     await jobs.add_event(
         db,
         job_id=job_id,
         event_type=jobs.EVENT_CONNECTION,
-        role=ConnectionRole.JEV.value,
+        role=ConnectionRole.DECISION_MODEL.value,
         base_url=connection.base_url,
         model=connection.model,
     )
@@ -773,11 +786,11 @@ async def _judge(
             if await _checkpoint(db, analysis=analysis, job_id=job_id, done=done, total=total):
                 return None
     except ExternalServiceError as error:
-        return verdicts, {"status": judging.JEV_FAILED, "detail": error.message}
+        return verdicts, {"status": judging.DECISION_MODEL_FAILED, "detail": error.message}
     is_capped = len(candidates) > len(capped)
-    detail = f"{len(verdicts)}건" + (f" · 상한 {MAX_JEV_JUDGMENTS}" if is_capped else "")
+    detail = f"{len(verdicts)}건" + (f" · 상한 {MAX_DECISION_MODEL_JUDGMENTS}" if is_capped else "")
     state = {
-        "status": judging.JEV_JUDGED,
+        "status": judging.DECISION_MODEL_JUDGED,
         "detail": detail,
         "safety": {"judged": len(safety_ids)},
         "pairs": {"judged": len(pairs)},
@@ -788,8 +801,8 @@ async def _judge(
 async def _checkpoint(
     db: AsyncSession, *, analysis: Analysis, job_id: int, done: int, total: int
 ) -> bool:
-    """JEV_PROGRESS_EVERY마다 진행률을 적고 커밋한다. 멈추라고 했으면 True."""
-    is_checkpoint = done % JEV_PROGRESS_EVERY == 0 or done == total
+    """DECISION_MODEL_PROGRESS_EVERY마다 진행률을 적고 커밋한다. 멈추라고 했으면 True."""
+    is_checkpoint = done % DECISION_MODEL_PROGRESS_EVERY == 0 or done == total
     if not is_checkpoint:
         return False
     await jobs.set_progress(db, job_id=job_id, done=done, total=total)
@@ -800,7 +813,7 @@ async def _checkpoint(
 async def _pairs_to_judge(
     db: AsyncSession, *, dataset_id: int
 ) -> list[tuple[int, list[dict[str, Any]], str, str]]:
-    """아직 Jev가 보지 않은 휴지통 밖 선호 쌍 (번호, 맥락, 고른 응답, 버린 응답), 최대 MAX_PAIR_JUDGMENTS."""
+    """아직 판정 모델이 보지 않은 휴지통 밖 선호 쌍 (번호, 맥락, 고른 응답, 버린 응답), 최대 MAX_PAIR_JUDGMENTS."""
     chosen = aliased(Response)
     rejected = aliased(Response)
     rows = await db.execute(
@@ -820,14 +833,14 @@ async def _pairs_to_judge(
     return [(pair_id, messages, good, bad) for pair_id, messages, good, bad in rows]
 
 
-async def _flagged_for_jev(db: AsyncSession, *, dataset_id: int) -> dict[int, bool]:
+async def _flagged_for_decision_model(db: AsyncSession, *, dataset_id: int) -> dict[int, bool]:
     """규칙이 거절 · 짧은 응답으로 잡은 휴지통 밖 대화 (번호 → 거절로 잡혔는지)."""
     refusal = has_open(CheckKey.REFUSAL.value)
     rows = await db.execute(
         select(Prompt.id, refusal).where(
             Prompt.dataset_id == dataset_id,
             IS_ACTIVE,
-            or_(*[has_open(check.value) for check in JEV_REVIEW_CHECKS]),
+            or_(*[has_open(check.value) for check in DECISION_MODEL_REVIEW_CHECKS]),
         )
     )
     return {prompt_id: bool(is_refusal) for prompt_id, is_refusal in rows}

@@ -1,7 +1,7 @@
 <!--
   도우미 사건 하나(단계 안쪽). 종류마다 다른 모양:
     say          에이전트의 말. 스스로 묻는 말(ask)은 보라 '?' 표시 · 보라 굵은 글, 답은 점 · 보통 글
-    jev          Jev 판정 표: 문장(지금 라벨) · 고른 라벨 · 확률 막대 · 바꿈/LLM에/버림
+    decision_model          판정 모델 판정 표: 문장(지금 라벨) · 고른 라벨 · 확률 막대 · 바꿈/LLM에/버림
     llm          LLM이 직접 본 문장: 문장(사실) · → 라벨(보류 · 유지 · 빼기) · 까닭
     change       바꾼 카드: 동작 · n건 · 도구 · 보기 문장 · ↶ 되돌리기(도는 중에는 막힘, 되돌렸으면 '되돌림')
     result       검사 값: 등급 · 이름 · 처음 → 지금 · 등급 이름
@@ -67,7 +67,7 @@ const emit = defineEmits<{
   settings: []
 }>()
 
-// 표 한 줄 (jev · llm)
+// 표 한 줄 (decision_model · llm)
 interface Row {
   text: string
   from?: string
@@ -103,7 +103,7 @@ interface ReportPayload {
   rows: { name: string; from: string; to: string; grade: Grade }[]
   more: number
   changed: string
-  cost: { llm: number; jev: number; time: string }
+  cost: { llm: number; decision_model: number; time: string }
 }
 const report = computed(() => (props.event.kind === 'report' ? (payload.value as unknown as ReportPayload) : null))
 
@@ -119,7 +119,7 @@ function downloadReport(): void {
       : `- 종합: ${data.overall[0]} → ${data.overall[1]}`,
     ...data.kpi.map((item) => `- ${item.name}: ${item.from} → ${item.to}`),
     `- 바꿈: ${data.changed || '—'}`,
-    `- 비용: LLM ${data.cost.llm}토큰 · Jev ${data.cost.jev} · ${data.cost.time}`,
+    `- 비용: LLM ${data.cost.llm}토큰 · 판정 모델 ${data.cost.decision_model} · ${data.cost.time}`,
     '',
     '| 검사 | 처음 | 끝 |',
     '|---|---|---|',
@@ -186,11 +186,11 @@ const CELL = 'border-b px-2.5 py-1.5 align-middle group-last:border-b-0'
     <p class="m-0 text-body leading-[1.55]" :class="payload.ask ? 'font-semibold text-primary' : ''">{{ text('text') }}</p>
   </div>
 
-  <!-- Jev 판정 · LLM이 본 문장 -->
-  <div v-else-if="event.kind === 'jev' || event.kind === 'llm'" class="my-2 ml-6 overflow-hidden rounded-[9px] border bg-card" :data-event="event.kind">
+  <!-- 판정 모델 판정 · LLM이 본 문장 -->
+  <div v-else-if="event.kind === 'decision_model' || event.kind === 'llm'" class="my-2 ml-6 overflow-hidden rounded-[9px] border bg-card" :data-event="event.kind">
     <div class="flex h-8 items-center gap-1.5 border-b bg-muted/55 px-2.5 text-ui">
-      <component :is="event.kind === 'jev' ? Gavel : Bot" class="size-3.5" :class="event.kind === 'llm' ? 'text-primary' : 'text-muted-foreground'" />
-      <b class="font-semibold">{{ event.kind === 'jev' ? 'Jev 판정' : 'LLM' }}</b>
+      <component :is="event.kind === 'decision_model' ? Gavel : Bot" class="size-3.5" :class="event.kind === 'llm' ? 'text-primary' : 'text-muted-foreground'" />
+      <b class="font-semibold">{{ event.kind === 'decision_model' ? '판정 모델' : 'LLM' }}</b>
       <span class="ml-auto truncate text-meta text-muted-foreground">{{ text('meta') }}</span>
     </div>
     <table class="w-full table-fixed border-collapse text-ui">
@@ -200,7 +200,7 @@ const CELL = 'border-b px-2.5 py-1.5 align-middle group-last:border-b-0'
             <span class="block truncate font-[550]" :title="row.text">“{{ row.text }}”</span>
             <small v-if="row.from" class="block truncate text-meta text-muted-foreground" :title="row.from">{{ row.from }}</small>
           </td>
-          <template v-if="event.kind === 'jev'">
+          <template v-if="event.kind === 'decision_model'">
             <td :class="CELL" class="w-[72px] font-semibold whitespace-nowrap">{{ row.choice }}</td>
             <td :class="CELL" class="w-[88px] whitespace-nowrap">
               <span class="mr-1.5 inline-block h-1.5 w-10 overflow-hidden rounded-full bg-muted align-middle">
@@ -357,7 +357,7 @@ const CELL = 'border-b px-2.5 py-1.5 align-middle group-last:border-b-0'
       <dt class="text-muted-foreground">왜</dt>
       <dd class="m-0">{{ text('reason') }}</dd>
       <dt class="text-muted-foreground">어떻게</dt>
-      <dd class="m-0">LLM이 만듦 → 같은 문장 · 라벨 문장 · 새 문장끼리 근접 거르기 → Jev 라벨 확인(≥ 0.8)</dd>
+      <dd class="m-0">LLM이 만듦 → 같은 문장 · 라벨 문장 · 새 문장끼리 근접 거르기 → 판정 모델 라벨 확인(≥ 0.8)</dd>
       <dt class="text-muted-foreground">비용</dt>
       <dd class="m-0">{{ text('cost') }}</dd>
     </dl>
@@ -438,7 +438,7 @@ const CELL = 'border-b px-2.5 py-1.5 align-middle group-last:border-b-0'
       <dt class="text-muted-foreground">바꿈</dt>
       <dd class="m-0">{{ report.changed || '—' }}</dd>
       <dt class="text-muted-foreground">비용</dt>
-      <dd class="m-0 tabular-nums">LLM {{ fmt(report.cost.llm) }} · Jev {{ fmt(report.cost.jev) }}</dd>
+      <dd class="m-0 tabular-nums">LLM {{ fmt(report.cost.llm) }} · 판정 모델 {{ fmt(report.cost.decision_model) }}</dd>
     </dl>
   </div>
 

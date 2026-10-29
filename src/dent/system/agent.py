@@ -1,6 +1,6 @@
 """LLM 도우미 엔진의 바탕 (모든 모듈이 같이 쓴다): 단계 줄 · 말 · 사건 · 멈추기 · 토큰 상한 · 도구 되풀이.
 
-도우미는 채팅이 아니다. 진단을 읽고, 스스로 묻고 답하며, 규칙 · Jev · LLM으로 데이터를 고친다.
+도우미는 채팅이 아니다. 진단을 읽고, 스스로 묻고 답하며, 규칙 · 판정 모델 · LLM으로 데이터를 고친다.
 무엇을 어떤 순서로 고칠지(단계 · 도구 · 바꾼 데이터의 전 · 후)는 모듈이 Agent를 이어 받아 정하고,
 여기에는 모든 모듈이 같은 것만 둔다:
 - LLM에 묻기(쓴 토큰을 실행에 더하고 상한에 닿으면 멈춤)
@@ -198,9 +198,9 @@ class LeftItem:
     # AI로 고치면 하는 일 (blocked면 빈 글)
     how: str = ""
 
-    # 어림 비용: LLM 토큰 · Jev 호출
+    # 어림 비용: LLM 토큰 · 판정 모델 호출
     tokens: int = 0
-    jev: int = 0
+    decision_model: int = 0
 
     # AI로 못 고칠 때 사람이 할 일 (blocked만)
     action: str = ""
@@ -214,7 +214,7 @@ class LeftItem:
     adds_note: str = ""
 
 
-# AI로 고치기의 고치는 함수: 그 단계의 사실(changed · llm · jev · rule)을 돌려준다
+# AI로 고치기의 고치는 함수: 그 단계의 사실(changed · llm · decision_model · rule)을 돌려준다
 Fixer = Callable[[], Awaitable[dict[str, Any]]]
 
 
@@ -368,18 +368,18 @@ class Agent:
         *,
         run: HelperRun,
         llm_connection: Connection,
-        jev_connection: Connection | None,
+        decision_model_connection: Connection | None,
         transport: httpx.AsyncBaseTransport | None,
-        jev_transport: httpx.AsyncBaseTransport | None,
+        decision_model_transport: httpx.AsyncBaseTransport | None,
     ) -> None:
         self.db = db
         self.run_id = run.id
         self.dataset_id = run.dataset_id
         self.steps: list[dict[str, Any]] = [dict(step) for step in run.steps]
         self.llm_connection = llm_connection
-        self.jev_connection = jev_connection
+        self.decision_model_connection = decision_model_connection
         self.transport = transport
-        self.jev_transport = jev_transport
+        self.decision_model_transport = decision_model_transport
         self.tokens = 0
         self.step_no = 0
 
@@ -536,9 +536,13 @@ class Agent:
         return next((row for row in self.steps if row.get("key") == key), None)
 
     async def usage(self) -> dict[str, int]:
-        """실행이 지금까지 쓴 것: LLM 토큰 · Jev 호출 · 바꾼 수."""
+        """실행이 지금까지 쓴 것: LLM 토큰 · 판정 모델 호출 · 바꾼 수."""
         run = await helper_service.get_run(self.db, run_id=self.run_id)
-        return {"llm": run.llm_tokens, "jev": run.jev_calls, "changed": run.changed}
+        return {
+            "llm": run.llm_tokens,
+            "decision_model": run.decision_model_calls,
+            "changed": run.changed,
+        }
 
     async def start_report(self, key: str, *, from_step: int) -> None:
         """보고의 '처음'을 적는다(지금 진단 · 사용량 · 시각). 이미 적었으면 두 번 적지 않는다(이어 도는 작업)."""
@@ -591,7 +595,7 @@ class Agent:
             for item in end.get("kpi", [])
         ]
         usage = await self.usage()
-        start_usage = start.get("usage") or {"llm": 0, "jev": 0}
+        start_usage = start.get("usage") or {"llm": 0, "decision_model": 0}
         from_grade = overall_of(start.get("checks", [])) if start else ""
         to_grade = overall_of(end.get("checks", []))
         payload = {
@@ -608,7 +612,8 @@ class Agent:
             "changed": await self._changed_summary(int(start.get("from_step", 0))),
             "cost": {
                 "llm": usage["llm"] - int(start_usage.get("llm", 0)),
-                "jev": usage["jev"] - int(start_usage.get("jev", 0)),
+                "decision_model": usage["decision_model"]
+                - int(start_usage.get("decision_model", 0)),
                 "time": _elapsed(start.get("at")),
             },
         }

@@ -15,8 +15,8 @@
 1. 학습 → 평가셋 점수(매크로 F1)
 2. 결정: 가장 좋은 판보다 MIN_GAIN 넘게 나쁘고, 평가셋에서 두 판이 엇갈린 문장의 부호 검정으로도 우연이라 보기 어려우면
    앞 회차의 고치기를 되돌린다(데이터 되돌림). 되돌린 문장은 사람 확인으로.
-3. 틀린 것 나누기(평가셋 밖, 교차 검증 예측): 모델이 다른 라벨을 확신하고 Jev도 그 라벨을 고르면 데이터 탓,
-   Jev가 지금 라벨을 고르거나 모델이 확신하지 않으면 모델 탓, 나머지는 애매(사람 확인).
+3. 틀린 것 나누기(평가셋 밖, 교차 검증 예측): 모델이 다른 라벨을 확신하고 판정 모델도 그 라벨을 고르면 데이터 탓,
+   판정 모델이 지금 라벨을 고르거나 모델이 확신하지 않으면 모델 탓, 나머지는 애매(사람 확인).
 4. 데이터 탓 가운데 확신이 큰 것부터 절반까지만 라벨을 고친다(데이터 도우미의 일, 되돌리기 카드 단위).
    한 번에 다 고치지 않는 것은 고친 효과를 다음 모델로 재기 위해서다.
 멈춤: 시간 상한 · 나아지지 않은 판 NO_GAIN_LIMIT번 · 고칠 것 없음 · 최대 판 수 · [지금 끝내기](가장 좋은 판으로 끝냄) · [멈추기].
@@ -50,7 +50,15 @@ from dent.modules.classification.models import (
     ModelPrediction,
     Record,
 )
-from dent.system import base_models, connections, embedding, jev, jobs, splits, tokenizers
+from dent.system import (
+    base_models,
+    connections,
+    decision_model,
+    embedding,
+    jobs,
+    splits,
+    tokenizers,
+)
 from dent.system import devices as devices_service
 from dent.system import helper as helper_service
 from dent.system import training as training_service
@@ -107,11 +115,11 @@ NO_GAIN_LIMIT = 2
 CONFIDENT_PROB = 0.9
 UNSURE_PROB = 0.5
 
-# Jev가 라벨을 이 확률 이상으로 고르면 그 판정을 믿는다(진단 · 도우미와 같은 문턱).
-JEV_MIN = 0.8
+# 판정 모델이 라벨을 이 확률 이상으로 고르면 그 판정을 믿는다(진단 · 도우미와 같은 문턱).
+DECISION_MODEL_MIN = 0.8
 
-# 회차마다 Jev에 묻는 최대 문장 수 (확신이 큰 것부터). 넘으면 나머지는 애매로 둔다.
-MAX_JEV_PER_ROUND = 300
+# 회차마다 판정 모델에 묻는 최대 문장 수 (확신이 큰 것부터). 넘으면 나머지는 애매로 둔다.
+MAX_DECISION_MODEL_PER_ROUND = 300
 
 # 한 회차에 고치는 몫: 찾은 데이터 탓의 이 몫까지만 (나머지는 다음 모델로 다시 잰다)
 FIX_SHARE = 0.5
@@ -194,7 +202,7 @@ ESTIMATE_BASE_LAYERS = 4
 # 위 값을 잰 모델의 숨은 크기. 다른 베이스 모델은 층의 계산이 숨은 크기의 제곱에 비례한다고 보고 늘리거나 줄인다
 ESTIMATE_BASE_HIDDEN = 1024
 # 어림에 쓰는 에폭: 최대 에폭의 이 몫. 학습률이 최대 에폭 끝에서 0이 되게 줄어 검증 손실이 끝까지 나아지는 일이 많아
-# 조기 종료가 늦다(잰 폴드들이 고른 에폭 10 · 10 · 10 · 8 · 7, 최대 10). · 불러오기 · Jev 몫(초)
+# 조기 종료가 늦다(잰 폴드들이 고른 에폭 10 · 10 · 10 · 8 · 7, 최대 10). · 불러오기 · 판정 모델 몫(초)
 ESTIMATE_EPOCH_SHARE = 0.9
 ESTIMATE_OVERHEAD_S = 20
 
@@ -221,7 +229,7 @@ MAX_WRONG_PAGE = 200
 FINISH_FLAG = "finish"
 
 # 변경 카드의 도구 이름
-FIX_TOOL = "학습 도우미 · 모델 + Jev"
+FIX_TOOL = "학습 도우미 · 모델 + 판정 모델"
 
 BASE_MISSING_MESSAGE = training_service.BASE_MODEL_MISSING_MESSAGE
 TOO_FEW_MESSAGE = f"학습할 문장이 모자랍니다(문장 {MIN_TRAIN_ROWS} · 라벨 {MIN_LABELS} 이상)."
@@ -229,7 +237,9 @@ NO_EVAL_MESSAGE = "평가셋이 없습니다. 데이터 모드의 분할에서 �
 PROBE_FAILED_MESSAGE = "장치 메모리가 모자랍니다({device} · 배치 {batch} · {max_len}토큰). 다른 장치를 고르거나 배치를 줄이세요."
 UNKNOWN_DEVICE_MESSAGE = "이 PC에 없는 장치입니다: {device}"
 NO_FIT_MESSAGE = "이 장치에는 모델이 들어가지 않습니다({device}). 다른 장치를 고르세요."
-JEV_NEEDED_MESSAGE = "자동 개선에는 Jev 연결이 필요합니다(틀린 것을 누가 고칠지 Jev가 함께 본다)."
+DECISION_MODEL_NEEDED_MESSAGE = (
+    "자동 개선에는 판정 모델 연결이 필요합니다(틀린 것을 누가 고칠지 판정 모델이 함께 본다)."
+)
 ALREADY_RUNNING_MESSAGE = "도우미가 이미 일하는 중입니다."
 NOT_RUNNING_MESSAGE = "도는 학습이 없습니다."
 MODEL_NOT_DONE_MESSAGE = "다 학습한 모델만 쓸 수 있습니다."
@@ -567,7 +577,7 @@ async def start_training(
     base는 베이스 모델 이름(없으면 내장 bge-m3, 모르는 이름이면 NotFoundError).
 
     데이터셋이 없으면 NotFoundError, 바탕 모델 · 문장이 모자라거나 장치가 없거나 들어가지 않거나
-    자동 개선인데 Jev가 없으면 InvalidInputError, 도우미(데이터 · 학습)가 도는 중이면 ConflictError.
+    자동 개선인데 판정 모델이 없으면 InvalidInputError, 도우미(데이터 · 학습)가 도는 중이면 ConflictError.
     """
     manual = {key: value for key, value in (manual or {}).items() if value is not None}
     plan = await training_plan(db, dataset_id=dataset_id, manual=manual, device=device, base=base)
@@ -578,8 +588,11 @@ async def start_training(
         raise InvalidInputError(UNKNOWN_DEVICE_MESSAGE.format(device=device))
     if fit.fit == "no":
         raise InvalidInputError(NO_FIT_MESSAGE.format(device=device))
-    if mode == MODE_AUTO and await connections.get_connection(db, role=ConnectionRole.JEV) is None:
-        raise InvalidInputError(JEV_NEEDED_MESSAGE)
+    if (
+        mode == MODE_AUTO
+        and await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL) is None
+    ):
+        raise InvalidInputError(DECISION_MODEL_NEEDED_MESSAGE)
     run = helper_service.new_run(
         module=classification_service.MODULE_NAME,
         dataset_id=dataset_id,
@@ -700,8 +713,8 @@ class WrongRow:
     predicted: str | None
     predicted_prob: float
     label_prob: float
-    jev_label: str | None
-    jev_prob: float | None
+    decision_model_label: str | None
+    decision_model_prob: float | None
     bucket: str | None
     correct: bool
 
@@ -743,8 +756,10 @@ async def model_rows(
             predicted=names.get(prediction.predicted_label_id),
             predicted_prob=float(prediction.predicted_prob),
             label_prob=float(prediction.label_prob),
-            jev_label=names.get(prediction.jev_label_id),
-            jev_prob=float(prediction.jev_prob) if prediction.jev_prob is not None else None,
+            decision_model_label=names.get(prediction.decision_model_label_id),
+            decision_model_prob=float(prediction.decision_model_prob)
+            if prediction.decision_model_prob is not None
+            else None,
             bucket=prediction.bucket,
             correct=prediction.predicted_label_id == prediction.label_id,
         )
@@ -809,8 +824,8 @@ class TrainingLoop:
         chosen: TrainingSettings,
         manual_keys: list[str],
         base: str,
-        jev_connection: Any,
-        jev_transport: httpx.AsyncBaseTransport | None,
+        decision_model_connection: Any,
+        decision_model_transport: httpx.AsyncBaseTransport | None,
         command: list[str] | None,
     ) -> None:
         self.db = db
@@ -831,8 +846,8 @@ class TrainingLoop:
         self.device = device
         self.mode = mode
         self.minutes = minutes
-        self.jev_connection = jev_connection
-        self.jev_transport = jev_transport
+        self.decision_model_connection = decision_model_connection
+        self.decision_model_transport = decision_model_transport
         self.command = command
         self.steps: list[dict[str, Any]] = [dict(step) for step in run.steps]
         self.step_no = 0
@@ -1339,7 +1354,7 @@ class TrainingLoop:
         await self._save_predictions(
             model, rows, probabilities, predicted_index, label_ids=label_ids
         )
-        await self.update_step(key, plan="Jev")
+        await self.update_step(key, plan="판정 모델")
         counts = await self._blame(model, rows, probabilities, predicted_index, label_ids=label_ids)
         metrics["counts"] = counts
         model.metrics = metrics
@@ -1478,7 +1493,8 @@ class TrainingLoop:
             )
             .order_by(
                 (
-                    func.coalesce(ModelPrediction.jev_prob, 0) * ModelPrediction.predicted_prob
+                    func.coalesce(ModelPrediction.decision_model_prob, 0)
+                    * ModelPrediction.predicted_prob
                 ).desc(),
                 ModelPrediction.record_id,
             )
@@ -1491,7 +1507,7 @@ class TrainingLoop:
         picked = candidates[:take]
         await self.say(
             "데이터 탓을 얼마나 고치나?",
-            f"{len(candidates)}문장 가운데 확신이 큰 {len(picked)}문장 · 라벨을 모델 = Jev로 · "
+            f"{len(candidates)}문장 가운데 확신이 큰 {len(picked)}문장 · 라벨을 모델 = 판정 모델로 · "
             "나머지는 다음 모델로 다시 잼",
         )
         targets = {int(record_id): int(label_id) for record_id, label_id in picked}
@@ -1579,7 +1595,11 @@ class TrainingLoop:
             "rows": rows,
             "more": 0,
             "changed": f"라벨 바꾸기 {run.changed:,}" if run.changed else "",
-            "cost": {"llm": 0, "jev": run.jev_calls, "time": _clock(self.elapsed())},
+            "cost": {
+                "llm": 0,
+                "decision_model": run.decision_model_calls,
+                "time": _clock(self.elapsed()),
+            },
         }
         await self.emit(HelperEventKind.REPORT, payload)
         if state.stop_reason:
@@ -1641,7 +1661,7 @@ class TrainingLoop:
         *,
         label_ids: list[int],
     ) -> dict[str, int]:
-        """평가셋 밖의 틀린 문장을 누가 고칠지로 나눈다(확신이 큰 것은 Jev에 함께 묻는다)."""
+        """평가셋 밖의 틀린 문장을 누가 고칠지로 나눈다(확신이 큰 것은 판정 모델에 함께 묻는다)."""
         wrong: list[tuple[int, int, float]] = []
         for position, row in enumerate(rows):
             if row.split < 0:
@@ -1653,7 +1673,7 @@ class TrainingLoop:
         wrong.sort(key=lambda item: -item[2])
         buckets: dict[int, tuple[str, int | None, float | None]] = {}
         asked = 0
-        questions = semantic_checks.jev_questions(self.labels)
+        questions = semantic_checks.decision_model_questions(self.labels)
         label_by_name = {label.name: label.id for label in self.labels}
         for position, predicted, prob in wrong:
             row = rows[position]
@@ -1661,45 +1681,51 @@ class TrainingLoop:
                 # 모델도 확신이 없다: 라벨은 그대로 두고 다음 학습에 맡긴다.
                 buckets[row.record_id] = (ModelBucket.MODEL.value, None, None)
                 continue
-            jev_label: int | None = None
-            jev_prob: float | None = None
-            if self.jev_connection is not None and asked < MAX_JEV_PER_ROUND:
+            decision_model_label: int | None = None
+            decision_model_prob: float | None = None
+            if self.decision_model_connection is not None and asked < MAX_DECISION_MODEL_PER_ROUND:
                 if asked % 20 == 0:
                     await self.check_stop()
                 try:
-                    decision = await jev.decide(
-                        self.jev_connection,
+                    decision = await decision_model.decide(
+                        self.decision_model_connection,
                         state={"text": row.text},
                         questions=questions,
-                        transport=self.jev_transport,
+                        transport=self.decision_model_transport,
                     )
                     asked += 1
-                    answer = decision.answers.get(semantic_checks.JEV_QUESTION)
+                    answer = decision.answers.get(semantic_checks.DECISION_MODEL_QUESTION)
                     if answer is not None and answer.choice in label_by_name:
-                        jev_label = label_by_name[answer.choice]
-                        jev_prob = float(answer.probabilities.get(answer.choice, 0.0))
+                        decision_model_label = label_by_name[answer.choice]
+                        decision_model_prob = float(answer.probabilities.get(answer.choice, 0.0))
                 except ExternalServiceError as error:
                     await self.notice(error.message, tone="warn")
-                    self.jev_connection = None
+                    self.decision_model_connection = None
             target = label_ids[predicted]
-            jev_sure = jev_prob is not None and jev_prob >= JEV_MIN
-            if prob >= CONFIDENT_PROB and jev_sure and jev_label == target:
+            decision_model_sure = (
+                decision_model_prob is not None and decision_model_prob >= DECISION_MODEL_MIN
+            )
+            if prob >= CONFIDENT_PROB and decision_model_sure and decision_model_label == target:
                 bucket = ModelBucket.DATA.value
-            elif jev_sure and jev_label == row.label_id:
+            elif decision_model_sure and decision_model_label == row.label_id:
                 bucket = ModelBucket.MODEL.value
             else:
                 bucket = ModelBucket.UNSURE.value
-            buckets[row.record_id] = (bucket, jev_label, jev_prob)
+            buckets[row.record_id] = (bucket, decision_model_label, decision_model_prob)
         if asked:
-            await helper_service.add_usage(self.db, run_id=self.run_id, jev_calls=asked)
-        for record_id, (bucket, jev_label, jev_prob) in buckets.items():
+            await helper_service.add_usage(self.db, run_id=self.run_id, decision_model_calls=asked)
+        for record_id, (bucket, decision_model_label, decision_model_prob) in buckets.items():
             await self.db.execute(
                 ModelPrediction.__table__.update()
                 .where(
                     ModelPrediction.model_id == model.id,
                     ModelPrediction.record_id == record_id,
                 )
-                .values(bucket=bucket, jev_label_id=jev_label, jev_prob=jev_prob)
+                .values(
+                    bucket=bucket,
+                    decision_model_label_id=decision_model_label,
+                    decision_model_prob=decision_model_prob,
+                )
             )
         await self.db.commit()
         counts = Counter(bucket for bucket, _, _ in buckets.values())
@@ -1784,7 +1810,7 @@ async def run_training(
     settings: dict[str, Any],
     manual_keys: list[str] | None = None,
     base: str | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     command: list[str] | None = None,
 ) -> None:
     """학습 도우미 실행 한 번을 끝까지 돈다. settings는 시작할 때 정한 설정(모든 판이 같다),
@@ -1795,7 +1821,9 @@ async def run_training(
     run = await helper_service.get_run(db, run_id=run_id)
     if run.status != HelperRunStatus.RUNNING:
         return
-    jev_connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+    decision_model_connection = await connections.get_connection(
+        db, role=ConnectionRole.DECISION_MODEL
+    )
     loop = TrainingLoop(
         db,
         run=run,
@@ -1808,8 +1836,8 @@ async def run_training(
         ),
         manual_keys=list(manual_keys or []),
         base=base or training_service.BASE_MODEL_NAME,
-        jev_connection=jev_connection,
-        jev_transport=jev_transport,
+        decision_model_connection=decision_model_connection,
+        decision_model_transport=decision_model_transport,
         command=command,
     )
     try:

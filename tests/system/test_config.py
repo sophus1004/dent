@@ -70,5 +70,5 @@ def test_settings_places_embedded_models_after_port_and_in_storage():
     settings = Settings(_env_file=None, port=8100, storage_dir="storage")
 
     # 확인
-    assert (settings.embedded_embedding_port, settings.embedded_jev_port) == (8101, 8102)
+    assert (settings.embedded_embedding_port, settings.embedded_decision_model_port) == (8101, 8102)
     assert settings.embedded_models_path == PROJECT_ROOT / "storage" / "models"

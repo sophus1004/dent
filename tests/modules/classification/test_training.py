@@ -1,9 +1,9 @@
-"""학습 테스트: 시작 조건(바탕 모델 · 장치 · Jev · 도는 도우미), 자동 개선(학습 → 틀린 것 나누기 → 데이터 탓 절반 고치기 →
+"""학습 테스트: 시작 조건(바탕 모델 · 장치 · 판정 모델 · 도는 도우미), 자동 개선(학습 → 틀린 것 나누기 → 데이터 탓 절반 고치기 →
 다시 학습 → 나빠지면 되돌림 → 가장 좋은 판을 쓰는 모델로), 한 번 학습, 멈추기, 판 읽기 · 쓰는 모델 바꾸기,
 데이터 탭의 '모델이 틀린 것' 거르기.
 
 학습 프로세스는 PyTorch 없이 도는 가짜다: '엉뚱'이 든 문장(라벨 가, 사실은 나)을 '나' 0.95로 예측하고,
-평가셋에서는 회차마다 정해 둔 수만큼(DENT_FAKE_EVAL_WRONG) 다른 라벨로 틀린다. Jev는 '엉뚱'이면 '나' 0.9를 고른다.
+평가셋에서는 회차마다 정해 둔 수만큼(DENT_FAKE_EVAL_WRONG) 다른 라벨로 틀린다. 판정 모델은 '엉뚱'이면 '나' 0.9를 고른다.
 설정 찾기(final=false)는 회차로 세지 않고, 돈 폴드의 예측만 내며 DENT_FAKE_BEST_LR이 아닌 학습률은 몇 줄을 더 틀린다.
 메모리 확인(probe)은 배치가 DENT_FAKE_PROBE_MAX_BATCH보다 크면 모자람(ok false)을 낸다.
 """
@@ -43,7 +43,7 @@ from dent.system.models import (
     TrainingStatus,
 )
 from tests.modules.classification.helpers import Row
-from tests.system.helpers import JEV_URL
+from tests.system.helpers import DECISION_MODEL_URL
 
 API = "/api/v1/classification"
 
@@ -122,8 +122,8 @@ if not final:
 TRAINER_COMMAND = [sys.executable, "-c", FAKE_TRAINER]
 
 
-def fake_jev() -> httpx.MockTransport:
-    """'엉뚱'이 든 문장은 '나' 0.9, 나머지는 '가' 0.95를 고르는 가짜 Jev."""
+def fake_decision_model() -> httpx.MockTransport:
+    """'엉뚱'이 든 문장은 '나' 0.9, 나머지는 '가' 0.95를 고르는 가짜 판정 모델."""
 
     def reply(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -158,9 +158,9 @@ def schedule(monkeypatch, tmp_path, eval_wrong: str) -> None:
     monkeypatch.setenv("DENT_FAKE_EVAL_WRONG", eval_wrong)
 
 
-async def _connect_jev(db_session) -> None:
+async def _connect_decision_model(db_session) -> None:
     await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url=JEV_URL, model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url=DECISION_MODEL_URL, model=None
     )
 
 
@@ -176,7 +176,9 @@ async def _run(db_session, run_id: int) -> None:
     run = await helper_service.get_run(db_session, run_id=run_id)
     assert run.job_id is not None
     job = await jobs.get_job(db_session, job_id=run.job_id)
-    await run_training_job(job, jev_transport=fake_jev(), command=TRAINER_COMMAND)
+    await run_training_job(
+        job, decision_model_transport=fake_decision_model(), command=TRAINER_COMMAND
+    )
 
 
 async def _labels_of(db_session, record_ids: list[int]) -> dict[int, str]:
@@ -196,7 +198,7 @@ async def test_auto_training_fixes_data_rolls_back_a_worse_round_and_uses_the_be
 ):
     # 준비: 평가셋 틀림 2 → 1(나아짐) → 6(새로 틀림 5 · 나빠짐 · 되돌림) → 6(또 나빠짐 → 멈춤)
     made = await make_dataset("학습", ROWS)
-    await _connect_jev(db_session)
+    await _connect_decision_model(db_session)
     schedule(monkeypatch, tmp_path, "2,1,6,6")
     run_id = await _start(client, made.dataset.id)
 
@@ -242,7 +244,7 @@ async def test_auto_training_keeps_the_fixes_when_the_drop_is_within_chance(
 ):
     # 준비: 평가셋 틀림 2 → 1 → 3(F1은 내리지만 새로 틀림 2 · 새로 맞힘 0이라 우연 범위)
     made = await make_dataset("학습", ROWS)
-    await _connect_jev(db_session)
+    await _connect_decision_model(db_session)
     schedule(monkeypatch, tmp_path, "2,1,3,3")
     run_id = await _start(client, made.dataset.id)
 
@@ -276,7 +278,7 @@ async def test_auto_training_fixes_only_half_of_the_data_blame_each_round(
 ):
     # 준비: 평가셋 점수는 그대로(나아지지 않음 두 번에서 멈춘다)
     made = await make_dataset("학습", ROWS)
-    await _connect_jev(db_session)
+    await _connect_decision_model(db_session)
     schedule(monkeypatch, tmp_path, "1")
     run_id = await _start(client, made.dataset.id)
 
@@ -294,7 +296,7 @@ async def test_auto_training_fixes_only_half_of_the_data_blame_each_round(
 async def test_once_training_makes_one_model_without_fixing(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
-    # 준비: Jev 없이 한 번 학습
+    # 준비: 판정 모델 없이 한 번 학습
     made = await make_dataset("학습", ROWS)
     schedule(monkeypatch, tmp_path, "1")
     run_id = await _start(client, made.dataset.id, mode="once")
@@ -302,7 +304,7 @@ async def test_once_training_makes_one_model_without_fixing(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 판 하나 · 쓰는 모델 · 고친 것 없음 · Jev 없이 확신한 틀림은 애매(사람 확인)
+    # 확인: 판 하나 · 쓰는 모델 · 고친 것 없음 · 판정 모델 없이 확신한 틀림은 애매(사람 확인)
     models = await system_training.list_models(db_session, dataset_id=made.dataset.id)
     assert [model.number for model in models] == [1]
     assert models[0].is_used
@@ -672,7 +674,7 @@ def test_rate_and_minutes_texts_keep_typed_values():
 async def test_auto_training_takes_a_typed_time_limit(client, db_session, make_dataset, fake_base):
     # 준비
     made = await make_dataset("학습", ROWS)
-    await _connect_jev(db_session)
+    await _connect_decision_model(db_session)
 
     # 실행
     plan = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan")
@@ -936,7 +938,9 @@ async def test_start_training_returns_422_for_an_unknown_device(client, make_dat
     assert response.json() == {"detail": "이 PC에 없는 장치입니다: cuda:9"}
 
 
-async def test_start_training_returns_422_when_auto_has_no_jev(client, make_dataset, fake_base):
+async def test_start_training_returns_422_when_auto_has_no_decision_model(
+    client, make_dataset, fake_base
+):
     # 준비
     made = await make_dataset("학습", ROWS)
 
@@ -947,7 +951,7 @@ async def test_start_training_returns_422_when_auto_has_no_jev(client, make_data
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": training.JEV_NEEDED_MESSAGE}
+    assert response.json() == {"detail": training.DECISION_MODEL_NEEDED_MESSAGE}
 
 
 async def test_start_training_returns_422_when_there_are_too_few_sentences(
@@ -1071,7 +1075,7 @@ async def test_finish_training_marks_the_run_to_finish_with_the_best(
 ):
     # 준비
     made = await make_dataset("학습", ROWS)
-    await _connect_jev(db_session)
+    await _connect_decision_model(db_session)
     schedule(monkeypatch, tmp_path, "1")
     run_id = await _start(client, made.dataset.id)
 
@@ -1093,7 +1097,7 @@ async def test_training_state_and_model_reads_show_plan_models_buckets_and_rows(
 ):
     # 준비
     made = await make_dataset("학습", ROWS)
-    await _connect_jev(db_session)
+    await _connect_decision_model(db_session)
     schedule(monkeypatch, tmp_path, "2,1,3,3")
     run_id = await _start(client, made.dataset.id)
     await _run(db_session, run_id)
@@ -1133,7 +1137,7 @@ async def test_use_model_switches_the_used_model_and_rejects_unknown_or_stopped_
 ):
     # 준비
     made = await make_dataset("학습", ROWS)
-    await _connect_jev(db_session)
+    await _connect_decision_model(db_session)
     schedule(monkeypatch, tmp_path, "2,1,3,3")
     run_id = await _start(client, made.dataset.id)
     await _run(db_session, run_id)
@@ -1165,7 +1169,7 @@ async def test_records_can_be_filtered_by_the_used_model_bucket(
         f"{API}/datasets/{made.dataset.id}/records?model_bucket=unsure&limit=200"
     )
 
-    # 확인: 쓰는 모델(#1)이 애매로 둔 문장(Jev 없이 확신한 '엉뚱' 틀림)만
+    # 확인: 쓰는 모델(#1)이 애매로 둔 문장(판정 모델 없이 확신한 '엉뚱' 틀림)만
     body = response.json()
     assert response.status_code == status.HTTP_200_OK
     unsure = await db_session.scalar(

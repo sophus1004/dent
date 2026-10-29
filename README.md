@@ -207,7 +207,7 @@ LLM을 학습시키는 대화 데이터를 다룹니다. 지시만 있는 데이
 | 모델 | 쓰임 | 없으면 |
 |---|---|---|
 | 임베딩 (OpenAI 방식 `/embeddings`, 예: `BAAI/bge-m3`) 또는 내장 | 뜻 분석 · 오답 찾기 · 근접 거르기 | 실행되지만 이 기능만 미룸 |
-| 판정 모델 Jev (TypeSafe AI) 또는 내장 | 문장 라벨 · 질의와 문서 판정 · 응답이 지시를 따르나 · 에이전트 단계 판정 | 실행되지만 판정 없이 동작 |
+| 판정 모델(decision model): 내장, 또는 TypeSafe Jev 같은 `/v1/systemone` 서버 | 문장 라벨 · 질의와 문서 판정 · 응답이 지시를 따르나 · 에이전트 단계 판정 | 실행되지만 판정 없이 동작 |
 | LLM (OpenAI · Anthropic · Google · xAI · vLLM) | 도우미 · 질의 만들기 · 새 문장 · 응답 다시 쓰기 · 사람 판정 다시 보기 · 실패 만들기 | 실행되지만 이 기능만 못 씀 |
 | 학습할 모델 (선택, LLM과 같은 방식, 예: vLLM으로 띄운 모델) | 생성의 비교 만들기: 그 모델이 대화에 그대로 답한 응답으로 선호 쌍을 만듦 | LLM이 대신 씀 |
 
@@ -223,9 +223,10 @@ LLM은 내장하지 않습니다.
 | 역할 | 모델 | 라이선스 | 파일 |
 |---|---|---|---|
 | 임베딩 | [BAAI/bge-m3](https://huggingface.co/BAAI/bge-m3) (dense 1,024차원) | MIT | 약 2.1GB |
-| 판정 (Jev 방식) | [convaiinnovations/laya](https://huggingface.co/convaiinnovations/laya) (체크포인트 3개) | Apache-2.0 | 약 2.2GB |
+| 판정 모델 | [convaiinnovations/laya](https://huggingface.co/convaiinnovations/laya) (체크포인트 3개) | Apache-2.0 | 약 2.2GB |
+| 판정 모델 | [LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2B) (한국어 포함 16개 언어) | LFM Open License v1.0 (연매출 1천만 달러 이상 기업은 상업 사용 불가) | 약 3.9GB |
 
-`uv run dent`를 치면 모델마다 올릴 곳과 파일을 묻습니다. 화살표로 고르고 Enter로 정합니다.
+`uv run dent`를 치면 역할마다 올릴 곳 · 모델(판정 모델은 laya · d1-2B 가운데 하나) · 파일을 묻습니다. 화살표로 고르고 Enter로 정합니다.
 
 ```
 ◆  임베딩 · bge-m3 · 2.1 GB · 올릴 곳
@@ -240,7 +241,9 @@ LLM은 내장하지 않습니다.
   고른 장치가 없거나 메모리가 모자라면 다른 장치로 몰래 바꾸지 않고 실패로 알립니다.
 - **파일:** '받기'는 허깅페이스에서 커밋을 고정해 받고 sha256을 맞춘 뒤 `storage/models/<이름>/`에 파일 그대로 둡니다(허깅페이스 캐시는 쓰지 않습니다).
   '이 PC의 폴더'는 이미 받아 둔 폴더(DENT가 받은 모양이나 허깅페이스 저장소를 그대로 받은 모양)를 sha256으로 확인하고 복사하지 않고 그 자리에서 씁니다.
-- **모델 패키지:** PyTorch · transformers · laya가 없으면 설치를 묻고, 이 PC에 맞는 판(NVIDIA CUDA · AMD ROCm · Apple · CPU)을
+- **모델:** 판정 모델은 laya와 d1-2B 가운데 하나를 고릅니다. 고를 때 라이선스와 그 제한이 함께 보입니다.
+  d1-2B는 받은 모델 코드를 실행해서 돌리므로(transformers의 원격 코드), 다른 모델처럼 커밋을 고정하고 파일마다 sha256을 맞춘 것만 씁니다.
+- **모델 패키지:** PyTorch · torchvision · transformers · laya가 없거나 고정한 판과 다르면 설치를 묻고, 이 PC에 맞는 판(NVIDIA CUDA · AMD ROCm · Apple · CPU)을
   골라 고정한 버전으로 받습니다. DENT의 다른 패키지 버전은 바꾸지 않습니다.
 - **다음에 실행할 때:** 고른 것을 기억해 두어 Enter만 누르면 됩니다. Esc는 남은 질문을 모두 지난번대로 하고 바로 실행합니다.
 
@@ -332,7 +335,7 @@ uv run python -m dent.server --reload                # API 서버만 (개발용)
 uv run python -m dent.worker [--slot 2]              # 작업 실행기만 (개발용, 번호를 주지 않으면 빈 번호)
 ```
 
-테스트는 외부 서버 대신 가짜 응답을 쓰므로 임베딩 · Jev · LLM 없이, DB도 따로 준비하지 않고 돕니다.
+테스트는 외부 서버 대신 가짜 응답을 쓰므로 임베딩 · 판정 모델 · LLM 없이, DB도 따로 준비하지 않고 돕니다.
 API 서버 · 작업 실행기를 따로 띄우면 내장 DB는 실행되지만 종료하지는 않습니다(다음에 실행할 때 그 서버에 그대로 붙습니다).
 
 ```
@@ -342,7 +345,7 @@ src/dent/
 │   ├── classification/   분류: 표 · 진단 · 뜻 분석 · 도우미 · 내보내기 · 내장 예시
 │   ├── retrieval/        검색: 표 · 글 규칙 · 흐름 · 질의 만들기 · 오답 찾기 · 도우미 · 내보내기 · 내장 예시
 │   ├── generation/       생성: 표 · 원본 모양 · 규칙 검사 · 뜻 분석 · 검토 결정 · 다시 쓰기 · 도우미 · 내보내기 · 내장 예시
-│   └── evaluation/       평가: 과제 · 실행 · 판정 · 분석(대조 · Jev 두 순서) · 채점기 검증 · 검토 · 만든 실패 · 도우미 · 내보내기 · 내장 예시
+│   └── evaluation/       평가: 과제 · 실행 · 판정 · 분석(대조 · 판정 모델 두 순서) · 채점기 검증 · 검토 · 만든 실패 · 도우미 · 내보내기 · 내장 예시
 ├── api/              시스템 API, /api/v1 모으기, 예외 → HTTP
 ├── launcher.py       실행 명령 (uv run dent · stop · status · logs)
 ├── supervisor.py     뒤에서 도는 관리 프로세스 (DB · 서버들을 띄우고 지켜보고 종료한다)

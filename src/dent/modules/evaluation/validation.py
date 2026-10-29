@@ -1,7 +1,7 @@
 """채점기 검증 (채점기 검증 탭 · 신뢰도 보고): 채점기를 믿어도 되는지 재는 수.
 
 - 사람과 일치: 과제 성공 판정이 사람 정답과 같은 몫.
-- 순서 뒤집힘: Jev가 선택지 순서를 바꿨을 때 답이 바뀐 몫 (Jev만, 가져온 점수는 다시 물을 수 없다).
+- 순서 뒤집힘: 판정 모델이 선택지 순서를 바꿨을 때 답이 바뀐 몫 (판정 모델만, 가져온 점수는 다시 물을 수 없다).
 - 보정 오차(ECE): 확률을 10칸으로 나눠 칸마다 |평균 확률 − 실제 성공 몫|을 판정 수로 가중 평균한 것.
 - 사람끼리 일치: 평가자 둘 이상이 본 실행에서 판정이 모두 같은 몫 (채점기가 닿을 수 있는 위쪽 끝이다).
 - 질문마다: 단계 질문은 사람 정답에서 끌어낸 단계 정답과 견준다. 성공한 실행의 단계는 모두 '문제 없음',
@@ -82,8 +82,8 @@ async def get_validation(db: AsyncSession, *, dataset_id: int) -> ValidationRead
         db, dataset_id=dataset_id, judge=name, analysis_id=analysis_id
     )
     flip_rate = None
-    if name == Judge.JEV.value and analysis_id is not None:
-        found = problems.jev_verdicts(dataset_id, analysis_id).subquery()
+    if name == Judge.DECISION_MODEL.value and analysis_id is not None:
+        found = problems.decision_model_verdicts(dataset_id, analysis_id).subquery()
         asked, flipped = (
             await db.execute(
                 select(
@@ -96,10 +96,12 @@ async def get_validation(db: AsyncSession, *, dataset_id: int) -> ValidationRead
         ).one()
         flip_rate = int(flipped) / int(asked) if asked else None
     judge_name = IMPORT_JUDGE_NAME
-    if name == Judge.JEV.value:
+    if name == Judge.DECISION_MODEL.value:
         analysis = await problems.done_analysis(db, dataset_id=dataset_id)
-        judge_name = (analysis.checks.get("jev") or {}).get("model") if analysis else None
-        judge_name = judge_name or "Jev"
+        judge_name = (
+            (analysis.checks.get("decision_model") or {}).get("model") if analysis else None
+        )
+        judge_name = judge_name or "판정 모델"
     return ValidationRead(
         judge=name,  # type: ignore[arg-type]
         judge_name=judge_name,
@@ -199,7 +201,7 @@ async def _rater_agreement(db: AsyncSession, *, dataset_id: int) -> float | None
 async def _question_stats(
     db: AsyncSession, *, dataset_id: int, judge: str, analysis_id: int | None
 ) -> list[QuestionStatRead]:
-    """질문마다 채점기 성적. 단계 질문은 Jev만 있다(가져온 점수는 과제 성공뿐)."""
+    """질문마다 채점기 성적. 단계 질문은 판정 모델만 있다(가져온 점수는 과제 성공뿐)."""
     gold = problems.gold_table(dataset_id)
     golds = {
         int(run_id): (str(choice), step, failure)
@@ -231,9 +233,9 @@ async def _question_stats(
             top_tool_count=0,
         )
     )
-    if judge != Judge.JEV.value or analysis_id is None:
+    if judge != Judge.DECISION_MODEL.value or analysis_id is None:
         return stats
-    verdicts = (await db.execute(problems.jev_verdicts(dataset_id, analysis_id))).all()
+    verdicts = (await db.execute(problems.decision_model_verdicts(dataset_id, analysis_id))).all()
     disagreements: dict[str, list[tuple[int, int]]] = {}
     for question in STEP_QUESTIONS:
         mine = [v for v in verdicts if v.question == question.value]

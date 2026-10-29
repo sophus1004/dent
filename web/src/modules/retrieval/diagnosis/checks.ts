@@ -109,7 +109,7 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
   suspect: {
     name: '정답 의심',
     icon: ScanSearch,
-    definition: '정답인데 기준 검색 100위 밖이고 Jev가 아니오라고 한 쌍',
+    definition: '정답인데 기준 검색 100위 밖이고 판정 모델이 아니오라고 한 쌍',
     impact: '학습 신호 흐림',
     fix: '정답 떼기',
   },
@@ -130,7 +130,7 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
   missing: {
     name: '빠진 정답',
     icon: CirclePlus,
-    definition: '판정 없는 상위 문서를 Jev가 답을 담았다고 본 쌍. 오답 찾기 전에 붙인다',
+    definition: '판정 없는 상위 문서를 판정 모델이 답을 담았다고 본 쌍. 오답 찾기 전에 붙인다',
     impact: '오답으로 뽑힘',
     fix: '정답으로 붙이기',
   },
@@ -145,7 +145,7 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
   false_negative: {
     name: '거짓 오답',
     icon: ShieldAlert,
-    definition: '오답인데 정답 유사도의 95%를 넘고 Jev가 답을 담았다고 본 쌍',
+    definition: '오답인데 정답 유사도의 95%를 넘고 판정 모델이 답을 담았다고 본 쌍',
     impact: '정답을 밀어냄',
     fix: '정답으로 · 빼기',
   },
@@ -171,12 +171,12 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
     fix: '오답 찾기',
   },
   // 내보내기 창의 남은 주의 (검사가 아닌 것)
-  teacher_no_jev: {
-    name: '교사 점수 · Jev 미연결',
+  teacher_no_decision_model: {
+    name: '교사 점수 · 판정 모델 미연결',
     icon: Stamp,
-    definition: '교사 점수를 넣으려면 Jev가 있어야 한다',
+    definition: '교사 점수를 넣으려면 판정 모델이 있어야 한다',
     impact: '파일 못 만듦',
-    fix: 'Jev 연결 · 교사 점수 끄기',
+    fix: '판정 모델 연결 · 교사 점수 끄기',
   },
   shared_positive: {
     name: '정답 같이 쓰는 질의',

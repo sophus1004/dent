@@ -59,7 +59,7 @@ export const CHECK_WORDS: Record<CheckKey, CheckWords> = {
   suspect: {
     name: '오라벨 의심',
     icon: ScanSearch,
-    definition: '분류기가 다른 라벨로 봄 · Jev로 한 번 더 확인',
+    definition: '분류기가 다른 라벨로 봄 · 판정 모델로 한 번 더 확인',
     impact: '학습 신호 흐림',
     fix: '라벨 바꾸기',
   },
@@ -175,7 +175,7 @@ export function buildChecks(overview: OverviewRead): Check[] {
 
 /** 뜻 분석 요약으로 뜻 검사 세 줄을 만든다. 심각 → 주의 → 통과 순. */
 export function buildMeaningChecks(checks: MapChecksRead, datasetId: number): Check[] {
-  const { suspects, near_duplicates: near, skews, thresholds, grades, jev } = checks
+  const { suspects, near_duplicates: near, skews, thresholds, grades, decision_model } = checks
   const skewed = skews.filter((skew) => skew.is_skewed)
   const widest = skews.reduce<(typeof skews)[number] | null>(
     (best, skew) => (best === null || skew.largest_share > best.largest_share ? skew : best),
@@ -184,7 +184,7 @@ export function buildMeaningChecks(checks: MapChecksRead, datasetId: number): Ch
   const skewLimit = percentText(thresholds.skew_largest_share)
   const good = percentText(thresholds.suspect_good_rate)
   const warn = percentText(thresholds.suspect_warn_rate)
-  const jevSub = jev.status === 'judged' && suspects.judged ? ` · Jev ${fmt(suspects.confirmed_open)}` : ''
+  const decisionModelSub = decision_model.status === 'judged' && suspects.judged ? ` · 판정 모델 ${fmt(suspects.confirmed_open)}` : ''
   // 쏠린 라벨이 있으면 가장 쏠린 라벨을, 없으면 전체를 지도에서 본다(라벨로 칠해 무리를 눈으로 본다).
   const skewTarget = skewed.length ? skewed.reduce((a, b) => (a.largest_share >= b.largest_share ? a : b)) : null
   const meaningChecks: Check[] = [
@@ -193,7 +193,7 @@ export function buildMeaningChecks(checks: MapChecksRead, datasetId: number): Ch
       grade: grades.suspect,
       value: fmt(suspects.open),
       unit: '건',
-      sub: `${percentText(suspects.open_rate)}${jevSub}`,
+      sub: `${percentText(suspects.open_rate)}${decisionModelSub}`,
       ladder: [
         { grade: 'good', text: `< ${good}` },
         { grade: 'warn', text: `< ${warn}` },

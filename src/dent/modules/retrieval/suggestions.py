@@ -1,4 +1,4 @@
-"""제안(거짓 오답 · 빠진 정답 · 정답 의심) 목록 · 수락 · 유지 · Jev 확인 모두 수락.
+"""제안(거짓 오답 · 빠진 정답 · 정답 의심) 목록 · 수락 · 유지 · 판정 모델 확인 모두 수락.
 
 제안은 다 만든 뜻 분석의 것이다. 수락 전에는 데이터가 바뀌지 않는다.
 수락하면 판정을 바꾼다: 거짓 오답 · 빠진 정답 → 정답(등급 1), 정답 의심 → 판정 떼기(모름). 출처는 사람이다.
@@ -45,7 +45,7 @@ class SuggestionRow:
 
 @dataclass(frozen=True)
 class SuggestionPage:
-    """제안 한 쪽과 종류별 대기 수 · Jev 확인 대기 수."""
+    """제안 한 쪽과 종류별 대기 수 · 판정 모델 확인 대기 수."""
 
     rows: list[SuggestionRow]
     total: int
@@ -62,7 +62,7 @@ async def list_suggestions(
     limit: int,
     offset: int,
 ) -> SuggestionPage:
-    """제안 한 쪽(Jev 확인 → 가까운 것부터). 데이터셋이 없거나 뜻 분석이 없으면 NotFoundError."""
+    """제안 한 쪽(판정 모델 확인 → 가까운 것부터). 데이터셋이 없거나 뜻 분석이 없으면 NotFoundError."""
     analysis_id = await _analysis_id(db, dataset_id=dataset_id)
     base = [
         Suggestion.analysis_id == analysis_id,
@@ -140,7 +140,7 @@ async def keep_suggestion(db: AsyncSession, *, suggestion_id: int) -> int:
 
 
 async def accept_confirmed(db: AsyncSession, *, dataset_id: int) -> int:
-    """Jev가 확인한 대기 제안을 모두 수락한다. 수락한 수를 돌려준다. 뜻 분석이 없으면 NotFoundError."""
+    """판정 모델이 확인한 대기 제안을 모두 수락한다. 수락한 수를 돌려준다. 뜻 분석이 없으면 NotFoundError."""
     analysis_id = await _analysis_id(db, dataset_id=dataset_id)
     confirmed = list(
         await db.scalars(
@@ -211,7 +211,7 @@ async def _apply(db: AsyncSession, *, suggestion: Suggestion, dataset_id: int) -
             dataset_id=dataset_id,
             grade=POSITIVE_MIN_GRADE,
             source=JudgmentSource.HUMAN.value,
-            teacher_score=suggestion.jev_probability,
+            teacher_score=suggestion.decision_model_probability,
             overlap=overlap,
         )
         await db.execute(

@@ -2,7 +2,7 @@
   검토 (#/evaluation/<id>/review?check=<검사>): 진단의 검사 줄 [→]로 들어와 한 검사의 문제를 한 건씩 보고 판정 · 결정한다.
     도구 줄   [← 진단] 검토 · 고칠 것 n건 · 끝 n(이번 검토에서 한 결정)
     왼쪽      고칠 것: 단계(1 시험지 · 2 채점)마다 문제가 남은 검사 · 남은 수(등급 색) · 끝 n. 누르면 그 검사의 큐.
-              기다림: 분석 · Jev · 학습 데이터 · 사람 판정이 있어야 재는 검사(흐림, 까닭)
+              기다림: 분석 · 판정 모델 · 학습 데이터 · 사람 판정이 있어야 재는 검사(흐림, 까닭)
     가운데    실행 검사: 실행 한 건(RunView, 단계마다 판정 칩 · 사람이 틀렸다고 본 단계 빨강) · 응답 단계를 눌러 틀린 단계로 고른다.
               과제 검사: 과제 글 · 겹친 학습 글(방법 · 겹침) · 같은 과제 짝(유사도) · 그 과제의 실행들(사람 정답 · 채점기).
               n / m · #번호 · [←] [→] · 진행 막대(결정한 수 / 큐). 이미 결정했으면 맨 위에 결정 · [되돌리기].
@@ -194,7 +194,7 @@ function optionName(option: Option): string {
   }
   if (option.kind === 'follow') {
     const verdict = followVerdict.value
-    const judge = run.value?.suggest?.judge === 'import' ? '가져온 점수' : 'Jev'
+    const judge = run.value?.suggest?.judge === 'import' ? '가져온 점수' : '판정 모델'
     if (!verdict) return `${judge}를 따름`
     return verdict.outcome === 'success'
       ? `${judge}를 따름 · 성공`
@@ -686,7 +686,7 @@ function changeItemId(change: ChangeRead): string {
                   <b v-if="option.kind === 'later'" class="inline-flex items-center gap-1 font-semibold"><SkipForward class="size-3.5" />나중에</b>
                   <template v-else>
                     <b class="font-semibold" :class="option.kind === 'success' ? 'text-success-ink' : option.kind === 'fail' ? 'text-danger-ink' : ''">{{ optionName(option) }}</b>
-                    <WhoTag :who="option.kind === 'task' ? TASK_ACTION_WORDS[option.action].who : option.kind === 'follow' ? 'jev' : 'human'" />
+                    <WhoTag :who="option.kind === 'task' ? TASK_ACTION_WORDS[option.action].who : option.kind === 'follow' ? 'decision_model' : 'human'" />
                   </template>
                 </span>
                 <small class="mt-0.5 block text-meta text-muted-foreground">

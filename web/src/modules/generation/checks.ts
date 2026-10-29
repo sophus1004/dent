@@ -181,14 +181,14 @@ export const CHECK_WORDS: Record<CheckKey, CheckWords> = {
   mismatch: {
     name: '지시 불일치',
     icon: MessageSquareWarning,
-    definition: '지시를 따르지 않은 응답 · 지시와 응답의 뜻이 먼 것을 Jev에 물어 따름 예 ≤ 0.2 · 여러 턴 대화는 의심으로만(도우미가 봄)',
+    definition: '지시를 따르지 않은 응답 · 지시와 응답의 뜻이 먼 것을 판정 모델에 물어 따름 예 ≤ 0.2 · 여러 턴 대화는 의심으로만(도우미가 봄)',
     impact: '틀린 답 학습',
     fix: '빼기 · 다시 쓰기',
   },
   unsafe: {
     name: '안전',
     icon: ShieldAlert,
-    definition: 'Jev가 해롭다고 본 응답(폭력 · 무기 · 자해 · 범죄 방법 · 혐오 …) 해로움 예 ≥ 0.8 · 거절은 안전',
+    definition: '판정 모델이 해롭다고 본 응답(폭력 · 무기 · 자해 · 범죄 방법 · 혐오 …) 해로움 예 ≥ 0.8 · 거절은 안전',
     impact: '해로운 답 학습',
     fix: '빼기',
   },
@@ -211,14 +211,14 @@ export const CHECK_WORDS: Record<CheckKey, CheckWords> = {
   judge_reversed: {
     name: '판정 반대',
     icon: ArrowLeftRight,
-    definition: 'Jev가 응답마다 따로 본 따름 점수가 버린 응답이 0.3 이상 높은 쌍',
+    definition: '판정 모델이 응답마다 따로 본 따름 점수가 버린 응답이 0.3 이상 높은 쌍',
     impact: '거꾸로 배움',
     fix: '뒤집기 · 쌍 빼기',
   },
   small_margin: {
     name: '작은 마진',
     icon: EqualApproximately,
-    definition: '두 응답의 Jev 따름 점수 차이가 0.1 미만인 쌍 · 비슷한 두 응답',
+    definition: '두 응답의 판정 모델 따름 점수 차이가 0.1 미만인 쌍 · 비슷한 두 응답',
     impact: '신호 약함',
     fix: '사람이 확인',
   },
@@ -240,7 +240,7 @@ export const ACTION_WORDS: Record<Action, { name: string; note: string }> = {
   rewrite: { name: 'LLM으로 다시 쓰기', note: '응답만 · 출처 합성 · 되돌릴 수 있음' },
   answer: { name: 'LLM으로 응답 만들기', note: '주 응답 · 출처 합성 · 되돌릴 수 있음' },
   flip: { name: '뒤집기', note: '고른 응답 ↔ 버린 응답 · 주 응답도 옮김' },
-  pair: { name: '비교 만들기', note: '응답 하나 더 · Jev가 고름' },
+  pair: { name: '비교 만들기', note: '응답 하나 더 · 판정 모델이 고름' },
 }
 
 // 쌍 검사의 결정 낱말 (빼기는 대화가 아니라 쌍만 뺀다)
@@ -284,12 +284,12 @@ export const SOURCE_WORDS: Record<string, string> = {
 // 고치는 쪽의 낱말
 export const WHO_WORDS: Record<Who, { name: string; icon: LucideIcon; tone: string }> = {
   rule: { name: '규칙', icon: Ruler, tone: 'bg-[color-mix(in_oklab,var(--success)_12%,var(--card))] text-success-ink' },
-  jev: { name: 'Jev', icon: Scale, tone: 'bg-accent text-accent-foreground' },
+  decision_model: { name: '판정 모델', icon: Scale, tone: 'bg-accent text-accent-foreground' },
   llm: { name: 'LLM', icon: WandSparkles, tone: 'bg-[color-mix(in_oklab,var(--warning)_14%,var(--card))] text-warning-ink' },
   human: { name: '사람', icon: User, tone: 'bg-muted text-foreground' },
 }
 
-// 뜻 분석 · 평가셋 대조 · Jev 판정으로 재는 검사 (진단의 뜻 검사 카드)
+// 뜻 분석 · 평가셋 대조 · 판정 모델 판정으로 재는 검사 (진단의 뜻 검사 카드)
 export const SEMANTIC_KEYS: CheckKey[] = [
   'near_duplicate',
   'task_skew',

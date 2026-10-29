@@ -85,10 +85,10 @@ class SuspectInfo:
     suggested_name: str
     label_probability: float
     suggested_probability: float
-    # Jev가 고른 라벨 (묻지 않았으면 None)
-    jev_label_id: int | None
-    jev_name: str | None
-    jev_confidence: float | None
+    # 판정 모델이 고른 라벨 (묻지 않았으면 None)
+    decision_model_label_id: int | None
+    decision_model_name: str | None
+    decision_model_confidence: float | None
     is_confirmed: bool
     # 이 문장 · 라벨인 학습 포함 문장
     record_ids: list[int]
@@ -242,9 +242,11 @@ async def open_suspects(db: AsyncSession, *, dataset_id: int) -> list[SuspectInf
                 suggested_name=names.get(suspect.suggested_label_id, "—"),
                 label_probability=suspect.label_probability,
                 suggested_probability=suspect.suggested_probability,
-                jev_label_id=suspect.jev_label_id,
-                jev_name=names.get(suspect.jev_label_id) if suspect.jev_label_id else None,
-                jev_confidence=suspect.jev_confidence,
+                decision_model_label_id=suspect.decision_model_label_id,
+                decision_model_name=names.get(suspect.decision_model_label_id)
+                if suspect.decision_model_label_id
+                else None,
+                decision_model_confidence=suspect.decision_model_confidence,
                 is_confirmed=suspect.is_confirmed,
                 record_ids=record_ids,
             )

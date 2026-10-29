@@ -74,10 +74,12 @@ def _write(folder: Path, files: dict[str, bytes]) -> None:
         path.write_bytes(content)
 
 
-def test_catalog_has_one_model_per_role():
+def test_catalog_models_belong_to_their_role():
     # 확인
-    for role, key in embedded_models.MODEL_OF_ROLE.items():
-        assert embedded_models.CATALOG[key].role is role
+    for role, keys in embedded_models.MODELS_OF_ROLE.items():
+        assert keys
+        for key in keys:
+            assert embedded_models.CATALOG[key].role is role
 
 
 def test_run_choices_read_what_launcher_passed(monkeypatch: pytest.MonkeyPatch):
@@ -88,9 +90,9 @@ def test_run_choices_read_what_launcher_passed(monkeypatch: pytest.MonkeyPatch):
     # 실행
     found = embedded_models.run_choices()
 
-    # 확인: 고르지 않은 역할(Jev)은 없다
+    # 확인: 고르지 않은 역할(판정 모델)은 없다
     assert found == {ConnectionRole.EMBEDDING: choices[0]}
-    assert embedded_models.chosen_model(ConnectionRole.JEV) is None
+    assert embedded_models.chosen_model(ConnectionRole.DECISION_MODEL) is None
 
 
 def test_run_choices_are_empty_when_env_is_broken(monkeypatch: pytest.MonkeyPatch):
@@ -106,18 +108,18 @@ def test_embedded_connection_points_to_model_servers_after_port(monkeypatch: pyt
     settings = Settings(_env_file=None, port=8100)
     choices = [
         ModelChoice(ConnectionRole.EMBEDDING, device="mps"),
-        ModelChoice(ConnectionRole.JEV, device="cpu"),
+        ModelChoice(ConnectionRole.DECISION_MODEL, device="cpu"),
     ]
     monkeypatch.setenv(RUN_ENV, embedded_models.encode_choices(choices))
 
     # 실행
     embedding = embedded_models.embedded_connection(settings, ConnectionRole.EMBEDDING)
-    jev = embedded_models.embedded_connection(settings, ConnectionRole.JEV)
+    decision_model = embedded_models.embedded_connection(settings, ConnectionRole.DECISION_MODEL)
 
     # 확인: 임베딩은 OpenAI 방식이라 /v1, 모델 이름은 외부 서버로 쓰던 이름과 같아 캐시를 그대로 쓴다
-    assert embedding is not None and jev is not None
+    assert embedding is not None and decision_model is not None
     assert (embedding.base_url, embedding.model) == ("http://127.0.0.1:8101/v1", "BAAI/bge-m3")
-    assert (jev.base_url, jev.model) == ("http://127.0.0.1:8102", None)
+    assert (decision_model.base_url, decision_model.model) == ("http://127.0.0.1:8102", None)
     assert embedded_models.embedded_connection(settings, ConnectionRole.LLM) is None
 
 
@@ -126,7 +128,7 @@ def test_save_choices_remembers_off_as_decided(tmp_path: Path):
     settings = _settings(tmp_path)
     decided = {
         ConnectionRole.EMBEDDING: ModelChoice(ConnectionRole.EMBEDDING, device="cuda:0"),
-        ConnectionRole.JEV: None,
+        ConnectionRole.DECISION_MODEL: None,
     }
 
     # 실행
@@ -139,6 +141,22 @@ def test_save_choices_remembers_off_as_decided(tmp_path: Path):
 def test_load_last_choices_is_empty_before_first_choice(tmp_path: Path):
     # 확인
     assert embedded_models.load_last_choices(_settings(tmp_path)) == {}
+
+
+def test_load_last_choices_reads_old_jev_key_as_decision_model(tmp_path: Path):
+    # 준비: 판정 모델이 'jev'라는 이름이던 때 적은 기억
+    settings = _settings(tmp_path)
+    path = settings.embedded_models_path / embedded_models.CHOICES_NAME
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"jev": {"model": "laya", "device": "mps", "folder": None}}))
+
+    # 실행
+    decided = embedded_models.load_last_choices(settings)
+
+    # 확인
+    assert decided == {
+        ConnectionRole.DECISION_MODEL: ModelChoice(ConnectionRole.DECISION_MODEL, device="mps")
+    }
 
 
 def test_download_files_follows_redirect_and_remembers_folder(tmp_path: Path):
@@ -287,6 +305,44 @@ def test_files_ready_is_none_after_file_changes(tmp_path: Path):
 
     # 확인
     assert embedded_models.files_ready(settings, folder, _small_model()) is None
+
+
+def test_parse_choices_reads_model_and_falls_back_for_unknown_model():
+    # 준비
+    raw = json.dumps(
+        {
+            "decision_model": {"model": "d1-2b", "device": "mps", "folder": None},
+            "embedding": {"model": "no-such-model", "device": "cpu", "folder": None},
+        }
+    )
+
+    # 실행
+    found = embedded_models.parse_choices(raw)
+
+    # 확인: 모르는 모델은 그 역할의 처음 자리 모델로 본다
+    assert found[ConnectionRole.DECISION_MODEL].model.key == "d1-2b"
+    assert found[ConnectionRole.EMBEDDING].model.key == "bge-m3"
+
+
+def test_missing_packages_counts_other_version_as_missing(monkeypatch: pytest.MonkeyPatch):
+    # 준비: 깔린 httpx와 다른 판을 고정했다고 한다
+    model = _small_model(packages=("httpx",))
+    monkeypatch.setattr(embedded_models, "MODEL_PACKAGES", ("httpx==0.0.1",))
+
+    # 확인
+    assert embedded_models.missing_packages([model]) == ["httpx"]
+
+
+def test_missing_packages_accepts_pinned_version_with_local_build_tag(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # 준비: GPU판처럼 판 뒤에 붙임(+cu128)이 있어도 같은 판으로 본다
+    model = _small_model(packages=("httpx",))
+    monkeypatch.setattr(embedded_models, "MODEL_PACKAGES", ("httpx==1.2.3",))
+    monkeypatch.setattr(embedded_models.importlib.metadata, "version", lambda _name: "1.2.3+cu128")
+
+    # 확인
+    assert embedded_models.missing_packages([model]) == []
 
 
 def test_missing_packages_lists_each_package_once():

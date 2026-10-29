@@ -357,8 +357,8 @@ function markPositive(item: JudgedQueryRead): void {
             <button type="button" class="min-w-0 flex-1 truncate text-left hover:underline" @click="emit('openQuery', item.query_id)">
               {{ item.text }}
             </button>
-            <span v-if="item.jev_probability !== null" class="shrink-0 font-mono text-meta text-muted-foreground">
-              Jev <b class="font-semibold text-foreground">{{ item.jev_probability.toFixed(2) }}</b>
+            <span v-if="item.decision_model_probability !== null" class="shrink-0 font-mono text-meta text-muted-foreground">
+              판정 모델 <b class="font-semibold text-foreground">{{ item.decision_model_probability.toFixed(2) }}</b>
             </span>
             <Button type="button" variant="outline" size="xs" :disabled="busy !== null" @click="markPositive(item)">
               <LoaderCircle v-if="busy === item.query_id" class="animate-spin" /><Check v-else />정답으로

@@ -301,10 +301,10 @@ def test_resolve_torch_device_accepts_cpu_and_refuses_missing_gpu():
     assert caught.value.message == "모르는 장치입니다 · tpu"
 
 
-def test_jev_checkpoints_follow_folder_layout(tmp_path: Path):
+def test_decision_model_checkpoints_follow_folder_layout(tmp_path: Path):
     # 실행
-    own = model_server.jev_checkpoints(tmp_path, Layout.FILES)
-    repo = model_server.jev_checkpoints(tmp_path, Layout.REPO)
+    own = model_server.decision_model_checkpoints(tmp_path, Layout.FILES)
+    repo = model_server.decision_model_checkpoints(tmp_path, Layout.REPO)
 
     # 확인: 저장소 모양은 english가 맨 위에 있다
     assert own == {
@@ -323,6 +323,83 @@ def test_model_state_has_no_eta_right_after_download_starts():
     # 확인: 처음 몇 초는 속도가 흔들려 남은 시간을 싣지 않는다
     assert state.health()["eta_s"] is None
     assert state.health()["done_bytes"] == 3
+
+
+async def test_decision_app_wraps_system_one_in_the_shared_shape():
+    # 준비: d1의 system_one처럼 질문마다 답 · 확률을 준다
+    asked: list[tuple[Any, dict[str, Any]]] = []
+
+    def decide(state: Any, questions: dict[str, Any]) -> dict[str, Any]:
+        asked.append((state, questions))
+        answer = {
+            "type": "choice",
+            "choice": "yes",
+            "confidence": 0.9,
+            "probabilities": {"yes": 0.9, "no": 0.1},
+        }
+        return {
+            "answers": {name: answer for name in questions},
+            "usage": {"input_tokens": 7, "output_tokens": 0},
+        }
+
+    app = model_server.decision_app(decide, name="d1-2B")
+    transport = httpx.ASGITransport(app=app)
+    question = {
+        "type": "choice",
+        "instructions": "환불 요청인가?",
+        "criteria": {"yes": "예", "no": "아니오"},
+    }
+
+    # 실행
+    async with httpx.AsyncClient(transport=transport, base_url="http://model.test") as client:
+        response = await client.post(
+            "/v1/systemone",
+            json={"state": {"text": "환불해 주세요"}, "questions": {"refund": question}},
+        )
+        wrong = await client.post(
+            "/v1/systemone", json={"model": "laya", "state": "x", "questions": {"q": question}}
+        )
+
+    # 확인: laya · TypeSafe Jev와 같은 모양으로 돌려준다
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {
+        "model": "d1-2B",
+        "answers": {
+            "refund": {
+                "type": "choice",
+                "choice": "yes",
+                "confidence": 0.9,
+                "probabilities": {"yes": 0.9, "no": 0.1},
+            }
+        },
+        "usage": {"input_tokens": 7, "output_tokens": 0},
+    }
+    assert asked == [({"text": "환불해 주세요"}, {"refund": question})]
+    assert wrong.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_decision_app_returns_422_with_reason_when_question_is_wrong():
+    # 준비: d1은 질문 모양이 틀리면 까닭을 담은 ValueError를 낸다
+    def decide(_state: Any, _questions: dict[str, Any]) -> dict[str, Any]:
+        raise ValueError('"type" is one of noul, choice, score')
+
+    app = model_server.decision_app(decide, name="d1-2B")
+    transport = httpx.ASGITransport(app=app)
+
+    # 실행
+    async with httpx.AsyncClient(transport=transport, base_url="http://model.test") as client:
+        response = await client.post(
+            "/v1/systemone", json={"state": "x", "questions": {"q": {"type": "nope"}}}
+        )
+
+    # 확인
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": '"type" is one of noul, choice, score'}
+
+
+def test_every_catalog_model_has_a_loader():
+    # 확인: 고를 수 있는 내장 모델마다 불러오는 함수가 있다
+    assert set(model_server.LOADERS) == set(embedded_models.CATALOG)
 
 
 async def test_embedding_app_returns_vector_per_text_in_order():

@@ -66,10 +66,10 @@ async def run_analysis_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     llm_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
-    """분석 하나를 만든다. transport들은 테스트가 가짜 임베딩 · Jev · LLM을 줄 때만."""
+    """분석 하나를 만든다. transport들은 테스트가 가짜 임베딩 · 판정 모델 · LLM을 줄 때만."""
     analysis_id = int(job.params["analysis_id"])
     try:
         async with get_sessionmaker()() as session:
@@ -78,7 +78,7 @@ async def run_analysis_job(
                 analysis_id=analysis_id,
                 job_id=job.id,
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
                 llm_transport=llm_transport,
             )
     except AppError as error:
@@ -111,11 +111,11 @@ async def run_helper_job(
     job: Job,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """도우미 실행(또는 AI로 고치기) 하나를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
 
-    transport · jev_transport는 테스트가 서버 대신 가짜 응답을 줄 때만.
+    transport · decision_model_transport는 테스트가 서버 대신 가짜 응답을 줄 때만.
     """
     run_id = int(job.params["run_id"])
     resume = job.params.get("resume")
@@ -130,7 +130,7 @@ async def run_helper_job(
                 round_no=int(job.params.get("round", 0)),
                 adds=job.params.get("adds") or None,
                 transport=transport,
-                jev_transport=jev_transport,
+                decision_model_transport=decision_model_transport,
             )
     except Exception:
         # 다시 던지지 않는다. 던지면 작업 실행기가 작업의 문장을 자기 문장으로 덮어쓴다.
@@ -154,7 +154,7 @@ async def run_helper_job(
                     "changed": run.changed,
                     "held": run.held,
                     "llm_tokens": run.llm_tokens,
-                    "jev_calls": run.jev_calls,
+                    "decision_model_calls": run.decision_model_calls,
                 },
             )
         # fail_job은 스스로 커밋하고, 취소 · 끝내기는 부른 쪽이 커밋한다.

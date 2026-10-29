@@ -1,15 +1,15 @@
-"""LLM 도우미 (검색): 진단을 읽고, 스스로 묻고 답하며, 규칙 · Jev · LLM으로 흐름 세 단계를 차례로 고친다. 채팅이 아니다.
+"""LLM 도우미 (검색): 진단을 읽고, 스스로 묻고 답하며, 규칙 · 판정 모델 · LLM으로 흐름 세 단계를 차례로 고친다. 채팅이 아니다.
 
 한 번 실행 (작업 ("retrieval", "helper"))
   0 계획
   1 문서       문서 정리(글자 · 같은 문서 · 반복 구간 제안) → 문서 나누기(허락) → 청크 고르기(질의 안 만듦)
   2 질의       질의 만들기(허락, 허락 전 청크 5개 시험) → 질의 정리(짧은 · 긴 · 중복 · 문맥 의존)
                → 정답 확인(정답 없음 · 판정 충돌 · 정답 의심 · 빠진 정답)
-  3 하드 네거티브  오답 찾기(규칙 · 학습할 모델) → 거짓 오답 확인(Jev 확인 · 정답과 같은 오답)
+  3 하드 네거티브  오답 찾기(규칙 · 학습할 모델) → 거짓 오답 확인(판정 모델 확인 · 정답과 같은 오답)
 단계는 닿은 때 재서 문제가 없으면 건너뛴다. 허락이 필요한 단계에 닿으면 계획을 보이고 멈춰 기다린다(asking).
 사람이 답하면 같은 실행이 새 작업으로 그 단계부터 이어 돈다(허락이면 그 일을 하고, 아니면 건너뛴다).
 train · valid · test는 나누지 않는다(한 덩어리).
-규칙 먼저: 판단이 필요 없는 고치기(StepDef.rules: 글자 정리 · 합치기 · 질의 안 만들 청크 표시 · Jev 확인 받기 …)는
+규칙 먼저: 판단이 필요 없는 고치기(StepDef.rules: 글자 정리 · 합치기 · 질의 안 만들 청크 표시 · 판정 모델 확인 받기 …)는
 LLM이 고르지 않고 단계 처음에 한다. 남은 것이 있고 LLM 몫(goal)이 있을 때만 LLM이 판단 도구로 돈다.
 문: 허락 단계와 다음 흐름 단계에 들어가기 전에 앞 단계들의 검사를 다시 잰다. 심각이 남았으면 막고(남은 문제 카드),
 주의는 허락 카드에 싣는다. 사람이 허락을 거절해 건너뛴 단계의 검사는 세지 않는다(사람이 정한 것이다).
@@ -134,19 +134,19 @@ MAX_RUN_TOKENS = 80_000
 MAX_TURNS_PER_STEP = 8
 MAX_REPLY_TOKENS = 1_500
 
-# 단계 요약에 보이는 보기 수 · Jev 카드의 줄 수 · 바꾼 카드의 보기 수
+# 단계 요약에 보이는 보기 수 · 판정 모델 카드의 줄 수 · 바꾼 카드의 보기 수
 BRIEF_SAMPLE_COUNT = 5
-JEV_TABLE_ROWS = 8
+DECISION_MODEL_TABLE_ROWS = 8
 
-# 정답 찾기: 정답 없는 질의마다 기준 검색 상위 몇 개를 Jev에 묻나 · 한 단계에서 Jev에 묻는 최대 수
+# 정답 찾기: 정답 없는 질의마다 기준 검색 상위 몇 개를 판정 모델에 묻나 · 한 단계에서 판정 모델에 묻는 최대 수
 FIND_POSITIVE_TOP = 3
-MAX_JEV_PER_STEP = 2_000
+MAX_DECISION_MODEL_PER_STEP = 2_000
 
-# Jev가 확인한 제안(빠진 정답 · 정답 의심 · 거짓 오답)을 LLM이 다시 보는 한 단계의 최대 수. 넘는 것은 제안으로 남아
-# 사람 · AI로 고치기가 본다. Jev 하나로 받으면 이름이 비슷한 함정 문서도 정답이 됐다(예시에서 받은 31건 중 20건이 틀림).
+# 판정 모델이 확인한 제안(빠진 정답 · 정답 의심 · 거짓 오답)을 LLM이 다시 보는 한 단계의 최대 수. 넘는 것은 제안으로 남아
+# 사람 · AI로 고치기가 본다. 판정 모델 하나로 받으면 이름이 비슷한 함정 문서도 정답이 됐다(예시에서 받은 31건 중 20건이 틀림).
 MAX_LLM_CONFIRM = 300
 
-# 거짓 오답: Jev 예가 이 값 이상이고 확인(0.8) 아래면 답의 일부만 담은 것으로 보고 오답에서 뺀다(정답으로 올리지 않음).
+# 거짓 오답: 판정 모델 예가 이 값 이상이고 확인(0.8) 아래면 답의 일부만 담은 것으로 보고 오답에서 뺀다(정답으로 올리지 않음).
 # 이 값 아래는 진짜 하드 오답으로 남긴다.
 PARTIAL_ANSWER_PROBABILITY = 0.5
 
@@ -167,9 +167,9 @@ SYSTEM_BASE = """너는 검색(임베딩) 학습 데이터 도구 DENT의 도우
 말하기: 도구를 부를 때마다 say에 스스로 묻고 답한 짧은 한국어를 쓴다. 물음은 한 줄로 '?'로 끝내고, 답은 한두 줄.
   존댓말 없이 짧게. 예: "정답이 맞을까?\\n문서가 질의의 답을 담았다. 정답으로 둔다."
 원칙:
-- 규칙으로 되는 일은 규칙 도구로 한 번에 한다. (질의, 문서) 판정은 Jev에 맡긴다.
-- Jev가 애매하다는 것은 근거가 없다는 뜻이 아니다: 질의 · 문서의 내용으로 판단이 분명하면 네가 정한다.
-  둘 다 말이 될 만큼 애매할 때만 hold로 사람에게 넘긴다(Jev 점수가 낮다는 것만으로는 넘기지 않는다).
+- 규칙으로 되는 일은 규칙 도구로 한 번에 한다. (질의, 문서) 판정은 판정 모델에 맡긴다.
+- 판정 모델이 애매하다는 것은 근거가 없다는 뜻이 아니다: 질의 · 문서의 내용으로 판단이 분명하면 네가 정한다.
+  둘 다 말이 될 만큼 애매할 때만 hold로 사람에게 넘긴다(판정 모델 점수가 낮다는 것만으로는 넘기지 않는다).
 - 영구 삭제는 없다. 할 수 있는 일은 학습에서 빼기 · 휴지통 · 판정 바꾸기 · 글 고치기 · 보류뿐이다.
 - 도구 결과의 수를 보고 판단하고, 같은 도구를 되풀이하지 않는다. 단계를 다 하면 finish_step을 부른다."""
 
@@ -252,7 +252,7 @@ STEPS: tuple[StepDef, ...] = (
         "정답 확인",
         2,
         ("no_positive", "conflict", "suspect", "missing"),
-        "Jev로 판정 충돌을 정하고 정답을 찾고 Jev가 확인한 제안을 받았다. "
+        "판정 모델로 판정 충돌을 정하고 정답을 찾고 판정 모델이 확인한 제안을 받았다. "
         "정답을 끝내 못 찾은 질의는 exclude_no_positive로 빼거나, 근거가 없으면 hold한다.",
         rules=(
             "resolve_conflicts",
@@ -262,7 +262,7 @@ STEPS: tuple[StepDef, ...] = (
         ),
         needs_analysis=True,
         rule_say=(
-            "정답이 맞나?\n판정 충돌과 정답 없는 질의는 Jev에 묻고, 빠진 정답 · 정답 의심은 Jev가 확인한 것만 받는다. "
+            "정답이 맞나?\n판정 충돌과 정답 없는 질의는 판정 모델에 묻고, 빠진 정답 · 정답 의심은 판정 모델이 확인한 것만 받는다. "
             "오답 찾기 전에 빠진 정답부터 붙인다."
         ),
     ),
@@ -280,7 +280,7 @@ STEPS: tuple[StepDef, ...] = (
         ),
         needs_analysis=True,
         rule_say=(
-            "오답이 사실 정답은 아닌가?\nJev 예 ≥ 0.8은 정답으로, 0.5~0.8은 오답에서 떼고, 0.5 아래는 하드 오답으로 둔다. "
+            "오답이 사실 정답은 아닌가?\nDecisionModel 예 ≥ 0.8은 정답으로, 0.5~0.8은 오답에서 떼고, 0.5 아래는 하드 오답으로 둔다. "
             "정답과 같은 묶음의 오답도 뗀다."
         ),
     ),
@@ -483,7 +483,7 @@ def _overlap_word(overlap: int) -> str:
 
 @dataclass
 class StepState:
-    """단계 하나를 도는 동안의 것: 보인 보기 · 사실(바꿈 · 보류 · Jev · LLM)."""
+    """단계 하나를 도는 동안의 것: 보인 보기 · 사실(바꿈 · 보류 · 판정 모델 · LLM)."""
 
     def_: StepDef
     samples: dict[str, Sample] = field(default_factory=dict)
@@ -511,18 +511,18 @@ class Helper(Agent):
         *,
         run: HelperRun,
         llm_connection: Connection,
-        jev_connection: Connection | None,
+        decision_model_connection: Connection | None,
         transport: httpx.AsyncBaseTransport | None,
-        jev_transport: httpx.AsyncBaseTransport | None,
+        decision_model_transport: httpx.AsyncBaseTransport | None,
         embedding_transport: httpx.AsyncBaseTransport | None,
     ) -> None:
         super().__init__(
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
         )
         self.job_id = run.job_id
         self.embedding_transport = embedding_transport
@@ -637,9 +637,9 @@ class Helper(Agent):
         fixing = helper_fixes.Fixing(
             agent=self,
             llm_connection=self.llm_connection,
-            jev_connection=self.jev_connection,
+            decision_model_connection=self.decision_model_connection,
             transport=self.transport,
-            jev_transport=self.jev_transport,
+            decision_model_transport=self.decision_model_transport,
             embedding_transport=self.embedding_transport,
             job_id=self.job_id,
         )
@@ -779,7 +779,7 @@ class Helper(Agent):
             "진단:\n"
             + ("\n".join(lines) if lines else "- 고칠 문제 없음")
             + f"\n모양: {self.shape.value if self.shape else '—'}"
-            + f"\nJev: {'연결됨' if self.jev_connection else '미연결'}"
+            + f"\nDecisionModel: {'연결됨' if self.decision_model_connection else '미연결'}"
             + "\n흐름 순서대로 고친다. 허락이 필요한 단계(문서 나누기 · 질의 만들기)는 계획을 보이고 기다린다."
             + "\nplan 도구로 한 번, 무엇부터 왜 고칠지 say로 말한다."
         )
@@ -947,8 +947,8 @@ class Helper(Agent):
                         f"질문형 {plan.question_share}% · 검색어형 {100 - plan.question_share}%"
                     ),
                 ],
-                ["거르기", "되찾기 10위 · Jev ≥ 0.8 · 같은 질의 · 문맥 의존 · 쉬운 쌍 상한"],
-                ["정답 더하기", "원 청크보다 위 · Jev ≥ 0.8"],
+                ["거르기", "되찾기 10위 · 판정 모델 ≥ 0.8 · 같은 질의 · 문맥 의존 · 쉬운 쌍 상한"],
+                ["정답 더하기", "원 청크보다 위 · 판정 모델 ≥ 0.8"],
                 [
                     "시험",
                     f"청크 {trial.documents} → 통과 {trial.outcome.added} / {trial.made}"
@@ -1004,10 +1004,13 @@ class Helper(Agent):
             dry_run=True,
             transport=self.transport,
             embedding_transport=self.embedding_transport,
-            jev_transport=self.jev_transport,
+            decision_model_transport=self.decision_model_transport,
         )
         await helper_service.add_usage(
-            self.db, run_id=self.run_id, llm_tokens=outcome.tokens, jev_calls=outcome.jev_calls
+            self.db,
+            run_id=self.run_id,
+            llm_tokens=outcome.tokens,
+            decision_model_calls=outcome.decision_model_calls,
         )
         self.tokens += outcome.tokens
         await self._emit_generated(outcome, meta="시험")
@@ -1032,7 +1035,7 @@ class Helper(Agent):
                         "to": "통과" if passed else "거름",
                         "why": reason or "통과",
                     }
-                    for text, source, passed, reason in outcome.samples[:JEV_TABLE_ROWS]
+                    for text, source, passed, reason in outcome.samples[:DECISION_MODEL_TABLE_ROWS]
                 ],
             },
         )
@@ -1081,10 +1084,13 @@ class Helper(Agent):
                 is_canceled=canceled,
                 transport=self.transport,
                 embedding_transport=self.embedding_transport,
-                jev_transport=self.jev_transport,
+                decision_model_transport=self.decision_model_transport,
             )
             await helper_service.add_usage(
-                self.db, run_id=self.run_id, llm_tokens=outcome.tokens, jev_calls=outcome.jev_calls
+                self.db,
+                run_id=self.run_id,
+                llm_tokens=outcome.tokens,
+                decision_model_calls=outcome.decision_model_calls,
             )
             self.tokens += outcome.tokens
             await self._emit_generated(outcome, meta="질의 만들기")
@@ -1096,7 +1102,7 @@ class Helper(Agent):
                 samples=[text for text, _source, passed, _reason in outcome.samples if passed],
             )
             state.facts["llm"] += outcome.tokens
-            state.facts["jev"] += outcome.jev_calls
+            state.facts["decision_model"] += outcome.decision_model_calls
         await self._finish_step(step, state, before, started)
 
     # ----- 3 오답 찾기 -----
@@ -1117,7 +1123,7 @@ class Helper(Agent):
             )
         await self.say(
             f"오답을 어디서 고를까?\n학습할 모델로 {rank_from}~{rank_to}위에서 가까운 것부터 질의마다 {pool}개까지 모으고, "
-            "정답만큼 가까운 것 · 정답의 중복 묶음 · Jev가 답이라 한 것은 뺀다."
+            "정답만큼 가까운 것 · 정답의 중복 묶음 · 판정 모델이 답이라 한 것은 뺀다."
         )
         log = edits.ChangeLog()
 
@@ -1132,7 +1138,7 @@ class Helper(Agent):
                 log=log,
                 is_canceled=canceled,
                 transport=self.embedding_transport,
-                jev_transport=self.jev_transport,
+                decision_model_transport=self.decision_model_transport,
             )
         except InvalidInputError as error:
             await self.notice(error.message, tone="warn")
@@ -1143,11 +1149,11 @@ class Helper(Agent):
             state,
             log,
             action="오답 붙이기",
-            tool=f"질의 {result.queries:,} · Jev가 뺀 {result.jev_rejected:,} · 모자람 {result.lacking:,}",
+            tool=f"질의 {result.queries:,} · 판정 모델이 뺀 {result.decision_model_rejected:,} · 모자람 {result.lacking:,}",
             samples=[],
         )
         state.facts["rule"] = 1
-        state.facts["jev"] += result.jev_rejected
+        state.facts["decision_model"] += result.decision_model_rejected
         if result.added == 0:
             await self.notice(
                 f"오답 0 · {result.rank_from}~{result.rank_to}위에 고를 문서 없음 · 코퍼스를 늘리거나 범위를 바꿈",
@@ -1221,7 +1227,9 @@ class Helper(Agent):
                     f" · 앞 {repeat.head_count:,} · 뒤 {repeat.tail_count:,} · 제안 {repeat.suggestion}"
                     f" · 보기: {samples}"
                 )
-        lines.append(f"Jev: {'연결됨' if self.jev_connection else '미연결 (Jev 도구는 hold로)'}")
+        lines.append(
+            f"판정 모델: {'연결됨' if self.decision_model_connection else '미연결 (판정 모델 도구는 hold로)'}"
+        )
         return "\n".join(lines)
 
     def _tools_for(self, state: StepState) -> Tools:
@@ -1390,20 +1398,20 @@ class Helper(Agent):
 
         rule(
             "accept_missing_positives",
-            "Jev가 확인하고 LLM도 정답이라 본 빠진 정답 제안을 정답으로 붙인다.",
+            "판정 모델이 확인하고 LLM도 정답이라 본 빠진 정답 제안을 정답으로 붙인다.",
             "정답 붙이기",
             accept_confirmed(SuggestionKind.MISSING_POSITIVE),
         )
         rule(
             "accept_suspect_positives",
-            "Jev가 확인하고 LLM도 답이 아니라 본 정답 의심 제안의 정답을 뗀다.",
+            "판정 모델이 확인하고 LLM도 답이 아니라 본 정답 의심 제안의 정답을 뗀다.",
             "정답 떼기",
             accept_confirmed(SuggestionKind.SUSPECT_POSITIVE),
         )
 
         async def resolve_conflicts(_args: dict[str, Any], _tokens: int) -> dict[str, Any]:
-            if self.jev_connection is None:
-                return {"오류": "Jev 미연결"}
+            if self.decision_model_connection is None:
+                return {"오류": "판정 모델 미연결"}
             conflicts = list(
                 (
                     await db.execute(
@@ -1416,21 +1424,21 @@ class Helper(Agent):
                             QUERY_ACTIVE,
                             DOCUMENT_ACTIVE,
                         )
-                        .limit(MAX_JEV_PER_STEP)
+                        .limit(MAX_DECISION_MODEL_PER_STEP)
                     )
                 ).tuples()
             )
             log = edits.ChangeLog()
             rows = []
             held = 0
-            # Jev가 확신한 것도 LLM이 같은 답일 때만 바꾼다(정답을 바꾸는 판단을 Jev 하나로 하지 않는다).
+            # 판정 모델이 확신한 것도 LLM이 같은 답일 때만 바꾼다(정답을 바꾸는 판단을 판정 모델 하나로 하지 않는다).
             sure: list[tuple[int, str, str]] = []
             verdicts: dict[int, tuple[Judgment, float, str]] = {}
             for index, (judgment, query_text, document_text) in enumerate(conflicts):
-                probability = await self._ask_jev(state, query_text, document_text)
+                probability = await self._ask_decision_model(state, query_text, document_text)
                 if probability is None:
                     continue
-                answer = helper_fixes.jev_answer(probability)
+                answer = helper_fixes.decision_model_answer(probability)
                 if answer is None:
                     held += 1
                 else:
@@ -1455,7 +1463,7 @@ class Helper(Agent):
                     log=log,
                 )
             for index, (_judgment, query_text, document_text) in enumerate(conflicts):
-                if len(rows) >= JEV_TABLE_ROWS or index not in verdicts:
+                if len(rows) >= DECISION_MODEL_TABLE_ROWS or index not in verdicts:
                     continue
                 probability = verdicts[index][1]
                 rows.append(
@@ -1468,7 +1476,7 @@ class Helper(Agent):
                     }
                 )
             await self.emit(
-                HelperEventKind.JEV,
+                HelperEventKind.DECISION_MODEL,
                 {"meta": f"판정 충돌 {len(conflicts)} · 보류 {held}", "rows": rows, "more": ""},
             )
             await db.flush()
@@ -1483,7 +1491,7 @@ class Helper(Agent):
         tools["resolve_conflicts"] = (
             agent_tool(
                 "resolve_conflicts",
-                "판정 충돌 쌍을 Jev로 정답 · 오답으로 정한다(LLM이 같은 답일 때만, 엇갈리면 보류).",
+                "판정 충돌 쌍을 판정 모델로 정답 · 오답으로 정한다(LLM이 같은 답일 때만, 엇갈리면 보류).",
                 {},
                 [],
             ),
@@ -1494,8 +1502,8 @@ class Helper(Agent):
             analysis = await retrieval_service.latest_done_analysis(db, dataset_id=dataset_id)
             if analysis is None:
                 return {"오류": NO_ANALYSIS_TOOL_MESSAGE}
-            if self.jev_connection is None:
-                return {"오류": "Jev 미연결"}
+            if self.decision_model_connection is None:
+                return {"오류": "판정 모델 미연결"}
             queries = list(
                 (
                     await db.execute(
@@ -1506,14 +1514,14 @@ class Helper(Agent):
                             ~problems.positive_exists(),
                         )
                         .order_by(Query.id)
-                        .limit(MAX_JEV_PER_STEP // FIND_POSITIVE_TOP)
+                        .limit(MAX_DECISION_MODEL_PER_STEP // FIND_POSITIVE_TOP)
                     )
                 ).tuples()
             )
             log = edits.ChangeLog()
             rows = []
             found = 0
-            # Jev가 고른 문서도 LLM이 예일 때만 정답으로 붙인다(Jev 하나로 정답을 새로 붙이지 않는다).
+            # 판정 모델이 고른 문서도 LLM이 예일 때만 정답으로 붙인다(판정 모델 하나로 정답을 새로 붙이지 않는다).
             picks: list[tuple[int, str, str]] = []
             picked: dict[int, tuple[int, int, float]] = {}
             for query_id, query_text in queries:
@@ -1531,7 +1539,7 @@ class Helper(Agent):
                     )
                 ).tuples()
                 for document_id, document_text in ranked:
-                    probability = await self._ask_jev(state, query_text, document_text)
+                    probability = await self._ask_decision_model(state, query_text, document_text)
                     if probability is not None and probability >= judging.CONFIRM_PROBABILITY:
                         key = len(picks)
                         picks.append((key, query_text, document_text))
@@ -1552,7 +1560,7 @@ class Helper(Agent):
                         log=log,
                     )
                     found += 1
-                if len(rows) < JEV_TABLE_ROWS:
+                if len(rows) < DECISION_MODEL_TABLE_ROWS:
                     rows.append(
                         {
                             "text": query_text,
@@ -1563,7 +1571,7 @@ class Helper(Agent):
                         }
                     )
             await self.emit(
-                HelperEventKind.JEV,
+                HelperEventKind.DECISION_MODEL,
                 {"meta": f"정답 없는 질의 {len(queries)} · 찾음 {found}", "rows": rows, "more": ""},
             )
             await db.flush()
@@ -1573,7 +1581,7 @@ class Helper(Agent):
         tools["find_positives"] = (
             agent_tool(
                 "find_positives",
-                "정답 없는 질의의 기준 검색 상위 문서를 Jev에 물어 정답을 붙인다(LLM도 예일 때만).",
+                "정답 없는 질의의 기준 검색 상위 문서를 판정 모델에 물어 정답을 붙인다(LLM도 예일 때만).",
                 {},
                 [],
             ),
@@ -1601,9 +1609,9 @@ class Helper(Agent):
             if analysis is None:
                 return []
             band = (
-                Suggestion.jev_probability >= PARTIAL_ANSWER_PROBABILITY
+                Suggestion.decision_model_probability >= PARTIAL_ANSWER_PROBABILITY
                 if partial
-                else Suggestion.jev_probability < PARTIAL_ANSWER_PROBABILITY
+                else Suggestion.decision_model_probability < PARTIAL_ANSWER_PROBABILITY
             )
             return list(
                 await db.scalars(
@@ -1637,7 +1645,7 @@ class Helper(Agent):
         tools["keep_hard_negatives"] = (
             agent_tool(
                 "keep_hard_negatives",
-                "Jev 예 0.5 아래인 거짓 오답 제안을 하드 오답으로 남긴다(유지).",
+                "판정 모델 예 0.5 아래인 거짓 오답 제안을 하드 오답으로 남긴다(유지).",
                 {},
                 [],
             ),
@@ -1646,13 +1654,13 @@ class Helper(Agent):
 
         rule(
             "accept_false_negatives",
-            "Jev가 확인하고 LLM도 정답이라 본 거짓 오답을 정답으로 바꾼다.",
+            "판정 모델이 확인하고 LLM도 정답이라 본 거짓 오답을 정답으로 바꾼다.",
             "정답 붙이기",
             accept_false_negatives,
         )
         rule(
             "drop_false_negatives",
-            "답의 일부만 담은 거짓 오답(Jev 예 0.5~0.8)을 오답에서 뗀다.",
+            "답의 일부만 담은 거짓 오답(판정 모델 예 0.5~0.8)을 오답에서 뗀다.",
             "오답 떼기",
             drop_false_negatives,
         )
@@ -1666,9 +1674,9 @@ class Helper(Agent):
     async def _accept_agreed(
         self, state: StepState, kind: SuggestionKind, log: edits.ChangeLog
     ) -> int:
-        """Jev가 확인한 제안 가운데 LLM도 같은 답인 것만 받는다(빠진 정답 · 거짓 오답 → 정답, 정답 의심 → 떼기).
+        """판정 모델이 확인한 제안 가운데 LLM도 같은 답인 것만 받는다(빠진 정답 · 거짓 오답 → 정답, 정답 의심 → 떼기).
 
-        정답을 바꾸는 판단을 Jev 하나로 하지 않는다. LLM에는 질의와 문서만 보이고 Jev 점수는 보이지 않는다.
+        정답을 바꾸는 판단을 판정 모델 하나로 하지 않는다. LLM에는 질의와 문서만 보이고 판정 모델 점수는 보이지 않는다.
         엇갈리거나 모르는 것은 제안으로 남겨(보류) 사람 · AI로 고치기가 본다. 받은 수.
         """
         analysis = await retrieval_service.latest_done_analysis(self.db, dataset_id=self.dataset_id)
@@ -1752,20 +1760,25 @@ class Helper(Agent):
             finish,
         )
 
-    async def _ask_jev(self, state: StepState, query: str, document: str) -> float | None:
-        """Jev에 한 번 묻고 쓴 수를 센다. 실패하면 Jev 없이 이어 간다."""
-        if self.jev_connection is None:
+    async def _ask_decision_model(
+        self, state: StepState, query: str, document: str
+    ) -> float | None:
+        """판정 모델에 한 번 묻고 쓴 수를 센다. 실패하면 판정 모델 없이 이어 간다."""
+        if self.decision_model_connection is None:
             return None
         try:
             probability = await judging.ask_contains(
-                self.jev_connection, query=query, document=document, transport=self.jev_transport
+                self.decision_model_connection,
+                query=query,
+                document=document,
+                transport=self.decision_model_transport,
             )
         except ExternalServiceError as error:
             await self.notice(error.message, tone="warn")
-            self.jev_connection = None
+            self.decision_model_connection = None
             return None
-        await helper_service.add_usage(self.db, run_id=self.run_id, jev_calls=1)
-        state.facts["jev"] += 1
+        await helper_service.add_usage(self.db, run_id=self.run_id, decision_model_calls=1)
+        state.facts["decision_model"] += 1
         return probability
 
 
@@ -1804,7 +1817,7 @@ async def run_helper(
     round_no: int = 0,
     waited_fix: bool = False,
     transport: httpx.AsyncBaseTransport | None = None,
-    jev_transport: httpx.AsyncBaseTransport | None = None,
+    decision_model_transport: httpx.AsyncBaseTransport | None = None,
     embedding_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """실행 한 번(또는 허락 뒤 · 분석 뒤 이어 돌기 · AI로 고치기)을 끝까지 돈다.
@@ -1818,14 +1831,16 @@ async def run_helper(
         llm_connection = await connections.get_connection(db, role=ConnectionRole.LLM)
         if llm_connection is None or llm_connection.model is None:
             raise ExternalServiceError(LLM_NOT_CONNECTED_MESSAGE)
-        jev_connection = await connections.get_connection(db, role=ConnectionRole.JEV)
+        decision_model_connection = await connections.get_connection(
+            db, role=ConnectionRole.DECISION_MODEL
+        )
         helper = Helper(
             db,
             run=run,
             llm_connection=llm_connection,
-            jev_connection=jev_connection,
+            decision_model_connection=decision_model_connection,
             transport=transport,
-            jev_transport=jev_transport,
+            decision_model_transport=decision_model_transport,
             embedding_transport=embedding_transport,
         )
         await helper.run(

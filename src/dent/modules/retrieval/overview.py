@@ -461,7 +461,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
                     ),
                     value=f"{suspect:,}",
                     unit="건",
-                    sub=f"{_percent(suspect_rate)}% · 멀고 Jev 아니오",
+                    sub=f"{_percent(suspect_rate)}% · 멀고 판정 모델 아니오",
                     ladder=_rate_ladder(SUSPECT_GOOD_BELOW, SUSPECT_WARN_BELOW),
                     target="suggestions",
                     problem="suspect_positive",
@@ -519,7 +519,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
                     grade="good" if missing == 0 else "warn",
                     value=f"{missing:,}",
                     unit="질의",
-                    sub="판정 없음 · Jev 예 · 오답 찾기 전에",
+                    sub="판정 없음 · 판정 모델 예 · 오답 찾기 전에",
                     ladder=_count_ladder(),
                     target="suggestions",
                     problem="missing_positive",
@@ -552,7 +552,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
                     grade=grade,
                     value=f"{false_negatives:,}",
                     unit="질의",
-                    sub=f"정답만큼 가까운 오답 · Jev 확인 {confirmed_false:,}",
+                    sub=f"정답만큼 가까운 오답 · 판정 모델 확인 {confirmed_false:,}",
                     ladder=_count_ladder(bad=True),
                     target="suggestions",
                     problem="false_negative",
@@ -764,7 +764,7 @@ def _flow(
             return FlowItemRead(
                 key=key,
                 state="done" if teacher else "skip",
-                text=f"Jev 점수 {teacher:,}" if teacher else "선택",
+                text=f"판정 모델 점수 {teacher:,}" if teacher else "선택",
             )
         if key == "dist":
             return FlowItemRead(key=key, state="done", text="유형 · 주제")

@@ -1,5 +1,5 @@
 <!--
-  고치는 쪽 태그 한 개: 규칙(초록) · Jev(보라) · LLM(호박) · 사람(회색). 검토의 결정 · 결정 기록이 쓴다.
+  고치는 쪽 태그 한 개: 규칙(초록) · 판정 모델(보라) · LLM(호박) · 사람(회색). 검토의 결정 · 결정 기록이 쓴다.
 -->
 <script setup lang="ts">
 import { WHO_WORDS } from '@/modules/generation/checks'

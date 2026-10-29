@@ -36,10 +36,10 @@ def test_new_connection_requires_model_for_embedding():
     assert "모델 이름" in caught.value.message
 
 
-def test_new_connection_keeps_empty_jev_model_as_auto():
+def test_new_connection_keeps_empty_decision_model_name_as_auto():
     # 실행
     connection = connections_service.new_connection(
-        role=ConnectionRole.JEV, base_url="http://127.0.0.1:8010", model=""
+        role=ConnectionRole.DECISION_MODEL, base_url="http://127.0.0.1:8010", model=""
     )
 
     # 확인
@@ -48,7 +48,9 @@ def test_new_connection_keeps_empty_jev_model_as_auto():
 
 async def test_get_connection_returns_none_when_not_saved(db_session):
     # 실행
-    connection = await connections_service.get_connection(db_session, role=ConnectionRole.JEV)
+    connection = await connections_service.get_connection(
+        db_session, role=ConnectionRole.DECISION_MODEL
+    )
 
     # 확인
     assert connection is None
@@ -57,31 +59,42 @@ async def test_get_connection_returns_none_when_not_saved(db_session):
 async def test_save_connection_creates_then_updates_one_row_per_role(db_session):
     # 준비
     await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url="http://127.0.0.1:8010/", model=None
+        db_session,
+        role=ConnectionRole.DECISION_MODEL,
+        base_url="http://127.0.0.1:8010/",
+        model=None,
     )
 
     # 실행
     saved = await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url="https://jev.example", model="english"
+        db_session,
+        role=ConnectionRole.DECISION_MODEL,
+        base_url="https://decision_model.example",
+        model="english",
     )
 
     # 확인
     rows = await connections_service.list_connections(db_session)
-    assert (saved.base_url, saved.model) == ("https://jev.example", "english")
-    assert [(row.role, row.base_url) for row in rows] == [("jev", "https://jev.example")]
+    assert (saved.base_url, saved.model) == ("https://decision_model.example", "english")
+    assert [(row.role, row.base_url) for row in rows] == [
+        ("decision_model", "https://decision_model.example")
+    ]
 
 
 async def test_delete_connection_removes_saved_connection(db_session):
     # 준비
     await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url="http://127.0.0.1:8010", model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url="http://127.0.0.1:8010", model=None
     )
 
     # 실행
-    await connections_service.delete_connection(db_session, role=ConnectionRole.JEV)
+    await connections_service.delete_connection(db_session, role=ConnectionRole.DECISION_MODEL)
 
     # 확인
-    assert await connections_service.get_connection(db_session, role=ConnectionRole.JEV) is None
+    assert (
+        await connections_service.get_connection(db_session, role=ConnectionRole.DECISION_MODEL)
+        is None
+    )
 
 
 async def test_delete_connection_fails_when_nothing_is_saved(db_session):
@@ -130,9 +143,9 @@ async def test_list_connections_puts_embedded_servers_in_place_of_saved_rows(
 ):
     # 준비
     await connections_service.save_connection(
-        db_session, role=ConnectionRole.JEV, base_url="http://127.0.0.1:8010", model=None
+        db_session, role=ConnectionRole.DECISION_MODEL, base_url="http://127.0.0.1:8010", model=None
     )
-    choose_embedded_models(embedding="bge-m3", jev="laya")
+    choose_embedded_models(embedding="bge-m3", decision_model="laya")
 
     # 실행
     rows = await connections_service.list_connections(db_session)
@@ -140,7 +153,7 @@ async def test_list_connections_puts_embedded_servers_in_place_of_saved_rows(
     # 확인
     assert [(row.role, row.base_url) for row in rows] == [
         ("embedding", "http://127.0.0.1:8001/v1"),
-        ("jev", "http://127.0.0.1:8002"),
+        ("decision_model", "http://127.0.0.1:8002"),
     ]
 
 
@@ -148,12 +161,15 @@ async def test_save_connection_fails_when_role_uses_embedded_model(
     db_session, choose_embedded_models
 ):
     # 준비
-    choose_embedded_models(jev="laya")
+    choose_embedded_models(decision_model="laya")
 
     # 실행
     with pytest.raises(ConflictError) as caught:
         await connections_service.save_connection(
-            db_session, role=ConnectionRole.JEV, base_url="http://127.0.0.1:8010", model=None
+            db_session,
+            role=ConnectionRole.DECISION_MODEL,
+            base_url="http://127.0.0.1:8010",
+            model=None,
         )
 
     # 확인

@@ -50,10 +50,7 @@ from dent.system.checks import ALEMBIC_INI
 from dent.system.config import DEFAULT_PORT, LOOPBACK_HOST, PROJECT_ROOT, Settings, get_settings
 from dent.system.devices import Device
 from dent.system.embedded_models import (
-    CATALOG,
-    MODEL_OF_ROLE,
     ROLE_LABELS,
-    EmbeddedModel,
     ModelChoice,
     ServerPhase,
     ServerState,
@@ -119,10 +116,13 @@ MAX_RESTARTS = 3
 
 # 내장 모델 서버 프로세스의 모듈, 로그 이름(자식의 줄 앞 이름), 로그 파일 이름
 MODEL_SERVER_MODULE = "dent.model_server"
-MODEL_LOG_LABELS = {ConnectionRole.EMBEDDING: "임베딩 모델", ConnectionRole.JEV: "Jev 모델"}
+MODEL_LOG_LABELS = {
+    ConnectionRole.EMBEDDING: "임베딩 모델",
+    ConnectionRole.DECISION_MODEL: "판정 모델",
+}
 MODEL_LOG_FILES = {
     ConnectionRole.EMBEDDING: "model-embedding.log",
-    ConnectionRole.JEV: "model-jev.log",
+    ConnectionRole.DECISION_MODEL: "model-decision-model.log",
 }
 
 # 모델 서버를 종료하라고 한 뒤 기다리는 최대 시간(초). 서버의 정리 시간(5초)보다 길게.
@@ -961,7 +961,7 @@ def print_ready(
     worker_value = worker_detail.removeprefix("실행 중 ").replace("대기 작업", "대기")
     term.done("작업 실행기", worker_value, rail=False)
     waiting = False
-    for role in (ConnectionRole.EMBEDDING, ConnectionRole.JEV, ConnectionRole.LLM):
+    for role in (ConnectionRole.EMBEDDING, ConnectionRole.DECISION_MODEL, ConnectionRole.LLM):
         name = ROLE_LABELS.get(role, "LLM")
         if role in models.choices:
             phase = models.reported.get(role, (None, 0))[0]
@@ -1227,11 +1227,6 @@ def _stop(
             )
     if pool is not None:
         pool.spawned.clear()
-
-
-def model_of(role: ConnectionRole) -> EmbeddedModel:
-    """역할의 내장 모델."""
-    return CATALOG[MODEL_OF_ROLE[role]]
 
 
 def short_path(path: Path) -> str:
