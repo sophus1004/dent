@@ -695,8 +695,10 @@ export interface TrainingCreate {
   mode: TrainingMode
   minutes: TrainingMinutes
   settings?: Partial<TrainingSettings> | null
-  // 베이스 모델 이름. 없으면 내장 bge-m3
+  // 베이스 모델 이름. 없으면 기본 베이스 모델(kcbert-large)
   base?: string | null
+  // 학습이 끝날 때 모델 파일을 남길 판 수(쓰는 판 · 점수 높은 판부터). 없으면 지난번 값
+  keep_files?: number | null
 }
 
 // 장치 하나와 맞음
@@ -717,8 +719,10 @@ export interface DeviceFitRead {
 export interface TrainingPlanRead {
   base_model: string
   base_ready: boolean
-  // 고를 수 있는 베이스 모델들(내장 + 받은 모델)
+  // 베이스 모델들(기본 kcbert-large + 받은 모델, 화면은 받은 것만 고른다)
   bases: BaseModelRead[]
+  // 학습에 필요한데 없는 패키지(베이스 모델의 [모델 받기]가 설치한다)
+  missing_packages: string[]
   rows: number
   labels: number
   eval_rows: number
@@ -743,6 +747,9 @@ export interface TrainingPlanRead {
   max_models: number
   devices: DeviceFitRead[]
   blocked: string | null
+  // 학습이 끝날 때 모델 파일을 남길 판 수(지난번 값, 처음이면 기본) · 적을 수 있는 범위
+  keep_files: number
+  keep_files_range: [number, number]
 }
 
 // 라벨 하나의 평가셋 점수

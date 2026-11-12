@@ -104,7 +104,7 @@ async function make(): Promise<void> {
             </Button>
             <span v-if="isLlmOn" class="text-meta text-muted-foreground">LLM 연결됨</span>
             <button v-else type="button" class="text-meta font-semibold text-warning-ink hover:underline" @click="openConnectionSettings()">
-              LLM 미연결 · 연결 설정
+              LLM 미연결 · 설정 ↗
             </button>
             <span v-if="sendError" class="text-meta text-danger-ink">{{ sendError }}</span>
           </div>
@@ -130,7 +130,7 @@ async function make(): Promise<void> {
               <span
                 v-if="candidate.loaded"
                 class="inline-flex h-[18px] items-center rounded-[5px] bg-success/10 px-1.5 text-[11px] font-semibold text-success-ink"
-              >올라감</span>
+              >로드됨</span>
             </li>
             <li v-if="hiddenCount">
               <RouterLink :to="{ name: 'studio-models' }" class="text-meta font-semibold text-accent-foreground hover:underline">

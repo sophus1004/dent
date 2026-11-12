@@ -1,7 +1,7 @@
-"""실행 화면(터미널)의 모양: 세로 줄 단계 · 고르기 · 폴더 입력 · 진행 막대 · 로그 한 줄.
+"""실행 화면(터미널)의 모양: 세로 줄 단계 · 고르기 · 진행 막대 · 로그 한 줄.
 
 런처가 쓴다. 모양은 왼쪽 세로 줄에 단계가 하나씩 쌓이는 방식이다(◇ 끝난 단계 · ◆ 묻는 단계 · └ 끝).
-한 번에 하나만 묻고, 고른 값은 한 줄로 접는다. 출력은 rich, 고르기 · 입력은 prompt_toolkit이 한다
+출력은 rich, 고르기는 prompt_toolkit이 한다
 (둘 다 Windows · Mac · Linux 터미널에서 돈다).
 
 - 기호: UTF-8을 못 쓰거나 옛 Windows 콘솔이면 ◇ ● ━ 같은 기호 대신 o * = 같은 글자를 쓴다(fancy가 아니면).
@@ -16,9 +16,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from prompt_toolkit import PromptSession
 from prompt_toolkit.application import Application
-from prompt_toolkit.completion import PathCompleter
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.layout import Layout, Window
@@ -27,7 +25,6 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from rich.console import Console, RenderableType
 from rich.live import Live
-from rich.progress import BarColumn, DownloadColumn, Progress, TaskProgressColumn, TextColumn
 from rich.text import Text
 
 # 강조 색 (DENT 보라). rich가 터미널이 가진 색 수에 맞춰 바꾼다.
@@ -157,14 +154,6 @@ class Terminal:
         if rail:
             self.rail()
 
-    def chosen(self, title: str, value: str, detail: str = "") -> None:
-        """고른 값을 접은 한 줄: ◇  임베딩 · bge-m3 → GPU 1 · RTX 4090"""
-        line = Text.assemble((self.symbols["done"], "green"), "  ", title, (" → ", "dim"), value)
-        if detail:
-            line.append(f" · {detail}", style="dim")
-        self.console.print(line)
-        self.rail()
-
     def note(self, message: str) -> None:
         """세로 줄 안의 흐린 한 줄: │  메시지"""
         self.console.print(Text.assemble((self.symbols["rail"], "dim"), "  ", (message, "dim")))
@@ -209,19 +198,6 @@ class Terminal:
         """지금 시각의 도는 기호 한 글자."""
         frames = self.symbols["spin"]
         return frames[int(time.monotonic() * 4) % len(frames)]
-
-    @contextmanager
-    def progress(self, title: str, *, total: int) -> Iterator[Callable[[int], None]]:
-        """세로 줄 안의 진행 막대(끝나면 지운다). 한 바이트 수를 넘기는 함수를 준다."""
-        columns = [
-            TextColumn(f"[dim]{self.symbols['rail']}[/dim]  {title}"),
-            BarColumn(bar_width=24, style="dim", complete_style=ACCENT, finished_style=ACCENT),
-            TaskProgressColumn(),
-            DownloadColumn(binary_units=True),
-        ]
-        with Progress(*columns, console=self.console, transient=True) as progress:
-            task = progress.add_task(title, total=total)
-            yield lambda done: progress.update(task, completed=done)
 
     @contextmanager
     def status(self, title: str) -> Iterator[Callable[[str], None]]:
@@ -342,34 +318,6 @@ class Terminal:
         )
         app.ttimeoutlen = ESCAPE_WAIT_S
         return app.run()
-
-    def ask_path(self, title: str, *, default: str, hint: str) -> str | None:
-        """폴더 경로를 받는다(Tab 자동 완성). 입력한 경로, Esc면 None. Ctrl+C면 KeyboardInterrupt."""
-        keys = KeyBindings()
-
-        @keys.add("escape", eager=True)
-        def _escape(event: KeyPressEvent) -> None:
-            event.app.exit(result=None)
-
-        message: StyleAndTextTuples = [
-            ("class:accent", self.symbols["ask"]),
-            ("", "  "),
-            ("class:bold", title),
-            ("", "\n"),
-            ("class:accent", self.symbols["rail"]),
-            ("", "  "),
-        ]
-        session: PromptSession[str] = PromptSession(
-            completer=PathCompleter(expanduser=True, only_directories=True),
-            complete_while_typing=True,
-            key_bindings=keys,
-            style=PROMPT_STYLE,
-            erase_when_done=True,
-            bottom_toolbar=[("class:dim", f"   {hint}")],
-        )
-        session.app.ttimeoutlen = ESCAPE_WAIT_S
-        answer = session.prompt(message, default=default)
-        return None if answer is None else answer.strip()
 
 
 def bytes_text(size: int) -> str:

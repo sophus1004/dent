@@ -175,7 +175,9 @@ async def ensure_model(
     모델 이름이 없으면 InvalidInputError, 서버에 붙지 못하면 ExternalServiceError.
     """
     if not connection.model:
-        raise InvalidInputError("임베딩 연결에 모델 이름이 없습니다. 연결 설정을 확인하세요.")
+        raise InvalidInputError(
+            "임베딩 연결에 모델 이름이 없습니다. 설정 › 시스템 모델을 확인하세요."
+        )
     registered = await get_registered_model(db, name=connection.model)
     if registered is not None:
         return registered
@@ -184,7 +186,7 @@ async def ensure_model(
     dim = result.facts.get("dim")
     if not result.ok or not isinstance(dim, int):
         raise ExternalServiceError(
-            f"임베딩 서버에 붙지 못했습니다({result.detail}). 연결 설정을 확인하세요."
+            f"임베딩 서버에 붙지 못했습니다({result.detail}). 설정 › 시스템 모델을 확인하세요."
         )
     await register_model(db, name=connection.model, dim=dim)
     registered = await get_registered_model(db, name=connection.model)
@@ -247,7 +249,7 @@ async def save_vectors(
         if is_other_dim:
             raise ExternalServiceError(
                 f"임베딩 차원이 등록된 모델과 다릅니다(등록 {model.dim} · 받은 {len(vector)}). "
-                "같은 이름의 다른 모델을 연결했는지 연결 설정을 확인하세요."
+                "같은 이름의 다른 모델을 연결했는지 설정 › 시스템 모델을 확인하세요."
             )
     if not vectors:
         return
@@ -319,7 +321,7 @@ async def _embed_batch(
             if is_last or not _is_worth_retry(error):
                 raise ExternalServiceError(
                     f"임베딩 서버 요청이 실패했습니다({describe_failure(error)}). "
-                    "연결 설정과 서버를 확인하세요."
+                    "설정 › 시스템 모델과 서버를 확인하세요."
                 ) from None
             logger.warning("임베딩 요청 %d번째 실패, 다시 보냅니다: %s", attempt, error)
             if on_retry is not None:

@@ -11,7 +11,7 @@ from rich.console import Console
 from dent.system import terminal
 from dent.system.terminal import Option, Terminal
 
-OPTIONS = [Option("GPU 0", "RTX 4090"), Option("CPU", "8코어"), Option("올리지 않음")]
+OPTIONS = [Option("GPU 0", "RTX 4090"), Option("CPU", "8코어"), Option("로드하지 않음")]
 
 
 class _Screen(io.StringIO):
@@ -46,13 +46,13 @@ def test_steps_use_fancy_symbols_on_utf8():
 
     # 실행
     term.header("0.1.0")
-    term.chosen("임베딩 · bge-m3", "GPU 1", "RTX 4090")
+    term.done("내장 DB", "PostgreSQL 18.6")
 
     # 확인
     assert buffer.getvalue().splitlines() == [
         "┌   DENT 0.1.0",
         "│",
-        "◇  임베딩 · bge-m3 → GPU 1 · RTX 4090",
+        "◇  내장 DB · PostgreSQL 18.6",
         "│",
     ]
 
@@ -115,17 +115,6 @@ def test_select_raises_keyboard_interrupt_on_ctrl_c():
     # 실행 · 확인
     with pytest.raises(KeyboardInterrupt):
         _keys("\x03", lambda: term.select("임베딩", OPTIONS, default=0, hint=""))
-
-
-def test_ask_path_returns_typed_folder():
-    # 준비
-    term, _buffer = _terminal()
-
-    # 실행: 처음 값 뒤에 이어 친다
-    answer = _keys("/model\r", lambda: term.ask_path("폴더", default="/home/jw", hint=""))
-
-    # 확인
-    assert answer == "/home/jw/model"
 
 
 def test_texts_for_sizes_and_times():

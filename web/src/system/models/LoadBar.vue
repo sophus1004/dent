@@ -1,9 +1,9 @@
 <!--
-  판 올리기 한 줄: 판을 보는 곳마다(모델 화면 곁 패널 · 판 자세히 · 그래프 자세히 · 스튜디오) 같은 모양으로 둔다.
-    파일 없음  '파일 없음 · 올릴 수 없음' · [올리기] 막힘
-    내려 있음  장치 고르기(장치가 둘 이상일 때) · [올리기]
-    올라감     점(초록) · 올라감 · 장치 · 메모리 · 불러온 초 · [써 보기](모듈이 tryPath를 주면) · [내리기]
-    그 밖      띄우는 중 · 불러오는 중(보라 점) · 실패 · 멈춤(빨강 점, 까닭) · [내리기]
+  판 로드 한 줄: 판을 보는 곳마다(모델 화면 곁 패널 · 판 자세히 · 그래프 자세히 · 스튜디오) 같은 모양으로 둔다.
+    파일 없음  '파일 없음 · 로드할 수 없음' · [로드] 막힘
+    언로드됨  장치 고르기(장치가 둘 이상일 때) · [로드]
+    로드됨     점(초록) · 로드됨 · 장치 · 메모리 · 불러온 초 · [써 보기](모듈이 tryPath를 주면) · [언로드]
+    그 밖      띄우는 중 · 불러오는 중(보라 점) · 실패 · 멈춤(빨강 점, 까닭) · [언로드]
   상태는 loaded.ts가 서버에서 읽은 것을 쓴다(화면 어디서나 같은 값). 실패하면 까닭을 한 줄로 보인다.
   compact면 테두리 · 값 없이 표의 한 칸에 들어가는 모양(점 · 단계 · 버튼)이다(스튜디오 모델 표).
 -->
@@ -66,7 +66,7 @@ watch(deviceList, () => {
   if (!deviceList.value.some((item) => item.key === device.value)) device.value = defaultDevice()
 })
 
-// 올라감 줄의 값: 장치 · 메모리 · 불러온 초
+// 로드됨 줄의 값: 장치 · 메모리 · 불러온 초
 const facts = computed(() => {
   const item = loaded.value
   if (!item) return ''
@@ -121,8 +121,8 @@ async function run(action: () => Promise<void>): Promise<void> {
         <span v-if="tone === 'ok' && !compact" class="text-muted-foreground">· {{ facts }}</span>
         <LoaderCircle v-else-if="tone === 'busy'" class="size-3.5 animate-spin text-primary" />
       </template>
-      <span v-else-if="!hasFiles" class="text-muted-foreground">{{ compact ? '파일 없음' : '파일 없음 · 올릴 수 없음' }}</span>
-      <span v-else class="text-muted-foreground">내려 있음</span>
+      <span v-else-if="!hasFiles" class="text-muted-foreground">{{ compact ? '파일 없음' : '파일 없음 · 로드할 수 없음' }}</span>
+      <span v-else class="text-muted-foreground">언로드됨</span>
 
       <span class="ml-auto flex flex-wrap items-center gap-1.5">
         <template v-if="loaded">
@@ -136,11 +136,11 @@ async function run(action: () => Promise<void>): Promise<void> {
             data-action="unload"
             @click="run(() => unloadModel(datasetId, number))"
           >
-            <LoaderCircle v-if="busy" class="animate-spin" /><Download v-else />내리기
+            <LoaderCircle v-if="busy" class="animate-spin" /><Download v-else />언로드
           </Button>
         </template>
         <template v-else>
-          <Segmented v-if="hasFiles && !compact && deviceOptions.length > 1" v-model="device" :options="deviceOptions" label="올릴 장치" />
+          <Segmented v-if="hasFiles && !compact && deviceOptions.length > 1" v-model="device" :options="deviceOptions" label="로드할 장치" />
           <Button
             :variant="hasFiles && !compact ? 'default' : 'outline'"
             size="xs"
@@ -148,7 +148,7 @@ async function run(action: () => Promise<void>): Promise<void> {
             data-action="load"
             @click="run(() => loadModel(datasetId, number, device))"
           >
-            <LoaderCircle v-if="busy" class="animate-spin" /><Upload v-else />올리기
+            <LoaderCircle v-if="busy" class="animate-spin" /><Upload v-else />로드
           </Button>
         </template>
       </span>

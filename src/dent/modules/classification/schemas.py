@@ -1104,7 +1104,7 @@ class TrainingSettingsInput(BaseModel):
 
 
 class TrainingPlanQuery(TrainingSettingsInput):
-    """다시 잴 계획의 쿼리: 직접 정한 설정 칸과 고른 베이스 모델(없으면 내장 bge-m3)."""
+    """다시 잴 계획의 쿼리: 직접 정한 설정 칸과 고른 베이스 모델(없으면 기본 베이스 모델)."""
 
     base: str | None = Field(default=None, min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
 
@@ -1126,8 +1126,11 @@ class TrainingCreate(BaseModel):
     # 직접 정한 설정. 없으면(null) 학습 도우미가 모두 정한다. 자동 개선은 모든 판이 이 설정이다.
     settings: TrainingSettingsInput | None = None
 
-    # 베이스 모델 이름(허깅페이스 저장소). 없으면(null) 내장 bge-m3
+    # 베이스 모델 이름(허깅페이스 저장소). 없으면(null) 기본 베이스 모델(kcbert-large)
     base: str | None = Field(default=None, min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
+
+    # 학습이 끝날 때 모델 파일을 남길 판 수(쓰는 판 · 점수 높은 판부터). 없으면(null) 지난번 값, 범위 밖이면 422
+    keep_files: int | None = None
 
 
 class DeviceFitRead(BaseModel):
@@ -1172,6 +1175,9 @@ class TrainingPlanRead(BaseModel):
     base_ready: bool
     bases: list[BaseModelRead]
 
+    # 학습에 필요한데 없는 패키지(베이스 모델의 [모델 받기]가 설치한다)
+    missing_packages: list[str]
+
     # 학습에 쓰는 문장 수 · 라벨 수 · 잠근 평가셋 문장 수
     rows: int
     labels: int
@@ -1208,6 +1214,10 @@ class TrainingPlanRead(BaseModel):
 
     # 시작할 수 없는 까닭. 시작할 수 있으면 null
     blocked: str | None
+
+    # 학습이 끝날 때 모델 파일을 남길 판 수(지난번 값, 처음이면 기본) · 적을 수 있는 범위
+    keep_files: int
+    keep_files_range: list[int]
 
 
 class TrainedModelRead(BaseModel):

@@ -1,19 +1,19 @@
-"""내장 모델: 실행할 때 고르면 DENT가 함께 띄우는 임베딩(bge-m3) · 판정 모델(laya 또는 d1-2B) 모델.
+"""내장 모델: 설정 › 시스템 모델에서 받고 로드하는 임베딩(bge-m3) · 판정 모델(d1-2B).
 
-런처가 실행할 때 터미널에서 역할마다 올릴 곳(GPU 번호 · Apple GPU · CPU · 올리지 않음), 모델(판정 모델은 laya · d1-2B),
-파일(받기 · 이 PC의 폴더)을 묻고,
-모델 서버(dent.model_server)를 띄운다. 고른 것은 환경 변수(RUN_ENV, JSON)로 API 서버 · 작업 실행기 · 모델 서버에 넘기고
-(.env에서는 읽지 않는다), 다음에 실행할 때의 기본값으로 storage/models/choices.json에 적어 둔다.
-내장 모델을 올린 역할의 연결은 그 서버로 정해진다(화면의 연결 설정에서는 잠긴다). LLM은 내장하지 않는다.
+설치에 들어 있지 않다. 화면에서 [받기]를 누르면 작업 실행기가 모델 패키지와 파일을 받고(system/embedded_serving.py),
+[로드]를 누르면 로드할 장치를 storage/models/choices.json에 적는다. 이 파일이 '로드해 두기로 한 모델'이고, 관리 프로세스가
+몇 초마다 읽어 역할마다 모델 서버(dent.model_server)를 띄우고 종료한다. 다음에 실행해도 같은 장치에 다시 로드한다.
+API 서버 · 작업 실행기도 같은 파일을 읽는다. 로드한 역할은 그 서버가 번호 없는 연결로 목록에 들고, 고르기 전에는 그 역할의 기본이다.
+LLM은 내장하지 않는다.
 
 - 목록(CATALOG): 모델마다 허깅페이스 저장소 · 커밋 · 받을 파일(크기 · sha256). 커밋을 고정해 늘 같은 파일을 받는다.
-- 파일: 받으면 storage/models/<이름>/에 파일 그대로 둔다(허깅페이스 캐시를 쓰지 않는다). 이 PC의 폴더를 고르면
+- 파일: storage/models/<이름>/에 파일 그대로 둔다(허깅페이스 캐시를 쓰지 않는다). choices.json에 이 PC의 폴더가 적혀 있으면
   복사하지 않고 그 자리에서 쓴다. 폴더 모양은 둘을 받는다: DENT가 받아 둔 모양(files)과 저장소를 그대로 받은 모양(repo).
 - 확인: 파일마다 sha256을 맞춘 뒤 storage/models/verified.json에 폴더 · 모양 · 커밋 · 파일 크기 · 바뀐 시각을 적어,
-  다음에 실행할 때는 크기와 시각만 본다(2GB를 매번 다시 재지 않게). 남의 폴더에는 아무것도 쓰지 않는다.
+  다음에 로드할 때는 크기와 시각만 본다(2GB를 매번 다시 재지 않게). 남의 폴더에는 아무것도 쓰지 않는다.
 - 내려받기(download_files): 파일마다 .part에 받으며 sha256을 재고, 맞으면 제자리로 옮긴다. 진행은 on_progress로 알린다.
-- 상태(read_server): 모델 서버의 /health를 읽어 내려받는 중 · 불러오는 중 · 준비됨 · 실패를 돌려준다.
-- 패키지: torch · torchvision · transformers · laya는 쓸 때만 설치한다. 런처가 uv의 --torch-backend auto로 이 PC에 맞는 판
+- 상태(read_server): 모델 서버의 /health를 읽어 확인하는 중 · 불러오는 중 · 준비됨 · 실패를 돌려준다.
+- 패키지: torch · torchvision · transformers는 쓸 때만 설치한다. 받기 작업이 uv의 --torch-backend auto로 이 PC에 맞는 판
   (NVIDIA CUDA · AMD ROCm · Apple · CPU)을 고정한 버전(MODEL_PACKAGES)으로 설치한다. 깔린 판이 고정한 판과 다르면 없는 것으로 본다.
 """
 
@@ -23,7 +23,12 @@ import importlib.util
 import json
 import os
 import shutil
-from collections.abc import Callable
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -31,30 +36,26 @@ from typing import Any
 
 import httpx
 
-from dent.system.config import LOOPBACK_HOST, Settings
+from dent.system.config import LOOPBACK_HOST, PROJECT_ROOT, Settings, get_settings
 from dent.system.exceptions import ExternalServiceError
 from dent.system.models import Connection, ConnectionRole
 
 # 모델 서버의 /health가 돌려주는 앱 이름. 런처는 이 값으로 포트의 주인이 DENT 모델 서버인지 안다.
 APP_NAME = "dent-model"
 
-# 실행할 때 고른 것을 런처가 자식 프로세스(API 서버 · 작업 실행기 · 모델 서버)에 넘기는 환경 변수 (JSON). .env에서는 읽지 않는다.
-RUN_ENV = "DENT_EMBEDDED_MODELS"
-
-# 지난번에 고른 것(다음에 실행할 때의 기본값)과 확인한 폴더 기록. 둘 다 storage/models 안에 둔다.
+# 로드해 두기로 한 모델과 확인한 폴더 기록. 둘 다 storage/models 안에 둔다.
 CHOICES_NAME = "choices.json"
 
 # choices.json에 남은 옛 역할 이름 → 지금 역할. 판정 모델은 'jev'라는 이름으로 적힌 적이 있다.
 LEGACY_ROLE_KEYS = {"jev": ConnectionRole.DECISION_MODEL}
 VERIFIED_NAME = "verified.json"
 
-# 모델 서버가 쓰는 패키지와 고정한 버전 (Apple GPU · CPU에서 bge-m3 · laya · d1-2B를 확인한 조합).
+# 모델 서버가 쓰는 패키지와 고정한 버전 (Apple GPU · CPU에서 bge-m3 · d1-2B를 확인한 조합).
 # d1-2B는 transformers 5.19 이상과 torchvision(그림 처리 코드를 불러올 때)이 있어야 한다.
 MODEL_PACKAGES = (
     "torch==2.14.0",
     "torchvision==0.29.0",
     "transformers==5.20.2",
-    "laya[serve]==0.3.20",
 )
 
 # 모델 파일을 받는 곳
@@ -70,22 +71,36 @@ DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 DOWNLOAD_READ_TIMEOUT_S = 60.0
 DOWNLOAD_CONNECT_TIMEOUT_S = 10.0
 
+# 잠금 파일을 제약 파일로 내보내기를 기다리는 최대 시간(초)
+EXPORT_TIMEOUT_S = 120.0
+
+# 패키지 설치 중 멈추라고 했는지 보는 간격(초)
+INSTALL_POLL_S = 0.5
+
 # 모델 서버 상태를 물을 때 기다리는 시간(초). 이 PC 안이라 짧게 둔다(화면이 기다리지 않게).
 STATUS_TIMEOUT_S = 1.5
 
 # sha256을 잴 때 한 번에 읽는 크기(바이트)
 HASH_CHUNK_BYTES = 4 * 1024 * 1024
 
-PACKAGES_MISSING_MESSAGE = "내장 모델에 필요한 패키지가 없습니다({packages}). 다시 실행해서 설치를 고르거나 '올리지 않음'을 고르세요."
+PACKAGES_MISSING_MESSAGE = (
+    "모델 패키지가 없습니다({packages}). 설정 › 시스템 모델에서 모델의 [받기]를 누르세요."
+)
+NO_UV_MESSAGE = "uv를 찾지 못해 모델 패키지를 설치하지 못했습니다. uv run dent로 실행하세요."
+INSTALL_PREPARE_FAILED_MESSAGE = "모델 패키지 설치를 준비하지 못했습니다(uv export)."
+INSTALL_FAILED_MESSAGE = "모델 패키지를 설치하지 못했습니다 · {reason}"
 DOWNLOAD_FAILED_MESSAGE = "모델 파일을 받지 못했습니다 · {path} · {reason}"
 HASH_MISMATCH_MESSAGE = "파일이 다릅니다(sha256) · {path}"
 FILES_MISSING_MESSAGE = "모델 파일이 없거나 크기가 다릅니다 · {path}"
 
 
+class DownloadStopped(Exception):
+    """받는 도중 멈추라고 했다(사람이 [멈추기]를 누름 · DENT를 종료함)."""
+
+
 class ServerPhase(StrEnum):
     """모델 서버의 단계. /health의 status 값이다(준비되면 다른 서버처럼 ok)."""
 
-    DOWNLOADING = "downloading"
     VERIFYING = "verifying"
     LOADING = "loading"
     READY = "ok"
@@ -129,7 +144,7 @@ class EmbeddedModel:
     # 판정 모델은 비워 둔다(서버가 체크포인트를 고른다).
     served_name: str | None
 
-    # 모델 서버가 import하는 패키지 (없으면 런처가 실행할 때 설치를 묻는다)
+    # 모델 서버가 import하는 패키지 (없으면 받기 작업이 설치한다)
     packages: tuple[str, ...]
 
     # 받을 파일
@@ -138,9 +153,10 @@ class EmbeddedModel:
     # 화면 · 터미널에 보일 이름 (비면 key)
     name: str = ""
 
-    # 가중치의 라이선스와, 쓰기 전에 알릴 제한(없으면 '')
+    # 가중치의 라이선스와, 쓰기 전에 알릴 제한 · 그 제한의 짧은 태그(없으면 '')
     license: str = ""
     license_note: str = ""
+    license_tag: str = ""
 
     # 내려받은 모델 코드를 실행하는지(transformers trust_remote_code). 그래서 커밋 · sha256을 더 엄격히 맞춘다.
     remote_code: bool = False
@@ -216,108 +232,6 @@ CATALOG: dict[str, EmbeddedModel] = {
             ),
         ),
     ),
-    "laya": EmbeddedModel(
-        key="laya",
-        role=ConnectionRole.DECISION_MODEL,
-        repo="convaiinnovations/laya",
-        license="Apache-2.0",
-        revision="55cf4c4ebb4ebe31b2550e8bdf3bd21b99753851",
-        served_name=None,
-        packages=("torch", "transformers", "laya"),
-        # 체크포인트 셋(english는 저장소 맨 위, 나머지는 하위 폴더). 그림 · 예제 코드는 받지 않는다.
-        files=(
-            ModelFile(
-                "rl_agent_config.json",
-                "english/rl_agent_config.json",
-                745,
-                "ae287b56bbcf5f8c4f4541ae9dfd00c914c4c48b940b8398c3058af37ba92bbd",
-            ),
-            ModelFile(
-                "encoder/config.json",
-                "english/encoder/config.json",
-                2_083,
-                "bf3ab80598fdccf414855a2ce80f22859e4492d06ca8a62ddd1cfb63972f8979",
-            ),
-            ModelFile(
-                "tokenizer/tokenizer_config.json",
-                "english/tokenizer/tokenizer_config.json",
-                308,
-                "50044de60daaa73df97d262e15a40d4faf0160e7d742df64b377877a1320dd12",
-            ),
-            ModelFile(
-                "tokenizer/tokenizer.json",
-                "english/tokenizer/tokenizer.json",
-                3_583_228,
-                "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
-            ),
-            ModelFile(
-                "model.safetensors",
-                "english/model.safetensors",
-                842_609_210,
-                "891102d372688fc2a094dac56a384bc537b87c63f21f9f3dac0be2b7cbc8d86c",
-            ),
-            ModelFile(
-                "multilingual/rl_agent_config.json",
-                "multilingual/rl_agent_config.json",
-                472,
-                "25061739243b617ad88d1219ba6f8a9c86c5881ca28df024fa2d9b3b2fcc30c6",
-            ),
-            ModelFile(
-                "multilingual/encoder/config.json",
-                "multilingual/encoder/config.json",
-                1_938,
-                "83f6916d13ef0f556ac461f28308dc2bffa7ebeadee8ec9e2db5812020ea5bb4",
-            ),
-            ModelFile(
-                "multilingual/tokenizer/tokenizer_config.json",
-                "multilingual/tokenizer/tokenizer_config.json",
-                524,
-                "6c6b2d8e3c84ce0e671c129cd6b374b235d6f9863042a5836358d00a89bbb5a1",
-            ),
-            ModelFile(
-                "multilingual/tokenizer/tokenizer.json",
-                "multilingual/tokenizer/tokenizer.json",
-                34_363_188,
-                "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f",
-            ),
-            ModelFile(
-                "multilingual/model.safetensors",
-                "multilingual/model.safetensors",
-                643_835_514,
-                "9d628fd971b700382ac6f65920a86f149777b2e748e0c955fb3b19695aa8f204",
-            ),
-            ModelFile(
-                "typed-decisions/rl_agent_config.json",
-                "typed-decisions/rl_agent_config.json",
-                847,
-                "ebf0cd524d92342a6be5e48e9fca3d7c2babfb5a56ccd79d2171ef5d8c7f7be8",
-            ),
-            ModelFile(
-                "typed-decisions/encoder/config.json",
-                "typed-decisions/encoder/config.json",
-                2_084,
-                "5268d24ad3b77c8151de5dcb0762ba4391619aad9ab0bda33e36fb083cfeae6d",
-            ),
-            ModelFile(
-                "typed-decisions/tokenizer/tokenizer_config.json",
-                "typed-decisions/tokenizer/tokenizer_config.json",
-                337,
-                "08d4cf3ac4dca381759441b85b91a6d40e688471dcd33d15d6649eb0a9a854d1",
-            ),
-            ModelFile(
-                "typed-decisions/tokenizer/tokenizer.json",
-                "typed-decisions/tokenizer/tokenizer.json",
-                3_583_228,
-                "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
-            ),
-            ModelFile(
-                "typed-decisions/model.safetensors",
-                "typed-decisions/model.safetensors",
-                842_609_220,
-                "4fa56de72383a9d3efa9cfa78955733c81b9fc8067a587ca4beb82c78107a24e",
-            ),
-        ),
-    ),
     "d1-2b": EmbeddedModel(
         key="d1-2b",
         name="d1-2B",
@@ -328,6 +242,7 @@ CATALOG: dict[str, EmbeddedModel] = {
         packages=("torch", "torchvision", "transformers"),
         license="LFM Open License v1.0",
         license_note="연매출 1천만 달러 이상 기업은 상업 사용 불가",
+        license_tag="LFM 제한",
         remote_code=True,
         # 모델 코드(.py) · 설정 · 토크나이저 · 가중치 · 라이선스. 설명 · 그림은 받지 않는다. 작은 파일부터 받는다.
         files=(
@@ -539,25 +454,29 @@ CATALOG: dict[str, EmbeddedModel] = {
     ),
 }
 
-# 역할마다 고를 수 있는 모델(앞의 것이 처음 자리)과 터미널 · 안내에 쓰는 이름
+# 역할마다 고를 수 있는 모델(앞의 것이 기본 자리)과 터미널 · 안내에 쓰는 이름 · 모델 서버의 로그 파일
 MODELS_OF_ROLE: dict[ConnectionRole, tuple[str, ...]] = {
     ConnectionRole.EMBEDDING: ("bge-m3",),
-    ConnectionRole.DECISION_MODEL: ("laya", "d1-2b"),
+    ConnectionRole.DECISION_MODEL: ("d1-2b",),
 }
 ROLE_LABELS = {ConnectionRole.EMBEDDING: "임베딩", ConnectionRole.DECISION_MODEL: "판정 모델"}
+MODEL_LOG_FILES = {
+    ConnectionRole.EMBEDDING: "model-embedding.log",
+    ConnectionRole.DECISION_MODEL: "model-decision-model.log",
+}
 
 
 @dataclass(frozen=True)
 class ModelChoice:
-    """실행할 때 고른 내장 모델 하나."""
+    """로드해 두기로 한 내장 모델 하나."""
 
     # 역할: embedding · decision_model
     role: ConnectionRole
 
-    # 올릴 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
+    # 로드할 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
     device: str
 
-    # 이 PC의 폴더. None이면 storage/models/<이름>에 받아 둔 것(없으면 받는다)
+    # 이 PC의 폴더. None이면 storage/models/<이름>에 받아 둔 것
     folder: str | None = None
 
     # 고른 모델(CATALOG 열쇠). 주지 않으면 그 역할의 처음 자리 모델로 채운다
@@ -565,7 +484,7 @@ class ModelChoice:
 
     def __post_init__(self) -> None:
         if self.key is None:
-            # 얼린 dataclass라 만들 때 한 번만 채운다(지난번 기억과 견줄 때 같은 값이 되게).
+            # 얼린 dataclass라 만들 때 한 번만 채운다(적어 둔 것과 견줄 때 같은 값이 되게).
             object.__setattr__(self, "key", MODELS_OF_ROLE[self.role][0])
 
     @property
@@ -574,7 +493,7 @@ class ModelChoice:
         return CATALOG[self.key]
 
     def to_json(self) -> dict[str, Any]:
-        """choices.json · RUN_ENV에 적는 모양."""
+        """choices.json에 적는 모양."""
         return {"model": self.model.key, "device": self.device, "folder": self.folder}
 
 
@@ -582,13 +501,13 @@ class ModelChoice:
 class ServerState:
     """모델 서버의 /health를 읽은 것."""
 
-    # 단계: downloading · verifying · loading · ok · failed
+    # 단계: verifying · loading · ok · failed
     phase: ServerPhase
 
-    # 사람이 읽는 까닭이나 값 (실패 까닭, 받는 파일 …). 없으면 ''
+    # 사람이 읽는 까닭이나 값 (실패 까닭 …). 없으면 ''
     detail: str = ""
 
-    # 내려받기: 받은 바이트 · 전체 바이트 · 남은 초(속도를 아직 모르면 None)
+    # 파일 확인: 잰 바이트 · 전체 바이트 · 남은 초(속도를 아직 모르면 None)
     done_bytes: int = 0
     total_bytes: int = 0
     eta_s: int | None = None
@@ -599,56 +518,43 @@ class ServerState:
     # 서버 프로세스 번호. 런처가 앞서 남은 서버를 종료할 때 쓴다.
     pid: int | None = None
 
-    # 모델 이름 (bge-m3 · laya)
+    # 모델 이름 (bge-m3 · d1-2b)
     model: str | None = None
 
 
 # ---------- 고른 것 ----------
 
 
-def run_choices() -> dict[ConnectionRole, ModelChoice]:
-    """이번에 실행할 때 고른 내장 모델 (런처가 넘긴 RUN_ENV). 없거나 모양이 틀리면 빈 dict."""
-    return parse_choices(os.environ.get(RUN_ENV, ""))
-
-
-def chosen_choice(role: ConnectionRole) -> ModelChoice | None:
-    """이 역할에 이번에 고른 내장 모델. 올리지 않았으면(또는 LLM이면) None."""
-    return run_choices().get(role)
-
-
-def chosen_model(role: ConnectionRole) -> EmbeddedModel | None:
-    """이 역할에 이번에 올린 내장 모델. 올리지 않았으면 None."""
-    choice = chosen_choice(role)
-    return None if choice is None else choice.model
-
-
-def is_running(model: EmbeddedModel) -> bool:
-    """이 내장 모델을 이번 실행에 올렸는지(같은 역할의 다른 모델을 올렸으면 False)."""
-    chosen = chosen_model(model.role)
-    return chosen is not None and chosen.key == model.key
-
-
-def encode_choices(choices: list[ModelChoice]) -> str:
-    """RUN_ENV에 넣을 JSON. 고르지 않은 역할은 빠진다."""
-    return json.dumps({choice.role.value: choice.to_json() for choice in choices})
-
-
-def parse_choices(raw: str) -> dict[ConnectionRole, ModelChoice]:
-    """RUN_ENV · choices.json의 JSON을 역할 → 고른 것으로. 값이 null인 역할(올리지 않음)과 틀린 값은 빠진다."""
+def load_choices(settings: Settings) -> dict[ConnectionRole, ModelChoice]:
+    """로드해 두기로 한 내장 모델(역할 → 고른 것). 파일이 없거나 모양이 틀리면 빈 dict."""
     try:
-        data = json.loads(raw) if raw else {}
-    except ValueError:
+        data = json.loads((settings.embedded_models_path / CHOICES_NAME).read_text("utf-8"))
+    except (OSError, ValueError):
         return {}
+    return parse_choices(data)
+
+
+# 이름 없는 옛 기록(모델 이름을 적기 전)의 모델: 역할마다 내장 모델이 하나이던 때의 것
+LEGACY_MODEL_OF_ROLE = {ConnectionRole.EMBEDDING: "bge-m3", ConnectionRole.DECISION_MODEL: "laya"}
+
+
+def parse_choices(data: Any) -> dict[ConnectionRole, ModelChoice]:
+    """choices.json의 값을 역할 → 고른 것으로. 값이 null인 역할(로드하지 않음)과 틀린 값은 빠진다."""
     if not isinstance(data, dict):
         return {}
+    for legacy, role in LEGACY_ROLE_KEYS.items():
+        if legacy in data and role.value not in data:
+            data[role.value] = data[legacy]
     found: dict[ConnectionRole, ModelChoice] = {}
     for role, keys in MODELS_OF_ROLE.items():
         item = data.get(role.value)
         if not isinstance(item, dict) or not isinstance(item.get("device"), str):
             continue
         folder = item.get("folder")
-        # 모르는 모델 이름(목록에서 빠진 모델)은 그 역할의 처음 자리 모델로 본다.
-        key = item.get("model") if item.get("model") in keys else None
+        # 이름 없는 옛 기록은 역할마다 처음 모델의 것이다. 내장 목록에서 빠진 모델(laya)의 기록은 읽지 않는다.
+        key = item.get("model") or LEGACY_MODEL_OF_ROLE[role]
+        if key not in keys:
+            continue
         found[role] = ModelChoice(
             role=role,
             device=item["device"],
@@ -658,35 +564,32 @@ def parse_choices(raw: str) -> dict[ConnectionRole, ModelChoice]:
     return found
 
 
-def load_last_choices(settings: Settings) -> dict[ConnectionRole, ModelChoice | None]:
-    """지난번에 고른 것. 고른 적이 있는 역할만 들어 있고, 값이 None이면 '올리지 않음'을 고른 것이다."""
-    path = settings.embedded_models_path / CHOICES_NAME
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    for legacy, role in LEGACY_ROLE_KEYS.items():
-        if legacy in data and role.value not in data:
-            data[role.value] = data.pop(legacy)
-    chosen = parse_choices(json.dumps(data))
-    decided: dict[ConnectionRole, ModelChoice | None] = {}
-    for role in MODELS_OF_ROLE:
-        if role.value in data:
-            decided[role] = chosen.get(role)
-    return decided
+def save_choice(settings: Settings, role: ConnectionRole, choice: ModelChoice | None) -> None:
+    """역할의 로드해 둘 모델을 적는다(None이면 언로드한다). 다른 프로세스가 반쯤 쓴 파일을 읽지 않게 옮겨 넣는다."""
+    choices = load_choices(settings)
+    if choice is None:
+        choices.pop(role, None)
+    else:
+        choices[role] = choice
+    data = {item.role.value: item.to_json() for item in choices.values()}
+    _write_json(settings.embedded_models_path / CHOICES_NAME, data)
 
 
-def save_choices(settings: Settings, decided: dict[ConnectionRole, ModelChoice | None]) -> None:
-    """이번에 고른 것을 다음에 실행할 때의 기본값으로 적는다(올리지 않음은 null)."""
-    path = settings.embedded_models_path / CHOICES_NAME
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = {
-        role.value: (None if choice is None else choice.to_json())
-        for role, choice in decided.items()
-    }
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+def chosen_choice(role: ConnectionRole) -> ModelChoice | None:
+    """이 역할에 로드해 둔 내장 모델. 로드하지 않았으면(또는 LLM이면) None."""
+    return load_choices(get_settings()).get(role)
+
+
+def chosen_model(role: ConnectionRole) -> EmbeddedModel | None:
+    """이 역할에 로드해 둔 내장 모델. 로드하지 않았으면 None."""
+    choice = chosen_choice(role)
+    return None if choice is None else choice.model
+
+
+def is_running(model: EmbeddedModel) -> bool:
+    """이 내장 모델을 로드해 두었는지(같은 역할의 다른 모델을 로드했으면 False)."""
+    chosen = chosen_model(model.role)
+    return chosen is not None and chosen.key == model.key
 
 
 def model_port(settings: Settings, role: ConnectionRole) -> int:
@@ -703,18 +606,30 @@ def model_folder(settings: Settings, choice: ModelChoice) -> Path:
     return settings.embedded_models_path / choice.model.key
 
 
+def has_files(settings: Settings, model: EmbeddedModel) -> bool:
+    """이 모델의 파일이 모두 제 크기로 있는지(로드해 둔 폴더가 있으면 거기, 아니면 storage/models/<이름>)."""
+    choice = load_choices(settings).get(model.role)
+    is_chosen = choice is not None and choice.model.key == model.key
+    folder = (
+        model_folder(settings, choice) if is_chosen else settings.embedded_models_path / model.key
+    )
+    return layout_of(folder, model) is not None
+
+
 def embedded_connection(settings: Settings, role: ConnectionRole) -> Connection | None:
-    """이번에 내장 모델을 올린 역할이면 그 서버로 가는 연결(저장하지 않는다), 아니면 None.
+    """내장 모델을 로드해 둔 역할이면 그 서버로 가는 연결(저장하지 않는다), 아니면 None.
 
     임베딩은 OpenAI 방식이라 주소 끝에 /v1을 붙인다(외부 임베딩 서버를 넣을 때와 같은 모양).
     """
-    model = chosen_model(role)
-    if model is None:
+    choice = load_choices(settings).get(role)
+    if choice is None:
         return None
+    model = choice.model
     address = f"http://{LOOPBACK_HOST}:{model_port(settings, role)}"
     is_embedding = role is ConnectionRole.EMBEDDING
     return Connection(
         role=role.value,
+        name=model.label,
         base_url=f"{address}/v1" if is_embedding else address,
         model=model.served_name,
         provider=None,
@@ -727,12 +642,18 @@ def embedded_connection(settings: Settings, role: ConnectionRole) -> Connection 
 
 def missing_packages(models: list[EmbeddedModel]) -> list[str]:
     """모델 서버에 필요한데 없거나 고정한 판과 다른 패키지 이름 (여러 모델이 겹치면 한 번만)."""
-    needed = dict.fromkeys(name for model in models for name in model.packages)
-    return [name for name in needed if not _has_package(name)]
+    return missing_package_names(name for model in models for name in model.packages)
+
+
+def missing_package_names(names: Iterable[str]) -> list[str]:
+    """이름의 패키지 가운데 없거나 고정한 판과 다른 것 (겹치면 한 번만, 학습 프로세스도 쓴다)."""
+    # 실행 중에 설치하므로, 이 프로세스가 기억한 폴더 목록을 믿지 않는다.
+    importlib.invalidate_caches()
+    return [name for name in dict.fromkeys(names) if not _has_package(name)]
 
 
 def _pinned_versions() -> dict[str, str]:
-    """MODEL_PACKAGES의 패키지 이름 → 고정한 판. 예: {'laya': '0.3.20'}"""
+    """MODEL_PACKAGES의 패키지 이름 → 고정한 판. 예: {'torch': '2.14.0'}"""
     pinned: dict[str, str] = {}
     for spec in MODEL_PACKAGES:
         name, _, version = spec.partition("==")
@@ -787,6 +708,46 @@ def install_command(uv: str, python: str, constraints: Path) -> list[str]:
         str(constraints),
         *MODEL_PACKAGES,
     ]
+
+
+def install_packages(*, should_stop: Callable[[], bool]) -> None:
+    """모델 패키지를 이 PC에 맞는 판으로 설치한다. DENT의 패키지 버전은 잠금 파일대로 둔다.
+
+    안 되면 ExternalServiceError, 멈추라고 하면 DownloadStopped.
+    """
+    uv = os.environ.get("UV") or shutil.which("uv")
+    if uv is None:
+        raise ExternalServiceError(NO_UV_MESSAGE)
+    with tempfile.TemporaryDirectory(prefix="dent-") as folder:
+        constraints = Path(folder) / "constraints.txt"
+        log = Path(folder) / "install.log"
+        try:
+            subprocess.run(
+                export_command(uv, constraints),
+                cwd=PROJECT_ROOT,
+                capture_output=True,
+                timeout=EXPORT_TIMEOUT_S,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise ExternalServiceError(INSTALL_PREPARE_FAILED_MESSAGE) from None
+        with log.open("w", encoding="utf-8") as output:
+            process = subprocess.Popen(
+                install_command(uv, sys.executable, constraints),
+                cwd=PROJECT_ROOT,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+            while process.poll() is None:
+                if should_stop():
+                    process.kill()
+                    process.wait()
+                    raise DownloadStopped
+                time.sleep(INSTALL_POLL_S)
+        if process.returncode != 0:
+            lines = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            reason = lines[-1] if lines else f"끝난 코드 {process.returncode}"
+            raise ExternalServiceError(INSTALL_FAILED_MESSAGE.format(reason=reason))
 
 
 # ---------- 파일 ----------
@@ -864,7 +825,7 @@ def download_files(
     """빠진 파일을 DENT 모양으로 받아 sha256을 맞추고 기록한다. 받은 바이트(모든 파일 합)를 on_progress로 알린다.
 
     이미 제 크기 · sha256으로 있는 파일은 받지 않는다. 받지 못하거나 sha256이 다르면 ExternalServiceError
-    (그 파일의 .part는 지운다, 다시 실행하면 그 파일부터 다시 받는다).
+    (그 파일의 .part는 지운다, 다시 받으면 그 파일부터 받는다). on_progress가 낸 예외(멈춤)도 .part를 지우고 그대로 낸다.
     """
     folder.mkdir(parents=True, exist_ok=True)
     done = 0
@@ -888,23 +849,13 @@ def folder_bytes(folder: Path) -> int:
 
 
 def remove_downloaded(settings: Settings, model: EmbeddedModel) -> int:
-    """storage/models/<이름>에 받아 둔 파일을 지운다(이 PC의 다른 폴더는 건드리지 않는다). 비운 바이트.
-
-    확인 기록도 지운다. 지난번에 받아 둔 것을 골랐으면 '올리지 않음'으로 바꾼다
-    (다음에 실행할 때 묻지 않고(-y) 수 GB를 다시 받지 않게).
-    """
+    """storage/models/<이름>에 받아 둔 파일과 확인 기록을 지운다(이 PC의 다른 폴더는 건드리지 않는다). 비운 바이트."""
     folder = settings.embedded_models_path / model.key
     freed = folder_bytes(folder)
     shutil.rmtree(folder, ignore_errors=True)
     records = _read_verified(settings)
     if records.pop(_folder_key(folder), None) is not None:
-        path = settings.embedded_models_path / VERIFIED_NAME
-        path.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
-    decided = load_last_choices(settings)
-    last = decided.get(model.role)
-    if last is not None and last.folder is None and last.model.key == model.key:
-        decided[model.role] = None
-        save_choices(settings, decided)
+        _write_json(settings.embedded_models_path / VERIFIED_NAME, records)
     return freed
 
 
@@ -991,6 +942,9 @@ def _download_one(
         raise ExternalServiceError(
             DOWNLOAD_FAILED_MESSAGE.format(path=item.path, reason=reason)
         ) from None
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
     if got != item.size or digest.hexdigest() != item.sha256:
         part.unlink(missing_ok=True)
         raise ExternalServiceError(HASH_MISMATCH_MESSAGE.format(path=item.path))
@@ -998,7 +952,7 @@ def _download_one(
 
 
 def _file_matches(path: Path, item: ModelFile) -> bool:
-    """파일이 제 크기 · sha256으로 이미 있는지 (받다 멈춘 뒤 다시 실행했을 때 받은 파일을 건너뛰려고)."""
+    """파일이 제 크기 · sha256으로 이미 있는지 (받다 멈춘 뒤 다시 받을 때 받은 파일을 건너뛰려고)."""
     return _has_size(path, item.size) and _sha256(path) == item.sha256
 
 
@@ -1050,7 +1004,7 @@ def _read_verified(settings: Settings) -> dict[str, Any]:
 def _remember_verified(
     settings: Settings, folder: Path, model: EmbeddedModel, layout: Layout
 ) -> None:
-    """sha256을 맞춘 폴더를 기록한다(다음에 실행할 때는 크기 · 시각만 본다)."""
+    """sha256을 맞춘 폴더를 기록한다(다음에 로드할 때는 크기 · 시각만 본다)."""
     records = _read_verified(settings)
     records[_folder_key(folder)] = {
         "model": model.key,
@@ -1058,9 +1012,15 @@ def _remember_verified(
         "layout": layout.value,
         "files": _file_stamps(folder, model, layout),
     }
-    path = settings.embedded_models_path / VERIFIED_NAME
+    _write_json(settings.embedded_models_path / VERIFIED_NAME, records)
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    """JSON 파일을 적는다. 작업 실행기 여럿이 함께 쓰므로 고유한 임시 이름에 쓰고 옮겨 넣는다."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
 
 
 def _describe_failure(error: Exception) -> str:

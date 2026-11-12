@@ -83,7 +83,7 @@ DECISION_MODEL_NOT_CONNECTED = "not_connected"
 DECISION_MODEL_FAILED = "failed"
 
 NOTHING_TO_ANALYZE_MESSAGE = "분석할 과제가 없습니다."
-NOTHING_CONNECTED_MESSAGE = "임베딩 · 판정 모델이 연결되지 않았고 대조할 학습 데이터도 없습니다. 연결 설정에서 먼저 연결해 주세요."
+NOTHING_CONNECTED_MESSAGE = "임베딩 · 판정 모델이 연결되지 않았고 대조할 학습 데이터도 없습니다. 설정 › 시스템 모델에서 먼저 등록해 주세요."
 ALREADY_BUILDING_MESSAGE = "분석을 이미 만드는 중입니다."
 NOT_BUILDING_MESSAGE = "만드는 중인 분석이 없습니다."
 

@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -277,12 +278,10 @@ def model_server_transport(
                 "detail": detail,
                 "done_bytes": done_bytes,
                 "total_bytes": total_bytes,
-                "eta_s": 120 if phase == "downloading" else None,
+                "eta_s": 120 if phase == "verifying" else None,
                 "device": device,
                 "pid": 4321,
             }
-            if phase == "ok" and model == "laya":
-                body["loaded"] = ["english", "multilingual", "typed-decisions"]
             return httpx.Response(200, json=body)
         if phase != "ok":
             return httpx.Response(503, json={"detail": "준비 중"})
@@ -393,7 +392,7 @@ async def make_trained_line(
                 module="classification",
                 number=number,
                 status=TrainingStatus.DONE,
-                base_model="BAAI/bge-m3",
+                base_model=training.BASE_MODEL_NAME,
                 device="cpu",
                 score=score,
                 is_used=used,
@@ -469,3 +468,32 @@ def trained_server_transport(
         return httpx.Response(200, json={"rows": rows, "ms": 14.5, "max_len": 24})
 
     return httpx.MockTransport(reply)
+
+
+def place_default_base(monkeypatch: Any, folder: Path) -> Path:
+    """기본 베이스 모델(bge-m3)을 받아 둔 것처럼 둔다: folder에 dent.json을 적고 그 폴더를 기본의 폴더로 본다.
+
+    테스트 storage를 건드리지 않으려고 폴더 자리만 바꾼다(monkeypatch가 테스트 끝에 되돌린다).
+    """
+    from dent.system import base_models
+
+    folder.mkdir(parents=True, exist_ok=True)
+    model_type, layers, hidden, max_tokens = base_models.DEFAULT_SHAPE
+    manifest = {
+        "name": training.BASE_MODEL_NAME,
+        "revision": training.BASE_MODEL_REVISION,
+        "weight_bytes": base_models.DEFAULT_WEIGHT_BYTES,
+        "model_type": model_type,
+        "layers": layers,
+        "hidden": hidden,
+        "max_tokens": max_tokens,
+        "files": [],
+    }
+    (folder / base_models.MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+    real = base_models.base_folder
+
+    def base_folder(settings: Any, name: str) -> Path:
+        return folder if name == training.BASE_MODEL_NAME else real(settings, name)
+
+    monkeypatch.setattr(base_models, "base_folder", base_folder)
+    return folder

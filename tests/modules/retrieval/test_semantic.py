@@ -73,7 +73,9 @@ async def test_start_analysis_returns_422_without_embedding(client, db_session):
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "임베딩 미연결: 연결 설정에서 임베딩 서버를 연결하세요."}
+    assert response.json() == {
+        "detail": "임베딩 미연결: 설정 › 시스템 모델에서 임베딩을 등록하세요."
+    }
 
 
 async def test_build_analysis_makes_points_rankings_and_kpi(client, db_session):

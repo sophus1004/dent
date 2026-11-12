@@ -7,3 +7,8 @@ export const STUDIO_URL = '/studio/'
 export function openInNewTab(url: string): void {
   window.open(url, '_blank', 'noopener')
 }
+
+/** 지금 페이지가 스튜디오인지(같은 부품이 두 페이지에서 갈 곳을 고를 때). */
+export function isStudioPage(): boolean {
+  return window.location.pathname.startsWith(STUDIO_URL)
+}

@@ -1,10 +1,14 @@
 """외부 연결 상태 테스트: 같은 연결은 1분 동안 다시 부르지 않고, 바뀐 연결은 바로 확인한다.
-내장 모델은 모델 서버의 단계(내려받는 중 · 불러오는 중 · 종료됨)를 먼저 보이고 기억하지 않는다."""
+내장 모델은 모델 서버의 단계(확인하는 중 · 불러오는 중 · 종료됨)를 먼저 보이고 기억하지 않는다."""
+
+import dataclasses
 
 from dent.system import connections as connections_service
+from dent.system import serving
 from dent.system import status as status_service
 from dent.system.config import get_settings
 from dent.system.connections import new_connection
+from dent.system.embedded_models import CATALOG, MODELS_OF_ROLE
 from dent.system.models import ConnectionRole, LlmProvider
 from tests.system.helpers import (
     DECISION_MODEL_URL,
@@ -16,7 +20,7 @@ from tests.system.helpers import (
     refused_transport,
 )
 
-# 내려받는 중인 모델: 전체 2GB 가운데 0.5GB
+# 확인하는 중인 모델: 전체 2GB 가운데 0.5GB
 GB = 1024**3
 
 
@@ -91,13 +95,13 @@ async def test_check_connection_checks_llm_with_model_list(db_session):
     assert result.detail.startswith("test-chat · ")
 
 
-async def test_readiness_shows_download_progress_of_embedded_model(
+async def test_readiness_shows_verify_progress_of_embedded_model(
     db_session, choose_embedded_models
 ):
     # 준비
     choose_embedded_models(embedding="bge-m3")
     transport = model_server_transport(
-        phase="downloading", done_bytes=GB // 2, total_bytes=2 * GB, device=""
+        phase="verifying", done_bytes=GB // 2, total_bytes=2 * GB, device=""
     )
 
     # 실행
@@ -105,23 +109,75 @@ async def test_readiness_shows_download_progress_of_embedded_model(
 
     # 확인
     embedding = readiness.models[0]
-    assert readiness.info["embedding"].detail == "내려받는 중 · 25% · 0.5 / 2.0GB"
+    assert readiness.info["embedding"].detail == "확인하는 중 · 25% · 0.5 / 2.0GB"
     assert not readiness.info["embedding"].ok
     assert (embedding.role, embedding.embedded, embedding.state) == (
         "embedding",
         "bge-m3",
-        "downloading",
+        "verifying",
     )
     assert (embedding.done_bytes, embedding.total_bytes, embedding.eta_s) == (GB // 2, 2 * GB, 120)
     assert embedding.model == "BAAI/bge-m3"
+
+
+async def test_readiness_waits_while_old_model_server_still_answers(
+    db_session, choose_embedded_models, monkeypatch
+):
+    # 준비: d1-2B에서 같은 역할의 다른 모델(가짜)로 바꿨는데 앞 서버가 아직 답한다
+    settings = get_settings()
+    monkeypatch.setitem(CATALOG, "other", dataclasses.replace(CATALOG["d1-2b"], key="other"))
+    monkeypatch.setitem(MODELS_OF_ROLE, ConnectionRole.DECISION_MODEL, ("d1-2b", "other"))
+    choose_embedded_models(decision_model="other")
+    serving.write_embedded_state(settings, roles={"decision_model": True})
+    transport = model_server_transport(model="d1-2b")
+
+    # 실행
+    readiness = await status_service.collect_readiness(settings, transport=transport)
+    serving.remove_server_state(settings)
+
+    # 확인: 앞 모델의 답을 새 모델의 것으로 기억하지 않는다
+    assert readiness.info["decision_model"].detail == "불러오는 중 · 띄우는 중"
+    assert readiness.models[1].state == "loading"
+
+
+async def test_readiness_shows_starting_until_supervisor_spawns_model_server(
+    db_session, choose_embedded_models
+):
+    # 준비: 올렸지만 서버가 아직 답하지 않는다
+    settings = get_settings()
+    choose_embedded_models(embedding="bge-m3")
+    serving.write_embedded_state(settings, roles={})
+
+    # 실행
+    readiness = await status_service.collect_readiness(settings, transport=refused_transport())
+    serving.remove_server_state(settings)
+
+    # 확인
+    assert readiness.info["embedding"].detail == "불러오는 중 · 띄우는 중"
+
+
+async def test_readiness_shows_failure_when_model_server_stopped(
+    db_session, choose_embedded_models
+):
+    # 준비: 관리 프로세스가 서버가 멈췄다고 적었다
+    settings = get_settings()
+    choose_embedded_models(embedding="bge-m3")
+    serving.write_embedded_state(settings, roles={"embedding": False})
+
+    # 실행
+    readiness = await status_service.collect_readiness(settings, transport=refused_transport())
+    serving.remove_server_state(settings)
+
+    # 확인
+    assert readiness.info["embedding"].detail == "실패 · 모델 서버 종료됨"
 
 
 async def test_readiness_checks_embedded_model_like_server_when_ready(
     db_session, choose_embedded_models
 ):
     # 준비
-    choose_embedded_models(decision_model="laya")
-    transport = model_server_transport(model="laya")
+    choose_embedded_models(decision_model="d1-2b")
+    transport = model_server_transport(model="d1-2b")
 
     # 실행
     readiness = await status_service.collect_readiness(get_settings(), transport=transport)
@@ -129,11 +185,9 @@ async def test_readiness_checks_embedded_model_like_server_when_ready(
     # 확인: 준비되면 판정 하나로 확인한다
     decision_model = readiness.models[1]
     assert readiness.info["decision_model"].ok
-    assert readiness.info["decision_model"].detail.startswith(
-        "연결됨 · mps · english,multilingual,typed-decisions"
-    )
+    assert readiness.info["decision_model"].detail.startswith("연결됨 · mps")
     assert (decision_model.embedded, decision_model.state, decision_model.device) == (
-        "laya",
+        "d1-2B",
         "ok",
         "mps",
     )
@@ -174,7 +228,7 @@ async def test_connection_status_does_not_remember_while_embedded_model_prepares
     assert result.facts["device"] == "mps"
 
 
-async def test_readiness_lists_four_models_off_when_nothing_is_connected(db_session):
+async def test_readiness_lists_three_models_off_when_nothing_is_connected(db_session):
     # 실행
     readiness = await status_service.collect_readiness(
         get_settings(), transport=refused_transport()
@@ -185,5 +239,5 @@ async def test_readiness_lists_four_models_off_when_nothing_is_connected(db_sess
         ("embedding", "off", None),
         ("decision_model", "off", None),
         ("llm", "off", None),
-        ("target", "off", None),
     ]
+    assert [model.count for model in readiness.models] == [0, 0, 0]

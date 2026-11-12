@@ -1,12 +1,12 @@
 <!--
-  스튜디오의 뿌리: 툴팁 · 연결 설정 대화상자 · 알림을 두고 스튜디오 틀(StudioLayout)을 그린다.
+  스튜디오의 뿌리: 툴팁 · 알림을 두고 스튜디오 틀(StudioLayout)을 그린다.
   켤 때 /readyz 묻기를 시작한다(LLM 연결 상태). DENT의 작업 알림 · ⌘K는 두지 않는다(따로 된 서비스).
+  LLM 연결은 DENT의 설정 › 시스템 모델을 새 탭으로 연다.
 -->
 <script setup lang="ts">
 import { setLucideProps } from '@lucide/vue'
 import { onMounted } from 'vue'
 
-import ConnectionDialog from '@/system/connections/ConnectionDialog.vue'
 import Toaster from '@/system/layout/Toaster.vue'
 import { startReadinessPolling } from '@/system/readiness'
 import { TooltipProvider } from '@/system/ui/tooltip'
@@ -25,7 +25,6 @@ onMounted(startReadinessPolling)
 <template>
   <TooltipProvider :delay-duration="TOOLTIP_DELAY_MS">
     <StudioLayout />
-    <ConnectionDialog />
     <Toaster />
   </TooltipProvider>
 </template>

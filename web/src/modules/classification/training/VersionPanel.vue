@@ -1,22 +1,43 @@
 <!--
-  학습 모드 모델 탭의 판 자세히(오른쪽 패널, 데이터셋 화면의 #dataset-side): 리더보드에서 고른 판 하나.
+  모델 모드 판 탭의 판 자세히(오른쪽 패널, 데이터셋 화면의 #dataset-side): 리더보드에서 고른 판 하나.
     머리     베이스 모델 #판 · 쓰는 중 · 가장 좋은 · 닫기
     이름: 값 F1(평가셋) · 지표 · 학습 전보다 · 학습 − 평가 · 학습(때 · 시간 · 장치) · 메모리 · 데이터(문장 · 지문) · 뒤에 고침 · 실패 까닭
-    조치     판 올리기 한 줄(system/models/LoadBar: 올리기 · 써 보기 · 내리기) · [#k와 견주기](같은 데이터의 쓰는 판과) · [쓰는 모델로] · [틀린 것](틀린 것 탭에서 이 판) · [그래프](모델 그래프에서 이 판:
+    조치     판 로드 한 줄(system/models/LoadBar: 로드 · 써 보기 · 언로드) · [#k와 견주기](같은 데이터의 쓰는 판과) · [쓰는 모델로] · [틀린 것](모델 모드 틀린 것 탭에서 이 판) · [그래프](모델 그래프에서 이 판:
              이어 학습한 줄기 · 판 기록 지우기)
     아래     손실 곡선(첫 폴드, 폴드들이 고른 에폭) · 헷갈린 쌍(라벨 → 예측) · 라벨별(평가셋: 정밀 · 재현 · F1 · 틀림, F1 0.9 아래는 호박) ·
-             설정(학습 도우미가 정한 값, 사람이 직접 정한 칸은 '직접')
+             설정(학습 도우미가 정한 값, 사람이 직접 정한 칸은 '직접') ·
+             지우기(판 #n 파일 · 모든 판 파일만 · 기록까지, 모델 화면 곁 패널과 같은 API · 확인 창. 쓰는 판 · 학습 중 · 로드됨은 잠김)
   판의 리더보드 값(지표 · 시간 · 메모리 · 지문)은 version(모델 그래프), 곡선 · 라벨별 · 설정은 model(학습 상태)에서 읽는다.
 -->
 <script setup lang="ts">
-import { ArrowRight, BadgeCheck, Box, ChartLine, GitCompareArrows, GitFork, LoaderCircle, PanelRightClose, Repeat2, SearchX, SlidersHorizontal, Tags } from '@lucide/vue'
+import {
+  ArrowRight,
+  BadgeCheck,
+  Box,
+  ChartLine,
+  FileX,
+  GitCompareArrows,
+  GitFork,
+  LoaderCircle,
+  Lock,
+  PanelRightClose,
+  Repeat2,
+  SearchX,
+  SlidersHorizontal,
+  Tags,
+  Trash2,
+} from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
+import { deleteModel, deleteModelFiles, deleteVersionFiles } from '@/system/api'
 import { dateTimeText, fileSize, fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import { shortBase } from '@/system/models/board'
 import LoadBar from '@/system/models/LoadBar.vue'
+import { loadedItems } from '@/system/models/loaded'
+import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
+import { pushToast } from '@/system/toasts'
 import { versionKey } from '@/system/models/graph'
 import type { GraphVersionRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
@@ -35,13 +56,20 @@ const props = defineProps<{
   byId: Map<number, GraphVersionRead>
   // 견줄 판(같은 데이터의 쓰는 판). 없으면 견주기 버튼이 없다
   compareWith: GraphVersionRead | null
+  // 이 데이터셋의 학습이 기다리거나 도는지(지우기 잠김)
+  busy: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
   compare: []
   used: []
+  // 지웠다. 판 기록까지 지웠으면 records가 참(패널을 닫는다)
+  deleted: [records: boolean]
 }>()
+
+// 지우기 단추: 빨강 글자의 테두리 단추
+const DELETE_BUTTON_CLASS = 'text-danger-ink hover:text-danger-ink'
 
 // 라벨별 F1이 이보다 낮으면 호박(약한 라벨)
 const WEAK_F1 = 0.9
@@ -119,6 +147,85 @@ const settingRows = computed(() => {
     },
   ]
 })
+
+// ---------- 지우기 ----------
+
+// 판 하나의 파일 · 모든 판의 파일 · 모든 판의 기록
+type DeleteKind = 'files' | 'model-files' | 'model'
+const deleting = ref<DeleteKind>('files')
+const deleteOpen = ref(false)
+
+// 이 데이터셋의 판들(모델째 지우기의 수 · 크기)
+const datasetVersions = computed(() => [...props.byId.values()].filter((item) => item.dataset_id === props.version.dataset_id))
+const datasetBytes = computed(() => datasetVersions.value.reduce((sum, item) => sum + item.size_bytes, 0))
+const isLoadedHere = computed(() => loadedItems.value.some((item) => item.dataset_id === props.version.dataset_id))
+
+// 판 하나의 파일 지우기를 막는 까닭. 없으면 null
+const versionLock = computed(() => {
+  if (props.busy) return '학습 중 · 잠김'
+  if (props.version.is_used) return '쓰는 판 · 잠김'
+  if (loadedItems.value.some((item) => item.model_id === props.version.id)) return '로드됨 · 잠김'
+  return null
+})
+// 모델째 지우기를 막는 까닭. 없으면 null
+const modelLock = computed(() => {
+  if (props.busy) return '학습 중 · 잠김'
+  if (isLoadedHere.value) return '로드됨 · 잠김 · 언로드하면 풀림'
+  return null
+})
+
+const deleteDialog = computed(() => {
+  const name = props.version.dataset_name
+  const count = datasetVersions.value.length
+  if (deleting.value === 'files') {
+    return {
+      title: `#${props.version.number} 파일 지우기`,
+      rows: [
+        { name: '지움', value: `모델 파일 · ${fileSize(props.version.size_bytes)}` },
+        { name: '그대로', value: `#${props.version.number} 기록 · 점수 · 예측 · 그래프` },
+      ],
+      ack: props.version.is_best ? `가장 좋은 판 · ${scoreText(props.version.score)}` : null,
+    }
+  }
+  const used = datasetVersions.value.find((item) => item.is_used)
+  if (deleting.value === 'model-files') {
+    return {
+      title: '모든 판 파일 지우기',
+      rows: [
+        { name: '지움', value: `${name} · 판 ${fmt(count)} · ${fileSize(datasetBytes.value)}` },
+        { name: '그대로', value: '기록 · 점수 · 예측 · 그래프' },
+      ],
+      ack: used ? `쓰는 판 #${used.number} 파일도` : null,
+    }
+  }
+  return {
+    title: '모델 기록까지 지우기',
+    rows: [
+      { name: '지움', value: `${name} · 판 ${fmt(count)} · 점수 · 예측 · 그래프` },
+      { name: '파일', value: fileSize(datasetBytes.value) },
+      { name: '그대로', value: '데이터셋 · 데이터' },
+    ],
+    ack: `판 ${fmt(count)} 모두`,
+  }
+})
+
+function askDelete(kind: DeleteKind): void {
+  deleting.value = kind
+  deleteOpen.value = true
+}
+
+// 확인 창의 [지우기]: 지우고 알린다. 실패하면 창이 까닭을 보인다(예: 409 학습 중).
+async function removeChosen(): Promise<void> {
+  const { dataset_id: datasetId, number } = props.version
+  const kind = deleting.value
+  let freed = 0
+  if (kind === 'files') freed = (await deleteVersionFiles(datasetId, number)).freed_bytes
+  else if (kind === 'model-files') freed = (await deleteModelFiles(datasetId)).freed_bytes
+  else freed = (await deleteModel(datasetId)).freed_bytes
+  const detail = kind === 'files' ? `#${number} · 파일` : kind === 'model-files' ? '모든 판 파일' : `판 ${fmt(datasetVersions.value.length)} 기록`
+  pushToast({ tone: 'done', title: `비움 ${fileSize(freed)}`, detail: `${props.version.dataset_name} · ${detail}`, actions: [] })
+  emit('deleted', kind === 'model')
+}
 
 async function use(): Promise<void> {
   if (using.value) return
@@ -213,7 +320,7 @@ async function use(): Promise<void> {
             <LoaderCircle v-if="using" class="animate-spin" /><BadgeCheck v-else />{{ version.is_used ? '쓰는 중' : '쓰는 모델로' }}
           </Button>
           <Button v-if="version.status === 'done'" variant="outline" size="sm" as-child>
-            <RouterLink :to="{ name: 'classification-training-wrong', params: { datasetId: version.dataset_id }, query: { model: version.number } }" data-action="version-wrong">
+            <RouterLink :to="{ name: 'classification-models-wrong', params: { datasetId: version.dataset_id }, query: { model: version.number } }" data-action="version-wrong">
               <SearchX />틀린 것
             </RouterLink>
           </Button>
@@ -292,6 +399,51 @@ async function use(): Promise<void> {
           </template>
         </dl>
       </section>
+
+      <section class="mx-4 border-t pt-3" aria-label="지우기" data-version-delete>
+        <div class="mb-1.5 text-meta font-semibold text-muted-foreground">지우기</div>
+        <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-x-2 gap-y-2">
+          <!-- 고른 판 하나: 파일만(판 하나의 기록은 그래프 화면에서) -->
+          <span class="text-meta text-muted-foreground">판 #{{ version.number }}</span>
+          <div v-if="versionLock" class="flex items-center gap-1.5 text-meta text-muted-foreground" data-delete-lock>
+            <Lock class="size-3.5 shrink-0" />{{ versionLock }}
+          </div>
+          <Button
+            v-else
+            variant="outline"
+            size="sm"
+            :class="DELETE_BUTTON_CLASS"
+            :disabled="!version.has_files"
+            data-action="version-delete-files"
+            @click="askDelete('files')"
+          >
+            <FileX />{{ version.has_files ? `파일 ${fileSize(version.size_bytes)}` : '파일 지움' }}
+          </Button>
+          <!-- 모델째(이 데이터셋의 모든 판): 파일만 · 기록까지 -->
+          <span class="text-meta text-muted-foreground">모든 판 {{ fmt(datasetVersions.length) }}</span>
+          <div v-if="modelLock" class="flex items-center gap-1.5 text-meta text-muted-foreground" data-model-delete-lock>
+            <Lock class="size-3.5 shrink-0" />{{ modelLock }}
+          </div>
+          <div v-else class="grid grid-cols-2 gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              :class="DELETE_BUTTON_CLASS"
+              :disabled="datasetBytes === 0"
+              data-action="model-delete-all-files"
+              @click="askDelete('model-files')"
+            >
+              <FileX />파일만
+            </Button>
+            <Button variant="outline" size="sm" :class="DELETE_BUTTON_CLASS" data-action="model-delete-records" @click="askDelete('model')">
+              <Trash2 />기록까지
+            </Button>
+          </div>
+        </div>
+        <div class="mt-1.5 text-meta text-muted-foreground">파일만: 기록 · 점수 · 그래프 남음</div>
+      </section>
     </div>
+
+    <ModelDeleteDialog v-model:open="deleteOpen" :title="deleteDialog.title" :rows="deleteDialog.rows" :ack="deleteDialog.ack" :remove="removeChosen" />
   </aside>
 </template>

@@ -2,7 +2,7 @@
 
 단계: 0 계획 · 1 판 고르기 · 2 단계 짜기(모양 검사) — LLM 한 번(계획 JSON, 모양이 틀리면 까닭을 주고 한 번 더)
      3 문턱(규칙: 판의 평가셋 문턱 표로 목표 정확도를 맞는 가장 낮은 문턱)
-     4 시험(판이 올라가 있으면 LLM이 쓴 예시 입력을 올린 판으로 예측해 길을 그린다, 내려 있으면 건너뜀)
+     4 시험(판이 로드되어 있으면 LLM이 쓴 예시 입력을 로드한 판으로 예측해 길을 그린다, 언로드되어 있으면 건너뜀)
      5 물어볼 것(규칙: 웹훅 주소 없음 · 값 없는 라벨 · 짐작한 표 + LLM의 물음) — 있으면 판은 '묻는 중'
      6 보고(LLM 한 번: 배포해도 되나 · 무엇을 하면 나아지나, 두 줄)
 고치기 · 답하기는 앞 판의 워크플로우와 요청 기록을 함께 주고 같은 길을 다시 돈다(바뀐 단계를 보고에 적는다).
@@ -33,7 +33,7 @@ REPORT_MAX_TOKENS = 400
 # 판 후보를 이만큼만 LLM에 보인다(점수가 높은 것부터)
 CANDIDATES_MAX = 20
 
-NO_LLM_MESSAGE = "LLM 연결이 없습니다. 연결 설정에서 LLM을 연결하세요."
+NO_LLM_MESSAGE = "LLM 연결이 없습니다. DENT의 설정 › 시스템 모델에서 LLM을 등록하세요."
 NO_CANDIDATE_MESSAGE = (
     "쓸 수 있는 판이 없습니다 · DENT에서 학습한 판(파일 · 라벨 이름이 있는 판)이 필요합니다."
 )
@@ -246,11 +246,11 @@ class Builder:
     async def test(
         self, built: dict[str, Any], candidate: spec_rules.Candidate, *, examples: list[str]
     ) -> dict[str, Any]:
-        """판이 올라가 있으면 예시 입력을 올린 판으로 예측해 길을 그린다. 내려 있거나 예시가 없으면 건너뛴다."""
+        """판이 로드되어 있으면 예시 입력을 로드한 판으로 예측해 길을 그린다. 언로드되어 있거나 예시가 없으면 건너뛴다."""
         texts = [text.strip() for text in examples if text.strip()][: spec_rules.EXAMPLES_MAX]
         row = await self.step("test", "시험")
         if not candidate.loaded or not texts:
-            why = "판이 내려 있음 · 올리면 시험" if not candidate.loaded else "예시 없음"
+            why = "판이 언로드됨 · 로드하면 시험" if not candidate.loaded else "예시 없음"
             await self.done(row, facts=why, status="skipped")
             return {"skipped": why, "rows": []}
         try:
@@ -348,10 +348,10 @@ def plan_prompt(
     previous: FlowVersion | None,
     history: list[FlowVersion],
 ) -> str:
-    """계획을 묻는 글: 요청 · 판 후보(라벨 · 점수 · 올라감) · 지금 워크플로우 · 요청 기록 · 물었던 것."""
+    """계획을 묻는 글: 요청 · 판 후보(라벨 · 점수 · 로드됨) · 지금 워크플로우 · 요청 기록 · 물었던 것."""
     lines = ["판 후보:"]
     for item in candidates:
-        state = "올라감" if item.loaded else "내려 있음"
+        state = "로드됨" if item.loaded else "언로드됨"
         score = f"{item.score:.3f}" if item.score is not None else "—"
         lines.append(
             f"- id {item.id} · {item.name} · {item.base_model} · F1 {score} · {state} · 라벨: {', '.join(item.labels)}"
@@ -375,13 +375,13 @@ def plan_prompt(
 
 
 def checks_of(built: dict[str, Any], candidate: spec_rules.Candidate) -> list[dict[str, Any]]:
-    """규칙 검사: 모양 · 판 파일 · 올라감 · 표에 모든 라벨 · 웹훅 주소."""
+    """규칙 검사: 모양 · 판 파일 · 로드됨 · 표에 모든 라벨 · 웹훅 주소."""
     steps = {step["key"]: step for step in built["steps"]}
     checks = [
         {"name": f"모양 · 단계 {len(built['steps'])}", "ok": True},
         {"name": "판 파일 있음", "ok": True},
         {
-            "name": "판 올라감" if candidate.loaded else "판 내려 있음 · 시험 못 함",
+            "name": "판 로드됨" if candidate.loaded else "판 언로드됨 · 시험 못 함",
             "ok": candidate.loaded,
         },
     ]

@@ -1,6 +1,6 @@
 <!--
-  홈의 모델 칸: /readyz의 models를 줄로 보인다. 임베딩 · 판정 모델 · LLM.
-  머리에는 정상 · 준비 중 · 오류 · 미연결 개수, 내장 모델 수 태그, [연결 설정] 버튼(연결 설정 대화상자를 연다).
+  홈의 모델 칸: /readyz의 models를 줄로 보인다. 임베딩 · 판정 모델 · LLM마다 기본 모델 한 줄(더 등록한 것은 '외 n').
+  머리에는 정상 · 준비 중 · 오류 · 미연결 개수, 내장 모델 수 태그, [설정] 버튼(설정 › 시스템 모델).
   내장 모델을 받거나 불러오는 동안은 readiness가 2초마다 다시 물어 진행 막대가 움직인다.
 -->
 <script setup lang="ts">
@@ -42,7 +42,7 @@ const embeddedCount = computed(() => rows.value.filter((row) => row.embedded).le
           <SourceTag v-if="embeddedCount" :label="`내장 ${embeddedCount}`" embedded />
         </span>
         <Button type="button" variant="quiet" size="xs" data-action="connection-settings" @click="openConnectionSettings">
-          <Settings2 />연결 설정
+          <Settings2 />설정
         </Button>
       </div>
     </div>

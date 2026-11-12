@@ -54,7 +54,7 @@ const canBuild = computed(() => props.connected && props.state !== null)
 const needsRebuild = computed(() => outdated.value || failed.value !== null)
 
 // 판정 모델 판정의 낱말: 판정함 · 미연결 · 실패
-const DECISION_MODEL_WORDS = { judged: '판정', not_connected: '미연결', failed: '실패' } as const
+const DECISION_MODEL_WORDS = { judged: '씀', not_connected: '미연결', failed: '실패' } as const
 const decision_model = computed(() => done.value?.checks.decision_model ?? null)
 </script>
 

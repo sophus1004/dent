@@ -1,7 +1,7 @@
 <!--
   곁 패널의 '그래프' 칸: 넓은 그래프 화면으로 들어가는 곳.
     학습한 모델  고른 판의 길(베이스 모델 → … → 이 판, 판마다 처음부터 · 이어 학습 · 점수) · 자식 n · 같은 나무 판 n · [그래프 보기 →]
-    내장 모델    이 모델에서 학습한 판 n · 이어 학습 n · 데이터셋 n · [그래프 보기 →]
+    베이스 모델  이 모델에서 학습한 판 n · 이어 학습 n · 데이터셋 n · [그래프 보기 →]
   [그래프 보기]는 #/models/graph?tree=<베이스 모델>&pick=(v:<판 번호> · r:<베이스 모델>)로 간다. 그래프는 부모(ModelPanel)가 읽어 넘긴다.
 -->
 <script setup lang="ts">
@@ -17,7 +17,7 @@ import { Button } from '@/system/ui/button'
 
 const props = defineProps<{
   graph: GraphRead
-  // 학습한 모델이면 데이터셋과 고른 판, 내장 모델이면 저장소
+  // 학습한 모델이면 데이터셋과 고른 판, 베이스 모델이면 저장소
   datasetId?: number | null
   number?: number | null
   repo?: string | null
@@ -93,7 +93,7 @@ function wayOf(row: GraphRow): string {
       </div>
     </template>
 
-    <!-- 내장 모델: 이 모델에서 학습한 판 -->
+    <!-- 베이스 모델: 이 모델에서 학습한 판 -->
     <div v-else class="px-3 py-2 text-ui">
       <template v-if="tree.versions > 0">
         <b class="font-semibold">판 {{ fmt(tree.versions) }}</b>

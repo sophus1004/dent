@@ -4,7 +4,7 @@
 사람은 장치(와 시간)를 고르고, 설정(학습률 · 최대 에폭 · 배치 · 최대 길이 · 폴드)은 학습 도우미에 맡기거나
 칸마다 직접 정한다(직접 정한 칸만 사람의 값, 나머지는 학습 도우미의 값). 자동 개선은 모든 판이 같은 설정이다:
 데이터와 설정을 한 회차에 함께 바꾸면 점수가 바뀐 까닭을 가를 수 없다. 학습 도우미가 정하는 것:
-- 바탕 모델: 내장 임베딩 모델 bge-m3(이 PC의 파일)의 전체 층과 분류 머리를 미세 조정한다(임베딩은 얼림, 고르지 않음).
+- 바탕 모델: 고른 베이스 모델(기본 kcbert-large, system/base_models)의 전체 층과 분류 머리를 미세 조정한다(임베딩은 얼림).
 - 학습률: 학습률을 직접 정하지 않았으면 첫 판 전에 '설정 찾기'로 후보를 실제로 학습해 교차 검증 점수로 고른다
   (성능에 가장 큰 설정이라 고르는 데 시간을 쓴다. 후보를 걸러 가며 재 판 하나의 약 1.3배).
 - 나누기: 평가셋은 데이터 쪽에서 문장마다 정한 분할(splitting)을 쓴다. 학습 도우미는 평가셋을 고치지 않는다
@@ -20,7 +20,7 @@
 4. 데이터 탓 가운데 확신이 큰 것부터 절반까지만 라벨을 고친다(데이터 도우미의 일, 되돌리기 카드 단위).
    한 번에 다 고치지 않는 것은 고친 효과를 다음 모델로 재기 위해서다.
 멈춤: 시간 상한 · 나아지지 않은 판 NO_GAIN_LIMIT번 · 고칠 것 없음 · 최대 판 수 · [지금 끝내기](가장 좋은 판으로 끝냄) · [멈추기].
-끝나면 가장 좋은 판을 쓰는 모델로 두고, 쓰는 모델 · 가장 좋은 판 밖의 모델 파일은 지운다(기록은 남긴다).
+끝나면 가장 좋은 판을 쓰는 모델로 두고, 모델 파일은 설정의 남길 판 수만큼(쓰는 판 · 점수 높은 판부터)만 남긴다(기록은 남긴다).
 """
 
 import asyncio
@@ -56,6 +56,7 @@ from dent.system import (
     decision_model,
     embedding,
     jobs,
+    serving,
     splits,
     tokenizers,
 )
@@ -153,8 +154,8 @@ BATCH_BY_KIND = {"cuda": 32, "mps": 32, "cpu": 16}
 # 배치는 그 안에서 가장 긴 줄에 맞춰 채우므로 짧은 문장이 많아도 걸음마다의 길이는 늘지 않는다.
 MAX_LEN_MARGIN = 2
 MAX_LEN_MULTIPLE = 8
-# 바탕 모델(bge-m3)이 받는 가장 긴 입력(위치 임베딩 8194 − 시작 · 끝). 다른 베이스 모델은 그 모델의 한도(base_models)
-MODEL_MAX_TOKENS = 8192
+# 기본 베이스 모델(kcbert-large)이 받는 가장 긴 입력(위치 임베딩 300). 다른 베이스 모델은 그 모델의 한도(base_models)
+MODEL_MAX_TOKENS = base_models.DEFAULT_SHAPE[3]
 # 토크나이저 파일이 없을 때(바탕 모델이 없으면 어차피 학습을 막는다) 글자 수로 어림하는 몫
 CHARS_PER_TOKEN_FALLBACK = 1.0
 
@@ -292,8 +293,10 @@ class TrainingPlan:
 
     base_model: str
     base_ready: bool
-    # 고를 수 있는 베이스 모델들(내장 + 받은 모델)
+    # 고를 수 있는 베이스 모델들(기본 베이스 모델 + 받은 모델)
     bases: list[base_models.BaseModel]
+    # 학습에 필요한데 없는 패키지. 베이스 모델의 [모델 받기]가 설치한다
+    missing_packages: list[str]
     rows: int
     labels: int
     eval_rows: int
@@ -313,6 +316,8 @@ class TrainingPlan:
     devices: list[training_service.DeviceFit]
     # 시작할 수 없는 까닭. 시작할 수 있으면 None
     blocked: str | None
+    # 학습이 끝날 때 모델 파일을 남길 판 수(지난번 학습에 적은 값, 처음이면 기본)
+    keep_files: int = training_service.DEFAULT_KEEP_FILES
 
 
 async def training_rows(db: AsyncSession, *, dataset_id: int, folds: int) -> list[TrainingRow]:
@@ -499,7 +504,7 @@ async def training_plan(
     """학습 도우미의 계획. 데이터셋이나 베이스 모델이 없으면 NotFoundError.
 
     manual은 사람이 직접 정한 칸(없으면 모두 자동), device는 고른 장치(없으면 권한 장치의 설정을 보인다),
-    base는 베이스 모델 이름(없으면 내장 bge-m3).
+    base는 베이스 모델 이름(없으면 기본 베이스 모델).
     """
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     settings = get_settings()
@@ -534,6 +539,7 @@ async def training_plan(
         base_model=base_model.name,
         base_ready=base_ready,
         bases=base_models.list_base_models(settings),
+        missing_packages=missing,
         rows=len(rows),
         labels=labels,
         eval_rows=len(rows) - pool,
@@ -547,6 +553,7 @@ async def training_plan(
         tokens_by=measured_by,
         devices=fits,
         blocked=blocked,
+        keep_files=await training_service.get_keep_files(db),
     )
 
 
@@ -572,14 +579,19 @@ async def start_training(
     minutes: int,
     manual: dict[str, Any] | None = None,
     base: str | None = None,
+    keep_files: int | None = None,
 ) -> HelperRun:
     """학습을 시작한다(한 번 학습 · 자동 개선). manual은 사람이 직접 정한 설정 칸(없으면 모두 자동),
-    base는 베이스 모델 이름(없으면 내장 bge-m3, 모르는 이름이면 NotFoundError).
+    base는 베이스 모델 이름(없으면 기본 베이스 모델, 모르는 이름이면 NotFoundError),
+    keep_files는 끝날 때 모델 파일을 남길 판 수(없으면 지난번 값, 범위 밖이면 InvalidInputError, 다음 학습의 처음 값으로 기억).
 
     데이터셋이 없으면 NotFoundError, 바탕 모델 · 문장이 모자라거나 장치가 없거나 들어가지 않거나
     자동 개선인데 판정 모델이 없으면 InvalidInputError, 도우미(데이터 · 학습)가 도는 중이면 ConflictError.
     """
     manual = {key: value for key, value in (manual or {}).items() if value is not None}
+    low, high = training_service.KEEP_FILES_RANGE
+    if keep_files is not None and not low <= keep_files <= high:
+        raise InvalidInputError(training_service.KEEP_FILES_MESSAGE)
     plan = await training_plan(db, dataset_id=dataset_id, manual=manual, device=device, base=base)
     if plan.blocked is not None:
         raise InvalidInputError(plan.blocked)
@@ -616,10 +628,14 @@ async def start_training(
             "settings": asdict(plan.settings),
             "manual": plan.manual,
             "base": plan.base_model,
+            "keep_files": keep_files or plan.keep_files,
         },
         dataset_id=dataset_id,
     )
     run.job_id = job.id
+    if keep_files is not None:
+        # 다음 학습 준비 카드의 처음 값 · 정리 화면의 규칙으로 기억한다(커밋은 아래에서 함께)
+        await training_service.remember_keep_files(db, count=keep_files)
     await db.commit()
     return await helper_service.get_run(db, run_id=run.id)
 
@@ -827,6 +843,7 @@ class TrainingLoop:
         decision_model_connection: Any,
         decision_model_transport: httpx.AsyncBaseTransport | None,
         command: list[str] | None,
+        keep_files: int | None = None,
     ) -> None:
         self.db = db
         # 시작할 때 정한 설정과 사람이 직접 정한 칸. 자동 개선의 모든 판이 같은 설정이다
@@ -835,6 +852,8 @@ class TrainingLoop:
         self.manual_keys = manual_keys
         # 베이스 모델 이름(판의 base_model, 학습 프로세스가 가중치를 가져오는 폴더)
         self.base = base
+        # 끝날 때 모델 파일을 남길 판 수(시작할 때 적은 값). 없으면 설정의 값(남길 판 수를 적기 전에 넣은 작업)
+        self.keep_files = keep_files
         # 설정 찾기의 결과(판의 settings.search) · 계획의 판 하나 어림(초, 설정 찾기를 할 시간이 있는지 본다)
         self.search: dict[str, Any] | None = None
         # 메모리 확인의 결과(판의 settings.memory): 배치 · 최대 길이 · 잰 최대 메모리 · 배치를 줄인 횟수
@@ -1247,7 +1266,7 @@ class TrainingLoop:
             **({"search": self.search} if self.search else {}),
             # 메모리 확인의 결과 (학습 프로세스의 probe 표시와 겹치지 않게 다른 이름)
             **({"memory": self.probe} if self.probe else {}),
-            # 모델이 내는 칸 차례의 라벨 이름 (올려서 예측할 때 칸 번호 → 이름, 스튜디오도 읽는다).
+            # 모델이 내는 칸 차례의 라벨 이름 (로드해서 예측할 때 칸 번호 → 이름, 스튜디오도 읽는다).
             # 학습 프로세스 설정의 labels(문장마다 라벨 번호)와 겹치지 않는 이름이다.
             "label_names": [names.get(label_id, str(label_id)) for label_id in label_ids],
         }
@@ -1547,7 +1566,7 @@ class TrainingLoop:
         if best is not None:
             await training_service.set_used(self.db, model=best)
             await self.db.commit()
-        await self._prune_files(keep={best.id} if best is not None else set())
+        await self._prune_files()
         no = max((int(row["no"]) for row in self.steps), default=0) + 1
         self.steps.append({"key": REPORT_KEY, "no": no, "title": "보고", "status": "running"})
         self.step_no = no
@@ -1605,12 +1624,16 @@ class TrainingLoop:
         if state.stop_reason:
             await self.notice(f"끝냄 · {state.stop_reason}")
 
-    async def _prune_files(self, *, keep: set[int]) -> None:
-        """쓰는 모델 · 가장 좋은 판 밖의 모델 파일을 지운다(기록 · 예측은 남긴다)."""
-        used = await training_service.used_model(self.db, dataset_id=self.dataset_id)
-        if used is not None:
-            keep = {*keep, used.id}
-        for model in await training_service.list_models(self.db, dataset_id=self.dataset_id):
+    async def _prune_files(self) -> None:
+        """설정의 남길 판 수(쓰는 판 · 점수 높은 판부터) 밖의 모델 파일을 지운다(기록 · 예측은 남긴다).
+
+        로드된 판의 파일은 남긴다(모델 서버가 쓰는 중).
+        """
+        count = self.keep_files or await training_service.get_keep_files(self.db)
+        models = await training_service.list_models(self.db, dataset_id=self.dataset_id)
+        keep = {model.id for model in training_service.files_to_keep(models, count=count)}
+        keep |= await serving.loaded_model_ids(self.db)
+        for model in models:
             if model.id in keep or model.folder is None:
                 continue
             folder = training_service.model_folder(
@@ -1810,11 +1833,12 @@ async def run_training(
     settings: dict[str, Any],
     manual_keys: list[str] | None = None,
     base: str | None = None,
+    keep_files: int | None = None,
     decision_model_transport: httpx.AsyncBaseTransport | None = None,
     command: list[str] | None = None,
 ) -> None:
     """학습 도우미 실행 한 번을 끝까지 돈다. settings는 시작할 때 정한 설정(모든 판이 같다),
-    base는 베이스 모델 이름(없으면 내장 bge-m3: 베이스 모델을 고르기 전에 넣은 작업).
+    base는 베이스 모델 이름(없으면 기본 베이스 모델: 베이스 모델을 고르기 전에 넣은 작업).
 
     멈춤 · 끝내기 · 실패는 실행 상태와 알림으로 남긴다.
     """
@@ -1839,6 +1863,7 @@ async def run_training(
         decision_model_connection=decision_model_connection,
         decision_model_transport=decision_model_transport,
         command=command,
+        keep_files=keep_files,
     )
     try:
         await loop.run()

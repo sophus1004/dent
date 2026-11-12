@@ -4,8 +4,8 @@
 한국어 한 문장으로 알려 주는 StartupError를 낸다. 꼭 있어야 하는 값은 없다: DATABASE_URL을 비우면
 내장 DB(storage/pgdata, system/embedded_db.py)를 쓰므로 .env 없이도 실행된다.
 .env에는 실행하기 전에 있어야 하는 값(DB 주소, storage, 포트 …)만 둔다. 외부 모델 서버(임베딩 · 판정 모델 · LLM)
-연결은 화면의 연결 설정에서 저장하고 system_connections에서 읽는다(system/connections.py).
-내장 모델은 .env에 두지 않고 런처가 실행할 때 묻는다(system/embedded_models.py). 여기에는 포트 · 폴더만 있다.
+연결은 화면의 설정 › 시스템 모델에서 등록하고 system_connections에서 읽는다(system/connections.py).
+내장 모델은 .env에 두지 않고 화면에서 받고 로드한다(system/embedded_models.py). 여기에는 포트 · 폴더만 있다.
 """
 
 from functools import lru_cache

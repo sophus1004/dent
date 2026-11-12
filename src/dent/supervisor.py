@@ -1,6 +1,6 @@
 """관리 프로세스: DENT의 프로세스들을 띄우고 지켜보고 종료한다. python -m dent.supervisor (런처가 뒤에 띄운다)
 
-런처(uv run dent)가 묻기 · 패키지 설치를 마친 뒤 이 프로세스를 터미널과 떨어뜨려 띄운다(창을 닫아도 계속 돈다).
+런처(uv run dent)가 로드해 둔 내장 모델을 살핀 뒤 이 프로세스를 터미널과 떨어뜨려 띄운다(창을 닫아도 계속 돈다).
 uv run dent --foreground면 런처가 같은 일을 자기 안에서 한다(run 함수, 터미널에 바로 보인다).
 - 순서: 내장 DB 실행 · 테이블 올리기 → 모델 서버 → API 서버 → 작업 실행기(정한 수만큼, 번호 1부터) → 준비됨 →
   지켜보기 → 종료. 내장 DB를 여기서 실행하는 까닭: 런처의 터미널 창을 닫아도(Windows는 창에 붙은 프로세스가
@@ -9,12 +9,14 @@ uv run dent --foreground면 런처가 같은 일을 자기 안에서 한다(run 
   줄인다(큰 번호부터 종료하라고 알림: 하던 작업을 끝내면 종료, 강제 종료 시간 없음). 실행기 하나가 멈추면 그 번호만
   다시 띄우고(5분에 3번까지, 넘으면 알리고 그 번호는 둔다), 번호마다 상태를 storage/run/workers.json에 적는다.
   API 서버가 멈추면 나머지도 종료한다.
+- 내장 모델: 화면이 storage/models/choices.json에 적은 대로 몇 초마다 모델 서버를 띄우고 종료한다(sync_models). 실행할 때는 적힌
+  모델을 API 서버보다 먼저 띄운다. 역할마다 서버 하나라, 로드할 모델이 바뀌면 앞 서버가 끝난 뒤 새 서버를 띄운다.
 - 기록(storage/run/dent.json): 관리 프로세스 번호 · 만든 시각 · 포트 · 단계(starting · ready · failed) · 단계 줄 · 실패 까닭.
   런처의 실행 화면 · uv run dent status · stop이 읽는다. 깔끔히 종료하면 지우고, 실패하면 까닭과 함께 남긴다.
 - 종료: storage/run/stop 파일이 생기면(uv run dent stop) 차례로 종료한다. 신호(SIGINT · SIGTERM · SIGHUP, Windows는 Ctrl+Break)도 같다.
 - 출력: 뒤에서 돌 때는 storage/logs/dent.log에 실행 화면과 같은 줄을 적는다(uv run dent logs가 이어 보인다).
   자식 프로세스의 출력은 '시각  이름  내용'으로 바꾸고(실행하는 동안은 경고 · 오류만), 모델 서버의 줄은 그 로그 파일에만 둔다.
-  모델의 진행(받기 · 확인 · 불러오기 · 준비됨 · 실패)은 모델 서버에 물어 한 줄씩 적는다.
+  모델의 진행(확인 · 불러오기 · 준비됨 · 실패)은 모델 서버에 물어 한 줄씩 적는다.
 """
 
 import json
@@ -50,6 +52,8 @@ from dent.system.checks import ALEMBIC_INI
 from dent.system.config import DEFAULT_PORT, LOOPBACK_HOST, PROJECT_ROOT, Settings, get_settings
 from dent.system.devices import Device
 from dent.system.embedded_models import (
+    MODEL_LOG_FILES,
+    MODELS_OF_ROLE,
     ROLE_LABELS,
     ModelChoice,
     ServerPhase,
@@ -114,21 +118,17 @@ POOL_POLL_INTERVAL_S = 2.0
 RESTART_WINDOW_S = 300.0
 MAX_RESTARTS = 3
 
-# 내장 모델 서버 프로세스의 모듈, 로그 이름(자식의 줄 앞 이름), 로그 파일 이름
+# 내장 모델 서버 프로세스의 모듈, 로그 이름(자식의 줄 앞 이름)
 MODEL_SERVER_MODULE = "dent.model_server"
 MODEL_LOG_LABELS = {
     ConnectionRole.EMBEDDING: "임베딩 모델",
     ConnectionRole.DECISION_MODEL: "판정 모델",
 }
-MODEL_LOG_FILES = {
-    ConnectionRole.EMBEDDING: "model-embedding.log",
-    ConnectionRole.DECISION_MODEL: "model-decision-model.log",
-}
 
 # 모델 서버를 종료하라고 한 뒤 기다리는 최대 시간(초). 서버의 정리 시간(5초)보다 길게.
 MODEL_STOP_TIMEOUT_S = 10.0
 
-# 올린 판(학습한 판)의 모델 서버: 로그 줄 앞의 이름 머리. 이 이름으로 시작하는 줄은 모델 서버처럼 터미널에 보이지 않는다.
+# 로드한 판(학습한 판)의 모델 서버: 로그 줄 앞의 이름 머리. 이 이름으로 시작하는 줄은 모델 서버처럼 터미널에 보이지 않는다.
 TRAINED_LABEL_PREFIX = "판 "
 
 # 남은 프로세스를 종료하라고 한 뒤 기다리는 최대 시간(초). 넘으면 강제로 종료한다.
@@ -137,8 +137,7 @@ LEFTOVER_STOP_TIMEOUT_S = 15.0
 # 멈춘 모델 서버의 마지막 출력을 몇 줄 보일지 (까닭을 찾게)
 LAST_LINES = 12
 
-# 내려받기 · 확인 진행을 로그로 알리는 간격(%). 받기는 10%마다, 확인은 빨라서 25%마다.
-DOWNLOAD_REPORT_STEP = 10
+# 파일 확인 진행을 로그로 알리는 간격(%)
 VERIFY_REPORT_STEP = 25
 
 # 100% (진행)
@@ -184,12 +183,12 @@ class RunRecord:
 
 @dataclass
 class ModelServers:
-    """띄운 모델 서버: 역할 → 프로세스 · 고른 것 · 보이는 장치 글."""
+    """띄운 내장 모델 서버: 역할 → 프로세스 · 고른 것 · 보이는 장치 글."""
 
     # 역할 → 프로세스 (멈추면 빠진다)
     spawned: dict[ConnectionRole, subprocess.Popen[str]] = field(default_factory=dict)
 
-    # 역할 → 고른 것
+    # 역할 → 서버가 맡은 것 (멈춘 서버의 것도 남는다, 실행 화면이 보인다)
     choices: dict[ConnectionRole, ModelChoice] = field(default_factory=dict)
 
     # 역할 → 보이는 장치 글. 예: 'GPU 1 · RTX 4090'
@@ -198,18 +197,26 @@ class ModelServers:
     # 역할 → 마지막으로 알린 진행 (단계, 진행 칸). 같은 것을 되풀이해 알리지 않게.
     reported: dict[ConnectionRole, tuple[ServerPhase | None, int]] = field(default_factory=dict)
 
-    # 실행한 시각 (준비까지 걸린 시간을 알리려고)
-    started_at: float = field(default_factory=time.monotonic)
+    # 역할 → 띄운 시각 (준비까지 걸린 시간을 알리려고)
+    started_at: dict[ConnectionRole, float] = field(default_factory=dict)
+
+    # 역할 → 멈춘 서버가 맡았던 것. 같은 것을 다시 띄우지 않는다(같은 까닭으로 또 멈추지 않게, 언로드했다 로드하면 풀린다).
+    exited: dict[ConnectionRole, ModelChoice] = field(default_factory=dict)
+
+    # 역할 → 종료하라고 한 프로세스와 강제로 종료할 시각(time.monotonic). 끝나야 그 포트로 새 서버를 띄운다.
+    stopping: dict[ConnectionRole, tuple[subprocess.Popen[str], float]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass
 class TrainedServers:
-    """올린 판마다 띄운 모델 서버. 원하는 상태는 API(올린 판 목록)에서 읽는다."""
+    """로드한 판마다 띄운 모델 서버. 원하는 상태는 API(로드한 판 목록)에서 읽는다."""
 
-    # 올린 번호 → 프로세스 (멈추거나 내리면 빠진다)
+    # 로드한 번호 → 프로세스 (멈추거나 언로드하면 빠진다)
     spawned: dict[int, subprocess.Popen[str]] = field(default_factory=dict)
 
-    # 멈춘 올린 번호. 다시 띄우지 않고(같은 까닭으로 또 멈추지 않게) 화면에 '멈춤'으로 보인다. 내리면 빠진다.
+    # 멈춘 로드한 번호. 다시 띄우지 않고(같은 까닭으로 또 멈추지 않게) 화면에 '멈춤'으로 보인다. 언로드하면 빠진다.
     exited: set[int] = field(default_factory=set)
 
     # 종료하라고 한 프로세스 → 강제로 종료할 시각(time.monotonic)
@@ -403,7 +410,7 @@ def stop_leftovers(processes: list[psutil.Process]) -> int:
 # ---------- 띄우기 ----------
 
 
-def spawn(settings: Settings, choices: list[ModelChoice]) -> subprocess.Popen[bytes]:
+def spawn(settings: Settings) -> subprocess.Popen[bytes]:
     """관리 프로세스를 터미널과 떨어뜨려 띄운다. 로그는 storage/logs/dent.log(지난 것은 dent.log.1)."""
     path = log_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -422,7 +429,7 @@ def spawn(settings: Settings, choices: list[ModelChoice]) -> subprocess.Popen[by
         return subprocess.Popen(
             [sys.executable, "-m", SUPERVISOR_MODULE],
             cwd=PROJECT_ROOT,
-            env=child_env(choices),
+            env=child_env(),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -430,10 +437,9 @@ def spawn(settings: Settings, choices: list[ModelChoice]) -> subprocess.Popen[by
         )
 
 
-def child_env(choices: list[ModelChoice]) -> dict[str, str]:
-    """자식 프로세스의 환경 변수: 고른 내장 모델과, 출력을 바로바로 UTF-8로 내보내라는 값."""
+def child_env() -> dict[str, str]:
+    """자식 프로세스의 환경 변수: 출력을 바로바로 UTF-8로 내보내라는 값."""
     env = dict(os.environ)
-    env[embedded_models.RUN_ENV] = embedded_models.encode_choices(choices)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     return env
@@ -487,7 +493,7 @@ def run(
     code = 0
     try:
         _start_database(settings, term, record)
-        env = child_env(choices)
+        env = child_env()
         _start_models(models, choices, env=env, output=output)
         for name, module in PROCESSES.items():
             processes[name] = _spawn(module, env=env, output=output, label=name)
@@ -534,6 +540,7 @@ def run(
         term.done("종료하는 중", "API 서버 · 작업 실행기 · 모델 서버 · DB", rail=False)
         _stop(processes, term, pool=pool)
         workers.remove_pool_state(settings)
+        forget_unloaded(models, settings=settings)
         _stop_models(models, term)
         stop_trained(trained)
         serving.remove_server_state(settings)
@@ -552,7 +559,7 @@ def _fail(settings: Settings, record: RunRecord, message: str) -> None:
 
 
 def main() -> int:
-    """뒤에서 도는 관리 프로세스: 런처가 넘긴 선택으로 실행하고, 출력은 storage/logs/dent.log에 적는다."""
+    """뒤에서 도는 관리 프로세스: 로드해 둔 내장 모델로 실행하고, 출력은 storage/logs/dent.log에 적는다."""
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
@@ -565,7 +572,7 @@ def main() -> int:
             file=log, color_system=None, width=LOG_WIDTH, soft_wrap=True, highlight=False
         )
         term = Terminal(console)
-        choices = list(embedded_models.run_choices().values())
+        choices = list(embedded_models.load_choices(settings).values())
         found = devices.list_devices()
         return run(settings, choices, term, found=found, finish_detail="종료: uv run dent stop")
 
@@ -611,20 +618,59 @@ def _start_models(
     env: dict[str, str],
     output: ChildOutput,
 ) -> None:
-    """고른 모델마다 모델 서버를 띄운다."""
+    """로드해 둔 모델마다 모델 서버를 띄운다."""
     for choice in choices:
-        role = choice.role
-        models.choices[role] = choice
-        models.spawned[role] = _spawn(
-            MODEL_SERVER_MODULE, role.value, env=env, output=output, label=MODEL_LOG_LABELS[role]
-        )
+        _spawn_model(models, choice, env=env, output=output, start=_spawn)
+
+
+def _spawn_model(
+    models: ModelServers,
+    choice: ModelChoice,
+    *,
+    env: dict[str, str],
+    output: ChildOutput,
+    start: Callable[..., subprocess.Popen[str]],
+) -> None:
+    """모델 서버 하나를 띄운다. 서버는 choices.json에서 자기 역할의 모델을 읽는다."""
+    role = choice.role
+    models.choices[role] = choice
+    models.started_at[role] = time.monotonic()
+    models.reported.pop(role, None)
+    models.spawned[role] = start(
+        MODEL_SERVER_MODULE, role.value, env=env, output=output, label=MODEL_LOG_LABELS[role]
+    )
+
+
+def forget_unloaded(
+    models: ModelServers,
+    *,
+    settings: Settings,
+    probe: Callable[[int], ServerState | None] | None = None,
+) -> None:
+    """종료하기 직전에 로드되어 있지 않은 모델(실패 · 멈춤)을 원하는 상태에서 지운다. 다음 실행에 다시 로드하지 않게.
+
+    로드 중인 모델은 남긴다(사람이 로드하라고 했고 아직 끝나지 않았을 뿐이다). API 서버가 먼저 종료하므로
+    그사이 원하는 상태를 고치는 쪽은 없다. 그래도 적힌 것이 서버가 맡은 것과 같을 때만 지운다.
+    """
+    read = probe or embedded_models.probe_server
+    unloaded = dict(models.exited)
+    for role in models.spawned:
+        server = read(embedded_models.model_port(settings, role))
+        if server is not None and server.phase is ServerPhase.FAILED:
+            unloaded[role] = models.choices[role]
+    saved = embedded_models.load_choices(settings)
+    for role, choice in unloaded.items():
+        if saved.get(role) == choice:
+            embedded_models.save_choice(settings, role, None)
 
 
 def _stop_models(models: ModelServers, term: Terminal) -> None:
     """모델 서버를 종료한다. 제때 끝나지 않으면 강제로 종료한다. 두 번 불러도 한 번만 종료한다."""
-    for process in models.spawned.values():
+    stopping = {role: process for role, (process, _deadline) in models.stopping.items()}
+    processes = {**stopping, **models.spawned}
+    for process in processes.values():
         _ask_to_stop(process)
-    for role, process in models.spawned.items():
+    for role, process in processes.items():
         try:
             process.wait(timeout=MODEL_STOP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
@@ -632,6 +678,7 @@ def _stop_models(models: ModelServers, term: Terminal) -> None:
             process.wait()
             term.warn(f"{ROLE_LABELS[role]} 모델 서버가 제때 끝나지 않아 강제로 종료했습니다")
     models.spawned.clear()
+    models.stopping.clear()
 
 
 def _spawn(
@@ -926,10 +973,9 @@ def state_text(term: Terminal, state: ServerState | None) -> Text:
     """모델 서버 상태 한 조각: 진행 막대 · 불러오는 중 · 준비됨 · 실패."""
     if state is None:
         return Text("실행하는 중", style="dim")
-    if state.phase in (ServerPhase.DOWNLOADING, ServerPhase.VERIFYING):
+    if state.phase is ServerPhase.VERIFYING:
         fraction = state.done_bytes / state.total_bytes if state.total_bytes else 0
-        word = "받는 중" if state.phase is ServerPhase.DOWNLOADING else "확인 중"
-        text = Text(f"{word} ", style=ACCENT)
+        text = Text("확인 중 ", style=ACCENT)
         text.append_text(term.bar(fraction))
         sizes = f"{bytes_text(state.done_bytes)} / {bytes_text(state.total_bytes)}"
         detail = f" {round(fraction * PERCENT)}% · {sizes}"
@@ -996,9 +1042,9 @@ def _watch(
     """종료 요청이 오거나 API 서버가 멈출 때까지 지켜본다. 멈춘 것의 이름, 종료 요청이면 None.
 
     작업 실행기는 몇 초마다 정한 수에 맞춰 늘리거나 줄이고, 멈춘 번호는 다시 띄운다.
-    올린 판의 모델 서버도 같은 때 원하는 상태(올린 판 목록)에 맞춰 띄우거나 종료한다.
-    모델 서버의 진행이 바뀌면 한 줄씩 알린다. 모델 서버가 멈추면 알리기만 하고 계속 지켜본다
-    (모델 없이도 데이터를 보고 고칠 수 있다).
+    로드한 판의 모델 서버도 같은 때 원하는 상태(로드한 판 목록)에 맞춰 띄우거나 종료한다.
+    내장 모델의 서버도 같은 때 원하는 상태(choices.json)에 맞춘다. 진행이 바뀌면 한 줄씩 알린다.
+    모델 서버가 멈추면 알리기만 하고 계속 지켜본다(모델 없이도 데이터를 보고 고칠 수 있다).
     """
     next_poll = 0.0
     next_pool_poll = 0.0
@@ -1009,18 +1055,19 @@ def _watch(
             for name, process in processes.items():
                 if process.poll() is not None:
                     return name
-            for role, process in list(models.spawned.items()):
-                if process.poll() is not None:
-                    log = f"storage/logs/{MODEL_LOG_FILES[role]}"
-                    term.event(ROLE_LABELS[role], f"모델 서버가 멈췄습니다 · {log}", level="오류")
-                    for line in output.recent.get(MODEL_LOG_LABELS[role], []):
-                        term.console.print(Text(f"          {line}", style="dim"))
-                    del models.spawned[role]
+            reap_models(models, output=output, term=term)
             if pool is not None and env is not None:
                 reap_workers(pool, env=env, output=output, settings=settings, term=term)
                 if base_url is not None and time.monotonic() >= next_pool_poll:
                     _follow_worker_count(
                         client, base_url, pool, env=env, output=output, settings=settings, term=term
+                    )
+                    sync_models(
+                        models,
+                        wanted=embedded_models.load_choices(settings),
+                        env=env,
+                        output=output,
+                        settings=settings,
                     )
                     if trained is not None:
                         _follow_trained(
@@ -1037,6 +1084,66 @@ def _watch(
                 report_models(models, settings=settings, term=term)
                 next_poll = time.monotonic() + MODEL_POLL_INTERVAL_S
             time.sleep(WATCH_INTERVAL_S)
+
+
+def reap_models(models: ModelServers, *, output: ChildOutput, term: Terminal) -> None:
+    """멈춘 모델 서버를 거둔다: 알리고 마지막 출력을 보인다. 내리거나 바꿀 때까지 다시 띄우지 않는다."""
+    for role, process in list(models.spawned.items()):
+        if process.poll() is None:
+            continue
+        log = f"storage/logs/{MODEL_LOG_FILES[role]}"
+        term.event(ROLE_LABELS[role], f"모델 서버가 멈췄습니다 · {log}", level="오류")
+        for line in output.recent.get(MODEL_LOG_LABELS[role], []):
+            term.console.print(Text(f"          {line}", style="dim"))
+        del models.spawned[role]
+        models.exited[role] = models.choices[role]
+
+
+def sync_models(
+    models: ModelServers,
+    *,
+    wanted: dict[ConnectionRole, ModelChoice],
+    env: dict[str, str],
+    output: ChildOutput,
+    settings: Settings,
+    spawn: Callable[..., subprocess.Popen[str]] | None = None,
+) -> None:
+    """내장 모델 서버를 원하는 상태에 맞춘다: 언로드했거나 바뀐 서버는 종료하라고 알리고, 끝나면 새 서버를 띄운다.
+
+    역할마다 포트가 하나라 앞 서버가 끝나야 띄운다(제때 끝나지 않으면 강제로). 서버마다 도는지 · 멈췄는지를 상태 파일에 적는다.
+    """
+    for role in MODELS_OF_ROLE:
+        choice = wanted.get(role)
+        process = models.spawned.get(role)
+        if process is not None and models.choices[role] != choice:
+            del models.spawned[role]
+            _ask_to_stop(process)
+            models.stopping[role] = (process, time.monotonic() + MODEL_STOP_TIMEOUT_S)
+        if not _is_port_freed(models, role):
+            continue
+        if models.exited.get(role) != choice:
+            models.exited.pop(role, None)
+        is_due = choice is not None and role not in models.spawned and role not in models.exited
+        if is_due:
+            _spawn_model(models, choice, env=env, output=output, start=spawn or _spawn)
+    roles = {role.value: True for role in models.spawned}
+    roles |= {role.value: False for role in models.exited}
+    serving.write_embedded_state(settings, roles=roles)
+
+
+def _is_port_freed(models: ModelServers, role: ConnectionRole) -> bool:
+    """종료하라고 한 앞 서버가 끝났는지. 시간이 지나면 강제로 종료한다."""
+    stopping = models.stopping.get(role)
+    if stopping is None:
+        return True
+    process, deadline = stopping
+    if process.poll() is None:
+        if time.monotonic() < deadline:
+            return False
+        process.kill()
+        process.wait()
+    del models.stopping[role]
+    return True
 
 
 def _follow_worker_count(
@@ -1070,7 +1177,7 @@ def _follow_trained(
     settings: Settings,
     term: Terminal,
 ) -> None:
-    """올린 판 목록을 읽어 서버를 맞춘다. 읽지 못하면(API가 잠깐 바쁨) 다음에 다시 본다."""
+    """로드한 판 목록을 읽어 서버를 맞춘다. 읽지 못하면(API가 잠깐 바쁨) 다음에 다시 본다."""
     try:
         specs = client.get(f"{base_url}/api/v1/models/loaded/servers").json()
         wanted = {int(spec["loaded_id"]): spec for spec in specs}
@@ -1089,7 +1196,7 @@ def sync_trained(
     term: Terminal | None = None,
     spawn: Callable[..., subprocess.Popen[str]] | None = None,
 ) -> None:
-    """올린 판마다 서버를 띄우고, 내린 판의 서버는 종료하라고 알린다(제때 끝나지 않으면 강제로). 멈춘 서버는 다시 띄우지 않는다.
+    """로드한 판마다 서버를 띄우고, 언로드한 판의 서버는 종료하라고 알린다(제때 끝나지 않으면 강제로). 멈춘 서버는 다시 띄우지 않는다.
 
     서버마다 도는지 · 멈췄는지를 상태 파일에 적는다(API가 '멈춤'을 보인다).
     """
@@ -1141,7 +1248,7 @@ def sync_trained(
 
 
 def stop_trained(trained: TrainedServers) -> None:
-    """올린 판의 서버를 모두 종료한다. 제때 끝나지 않으면 강제로 종료한다."""
+    """로드한 판의 서버를 모두 종료한다. 제때 끝나지 않으면 강제로 종료한다."""
     processes = [*trained.spawned.values(), *trained.stopping]
     for process in processes:
         _ask_to_stop(process)
@@ -1178,26 +1285,25 @@ def _report_line(
     if state.phase is ServerPhase.FAILED:
         return state.detail or "실패", "오류"
     if state.phase is ServerPhase.READY:
-        return f"준비됨 · {device} · {elapsed_text(time.monotonic() - models.started_at)}", None
+        started_at = models.started_at.get(role, time.monotonic())
+        return f"준비됨 · {device} · {elapsed_text(time.monotonic() - started_at)}", None
     if state.phase is ServerPhase.LOADING:
         return f"불러오는 중 · {device}", None
-    word = "받는 중" if state.phase is ServerPhase.DOWNLOADING else "파일 확인 중"
     percent = state.done_bytes * PERCENT // state.total_bytes if state.total_bytes else 0
-    detail = f"{word} {percent}% · {bytes_text(state.done_bytes)} / {bytes_text(state.total_bytes)}"
+    sizes = f"{bytes_text(state.done_bytes)} / {bytes_text(state.total_bytes)}"
+    detail = f"파일 확인 중 {percent}% · {sizes}"
     if state.eta_s is not None:
         detail += f" · {minutes_text(state.eta_s)}"
     return detail, None
 
 
 def report_key(state: ServerState | None) -> tuple[ServerPhase | None, int]:
-    """알릴지 가르는 열쇠: (단계, 진행 칸). 받기는 10%, 확인은 25%마다 칸이 바뀐다."""
+    """알릴지 가르는 열쇠: (단계, 진행 칸). 파일 확인은 25%마다 칸이 바뀐다."""
     if state is None:
         return (None, 0)
-    is_files = state.phase in (ServerPhase.DOWNLOADING, ServerPhase.VERIFYING)
-    if not is_files or not state.total_bytes:
+    if state.phase is not ServerPhase.VERIFYING or not state.total_bytes:
         return (state.phase, 0)
-    step = DOWNLOAD_REPORT_STEP if state.phase is ServerPhase.DOWNLOADING else VERIFY_REPORT_STEP
-    return (state.phase, state.done_bytes * PERCENT // state.total_bytes // step)
+    return (state.phase, state.done_bytes * PERCENT // state.total_bytes // VERIFY_REPORT_STEP)
 
 
 def _stop(

@@ -37,7 +37,7 @@ class CandidateRead(BaseModel):
     base_model: str
     score: float | None
 
-    # 라벨 이름 · 올라갔는지
+    # 라벨 이름 · 로드됐는지
     labels: list[str]
     loaded: bool
 

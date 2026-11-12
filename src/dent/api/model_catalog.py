@@ -3,7 +3,8 @@
 정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델 · 학습 중인 데이터셋은 지우지 않는다.
 하나씩: 판을 쓰는 모델로 두기 · 판 파일 지우기 · 받아 둔 내장 모델 지우기 · 토크나이저 지우기.
 그래프: 모든 판과 베이스 모델. 판 기록 지우기는 그래프 화면만 쓴다(끝 판만, 파일을 지워도 판은 그래프에 남는다).
-올리기: 판을 메모리에 올리고 내리고(관리 프로세스가 판마다 모델 서버를 띄움), 올린 판으로 예측한다. DENT와 스튜디오가 함께 쓴다.
+로드: 판을 메모리에 로드하고 언로드하고(관리 프로세스가 판마다 모델 서버를 띄움), 로드한 판으로 예측한다. DENT와 스튜디오가 함께 쓴다.
+내장 모델: 설정 › 시스템 모델의 줄. 받기(작업) · 받기 멈추기 · 로드 · 언로드.
 """
 
 from typing import Annotated, Any
@@ -12,8 +13,10 @@ import httpx
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.system import devices, serving
+from dent.system import devices, embedded_serving, serving
 from dent.system import model_catalog as catalog_service
+from dent.system import status as status_service
+from dent.system import training as training_service
 from dent.system.config import get_settings
 from dent.system.db import get_db
 from dent.system.schemas import (
@@ -24,6 +27,8 @@ from dent.system.schemas import (
     CleanupPlanRead,
     CleanupResultRead,
     DeviceRead,
+    EmbeddedDownloadRead,
+    EmbeddedRowRead,
     GraphRead,
     GraphRootRead,
     GraphVersionRead,
@@ -34,6 +39,8 @@ from dent.system.schemas import (
     ModelCatalogRead,
     ModelEntryRead,
     ModelRemovedRead,
+    ModelSettingsRead,
+    ModelSettingsUpdate,
     ModelUseRead,
     PredictCreate,
     PredictLabelRead,
@@ -50,7 +57,7 @@ router = APIRouter(prefix="/models", tags=["모델"])
 
 
 def get_http_transport() -> httpx.AsyncBaseTransport | None:
-    """올린 판의 모델 서버에 붙을 때 쓸 전송 계층. 평소에는 None(실제 네트워크)이고 테스트가 가짜로 바꾼다."""
+    """로드한 판의 모델 서버에 붙을 때 쓸 전송 계층. 평소에는 None(실제 네트워크)이고 테스트가 가짜로 바꾼다."""
     return None
 
 
@@ -68,6 +75,23 @@ async def get_catalog(db: Db) -> ModelCatalogRead:
         free_bytes=catalog.free_bytes,
         cleanable_bytes=catalog.cleanable_bytes,
     )
+
+
+@router.get("/settings")
+async def get_model_settings(db: Db) -> ModelSettingsRead:
+    """학습한 모델 파일의 설정: 데이터셋마다 남길 판 수."""
+    return _settings_read(await training_service.get_keep_files(db))
+
+
+@router.put("/settings")
+async def update_model_settings(data: ModelSettingsUpdate, db: Db) -> ModelSettingsRead:
+    """남길 판 수를 바꾼다(다음에 학습이 끝날 때부터, 넘는 판은 정리 화면에). 범위 밖이면 422."""
+    return _settings_read(await training_service.set_keep_files(db, count=data.keep_files))
+
+
+def _settings_read(count: int) -> ModelSettingsRead:
+    low, high = training_service.KEEP_FILES_RANGE
+    return ModelSettingsRead(keep_files=count, min_keep_files=low, max_keep_files=high)
 
 
 @router.get("/trained/{dataset_id}")
@@ -97,6 +121,23 @@ async def use_version(dataset_id: int, number: int, db: Db) -> TrainedLineRead:
     return _line_read(line)
 
 
+# 아래 두 길은 /trained/{dataset_id}/{number}보다 먼저 둔다('files'를 판 번호로 읽지 않게)
+@router.delete("/trained/{dataset_id}/files")
+async def delete_model_files(dataset_id: int, db: Db) -> ModelRemovedRead:
+    """데이터셋의 모든 판의 파일을 지운다(기록 · 점수는 남는다). 없으면 404, 학습 중 · 로드된 판이 있으면 409."""
+    freed = await catalog_service.delete_model_files(
+        db, settings=get_settings(), dataset_id=dataset_id
+    )
+    return ModelRemovedRead(freed_bytes=freed)
+
+
+@router.delete("/trained/{dataset_id}")
+async def delete_model(dataset_id: int, db: Db) -> ModelRemovedRead:
+    """데이터셋의 모든 판을 기록까지 지운다. 없으면 404, 학습 중 · 로드된 판 · 다른 데이터셋의 자식 판이 있으면 409."""
+    freed = await catalog_service.delete_model(db, settings=get_settings(), dataset_id=dataset_id)
+    return ModelRemovedRead(freed_bytes=freed)
+
+
 @router.delete("/trained/{dataset_id}/{number}/files")
 async def delete_version_files(dataset_id: int, number: int, db: Db) -> ModelRemovedRead:
     """판의 모델 파일만 지운다(기록 · 점수는 남는다). 없으면 404, 학습 중이거나 쓰는 판이면 409."""
@@ -117,7 +158,7 @@ async def delete_version(dataset_id: int, number: int, db: Db) -> ModelRemovedRe
 
 @router.get("/devices")
 def list_devices() -> list[DeviceRead]:
-    """이 PC의 장치(판을 올릴 곳): GPU 다음에 CPU."""
+    """이 PC의 장치(판을 로드할 곳): GPU 다음에 CPU."""
     return [
         DeviceRead(
             key=device.key,
@@ -133,7 +174,7 @@ def list_devices() -> list[DeviceRead]:
 
 @router.get("/loaded")
 async def list_loaded(db: Db, transport: Transport) -> LoadedListRead:
-    """올린 판과 지금 단계(띄우는 중 · 불러오는 중 · 올라감 · 실패 · 멈춤), 올린 순서대로."""
+    """로드한 판과 지금 단계(띄우는 중 · 불러오는 중 · 로드됨 · 실패 · 멈춤), 로드한 순서대로."""
     versions = await serving.list_loaded(db, settings=get_settings(), transport=transport)
     return LoadedListRead(
         items=[_loaded_read(version) for version in versions], max_loaded=serving.MAX_LOADED
@@ -162,8 +203,8 @@ async def list_servers(db: Db, transport: Transport) -> list[ServerSpecRead]:
 async def load_version(
     dataset_id: int, number: int, data: LoadCreate, db: Db, transport: Transport
 ) -> LoadedRead:
-    """판을 올린다(관리 프로세스가 몇 초 안에 모델 서버를 띄운다). 없으면 404, 파일 · 라벨이 없거나 없는 장치면 422,
-    다른 장치에 올라가 있거나 너무 많거나 학습 중 GPU면 409."""
+    """판을 로드한다(관리 프로세스가 몇 초 안에 모델 서버를 띄운다). 없으면 404, 파일 · 라벨이 없거나 없는 장치면 422,
+    다른 장치에 로드되어 있거나 너무 많거나 학습 중 GPU면 409."""
     settings = get_settings()
     training_active = await catalog_service.training_active(db)
     loaded = await serving.load(
@@ -180,7 +221,7 @@ async def load_version(
 
 @router.delete("/trained/{dataset_id}/{number}/load")
 async def unload_version(dataset_id: int, number: int, db: Db) -> UnloadedRead:
-    """판을 내린다(관리 프로세스가 서버를 종료한다). 없으면 404. 이미 내려 있으면 unloaded = false."""
+    """판을 언로드한다(관리 프로세스가 서버를 종료한다). 없으면 404. 이미 언로드되어 있으면 unloaded = false."""
     unloaded = await serving.unload(db, dataset_id=dataset_id, number=number)
     return UnloadedRead(unloaded=unloaded)
 
@@ -189,7 +230,7 @@ async def unload_version(dataset_id: int, number: int, db: Db) -> UnloadedRead:
 async def predict(
     dataset_id: int, number: int, data: PredictCreate, db: Db, transport: Transport
 ) -> PredictRead:
-    """올린 판으로 예측한다(토큰 · 잘림 · 라벨마다 logit · 확률). 없으면 404, 올라가 있지 않거나 준비 전이면 409,
+    """로드한 판으로 예측한다(토큰 · 잘림 · 라벨마다 logit · 확률). 없으면 404, 로드되어 있지 않거나 준비 전이면 409,
     모델 서버가 답하지 않으면 502."""
     result = await serving.predict(
         db,
@@ -217,10 +258,51 @@ async def predict(
     )
 
 
+@router.get("/builtin")
+async def list_embedded(db: Db, transport: Transport) -> list[EmbeddedRowRead]:
+    """내장 모델 모두와 지금 상태(설정 › 시스템 모델의 줄). 역할 차례."""
+    rows = await embedded_serving.list_rows(db, settings=get_settings(), transport=transport)
+    return [_embedded_read(row) for row in rows]
+
+
+@router.post("/builtin/{key}/download", status_code=status.HTTP_202_ACCEPTED)
+async def download_embedded(key: str, db: Db) -> EmbeddedDownloadRead:
+    """받기 작업을 넣는다(모델 패키지 · 파일). 없으면 404, 이미 받았거나 받는 중이면 409."""
+    job = await embedded_serving.start_download(db, settings=get_settings(), key=key)
+    return EmbeddedDownloadRead(key=key, job_id=job.id)
+
+
+@router.delete("/builtin/{key}/download", status_code=status.HTTP_204_NO_CONTENT)
+async def stop_embedded_download(key: str, db: Db) -> None:
+    """받기를 멈춘다. 없으면 404, 받는 중이 아니면 409."""
+    await embedded_serving.stop_download(db, key=key)
+
+
+@router.post("/builtin/{key}/load", status_code=status.HTTP_204_NO_CONTENT)
+def load_embedded(key: str, data: LoadCreate) -> None:
+    """모델을 장치에 로드한다(같은 역할의 다른 모델은 언로드된다). 없으면 404, 받지 않았거나 없는 장치면 422, 다른 장치에 로드되어 있으면 409."""
+    choice = embedded_serving.load(get_settings(), key=key, device=data.device)
+    status_service.forget_connection_status(choice.role)
+
+
+@router.delete("/builtin/{key}/load", status_code=status.HTTP_204_NO_CONTENT)
+def unload_embedded(key: str) -> None:
+    """모델을 언로드한다. 없으면 404, 로드되어 있지 않으면 409."""
+    role = embedded_serving.unload(get_settings(), key=key)
+    status_service.forget_connection_status(role)
+
+
 @router.delete("/builtin/{key}")
 async def delete_builtin(key: str, db: Db) -> ModelRemovedRead:
-    """받아 둔 내장 모델 파일을 지운다. 없으면 404, 이번 실행에 올렸거나 학습이 쓰는 중이면 409."""
+    """받아 둔 시스템 모델 파일을 지운다. 없으면 404, 로드되어 있으면 409."""
     freed = await catalog_service.delete_builtin(db, settings=get_settings(), key=key)
+    return ModelRemovedRead(freed_bytes=freed)
+
+
+@router.delete("/base/{name:path}")
+async def delete_base(name: str, db: Db) -> ModelRemovedRead:
+    """받은 학습 베이스 모델의 파일을 지운다. 받지 않았으면 404, 학습이 도는 중이면 409."""
+    freed = await catalog_service.delete_base(db, settings=get_settings(), name=name)
     return ModelRemovedRead(freed_bytes=freed)
 
 
@@ -260,6 +342,23 @@ async def run_cleanup(data: CleanupCreate, db: Db) -> CleanupResultRead:
     result = await catalog_service.clean(db, settings=get_settings(), keys=data.keys)
     return CleanupResultRead(
         removed=result.removed, freed_bytes=result.freed_bytes, skipped=result.skipped
+    )
+
+
+def _embedded_read(row: embedded_serving.EmbeddedRow) -> EmbeddedRowRead:
+    return EmbeddedRowRead(
+        key=row.model.key,
+        name=row.model.label,
+        role=row.model.role,
+        total_bytes=row.model.total_bytes,
+        license_tag=row.model.license_tag,
+        license_note=row.model.license_note,
+        state=row.state,
+        detail=row.detail,
+        device=row.device,
+        phase=row.phase,
+        done_bytes=row.done_bytes,
+        needs_packages=row.needs_packages,
     )
 
 

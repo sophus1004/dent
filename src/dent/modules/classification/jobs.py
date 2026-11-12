@@ -207,6 +207,7 @@ async def run_training_job(
                 settings=dict(job.params["settings"]),
                 manual_keys=list(job.params.get("manual") or []),
                 base=job.params.get("base"),
+                keep_files=job.params.get("keep_files"),
                 decision_model_transport=decision_model_transport,
                 command=command,
             )

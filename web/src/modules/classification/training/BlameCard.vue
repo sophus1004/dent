@@ -32,7 +32,7 @@ function routeOf(bucket: ModelBucket) {
     return { name: 'classification-data', params: { datasetId: props.datasetId }, query: { model: bucket } }
   }
   return {
-    name: 'classification-training-wrong',
+    name: 'classification-models-wrong',
     params: { datasetId: props.datasetId },
     query: { model: String(props.model.number), bucket },
   }

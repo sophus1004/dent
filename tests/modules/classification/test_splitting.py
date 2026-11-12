@@ -11,7 +11,7 @@ from dent.modules.classification.schemas import FieldMappingCreate, ImportCreate
 from dent.system import splits
 from dent.system.models import ImportStatus
 from tests.modules.classification.helpers import Row, import_and_run
-from tests.system.helpers import HF_REPO, huggingface_transport, upload
+from tests.system.helpers import HF_REPO, huggingface_transport, place_default_base, upload
 
 API = "/api/v1/classification"
 
@@ -226,7 +226,7 @@ async def test_training_is_blocked_when_there_is_no_eval_set(
     # 준비: 모두 학습 쪽인 데이터셋 (바탕 모델 · 패키지는 있는 것처럼)
     from dent.system import training as system_training
 
-    monkeypatch.setattr(system_training, "base_model_folder", lambda _settings: tmp_path)
+    place_default_base(monkeypatch, tmp_path)
     monkeypatch.setattr(system_training, "missing_packages", list)
     rows = [Row(f"문장 {index}", "가" if index % 2 else "나", split="train") for index in range(40)]
     made = await make_dataset("평가셋 없음", rows)

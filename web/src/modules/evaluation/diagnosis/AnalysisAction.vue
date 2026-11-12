@@ -44,7 +44,7 @@ const TAG_CLASS =
 
 // 연결 상태의 낱말
 const STATUS_WORDS: Record<string, string> = {
-  judged: '판정',
+  judged: '씀',
   done: '함',
   not_connected: '미연결',
   failed: '실패',

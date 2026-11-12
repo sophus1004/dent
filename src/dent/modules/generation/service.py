@@ -25,11 +25,11 @@ from dent.modules.generation.models import (
 )
 from dent.modules.generation.rules import CheckKey
 from dent.modules.generation.schemas import ImportCreate
+from dent.system import connections, sources
 from dent.system import datasets as datasets_service
 from dent.system import imports as imports_service
-from dent.system import sources
 from dent.system.exceptions import ConflictError, InvalidInputError
-from dent.system.models import IMPORTING_STATUSES, Dataset, Import
+from dent.system.models import IMPORTING_STATUSES, Connection, ConnectionRole, Dataset, Import
 
 # 이 모듈의 이름. 데이터셋 목록의 module, 작업 대기열의 module, API 주소, 테이블 앞머리가 모두 이 이름이다.
 MODULE_NAME = "generation"
@@ -210,6 +210,16 @@ async def _summarize(db: AsyncSession, datasets: list[Dataset]) -> list[DatasetS
 # ---------- 데이터셋 설정 ----------
 
 
+async def pair_connection(db: AsyncSession, *, dataset_id: int) -> Connection | None:
+    """비교 만들기의 둘째 응답을 쓸 모델: 데이터셋 설정에서 고른 LLM(학습할 모델 등). 고르지 않았거나 지웠으면 None."""
+    settings = await find_settings(db, dataset_id=dataset_id)
+    if settings.pair_connection_id is None:
+        return None
+    picked = await connections.find_saved_connection(db, connection_id=settings.pair_connection_id)
+    is_chat = picked is not None and picked.role == ConnectionRole.LLM.value and picked.model
+    return picked if is_chat else None
+
+
 async def find_settings(db: AsyncSession, *, dataset_id: int) -> DatasetSettings:
     """데이터셋 설정. 저장한 적이 없으면 기본값(세션에 넣지 않은 새 줄)."""
     found = await db.get(DatasetSettings, dataset_id)
@@ -221,6 +231,7 @@ async def find_settings(db: AsyncSession, *, dataset_id: int) -> DatasetSettings
         is_eval=False,
         tokenizer_model=None,
         max_tokens=DEFAULT_MAX_TOKENS,
+        pair_connection_id=None,
     )
 
 

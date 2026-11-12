@@ -3,6 +3,7 @@
 - 학습할 모델 · 최대 길이를 바꾸면 길이 작업(lengths)을 넣는다(토크나이저를 받고 모든 대화를 다시 잰다).
 - 평가셋 표시를 바꾸면 다른 데이터셋들의 오염 대조(contamination)를 다시 넣는다. 평가셋이 되면 자기 대조 결과는 지운다.
 - 가져오기를 마치면(after_import) 같은 작업을 넣는다: 학습할 모델이 있으면 길이, 평가셋이면 모두 대조 · 아니면 자기만.
+- 비교 응답 모델(pair_connection_id)은 등록한 LLM만 고른다.
 데이터를 바꾸지 않는 값이라 데이터셋 수정 시각을 건드리지 않는다.
 """
 
@@ -15,7 +16,11 @@ from dent.modules.generation import contamination, lengths
 from dent.modules.generation import service as generation_service
 from dent.modules.generation.models import Contamination, DatasetSettings
 from dent.modules.generation.schemas import SettingsUpdate
-from dent.system import jobs, tokenizers
+from dent.system import connections, jobs, tokenizers
+from dent.system.exceptions import InvalidInputError
+from dent.system.models import ConnectionRole
+
+PAIR_MODEL_ROLE_MESSAGE = "비교 응답은 등록한 LLM 가운데서 고릅니다."
 
 
 async def update_settings(
@@ -44,6 +49,15 @@ async def update_settings(
     if "is_eval" in given and data.is_eval is not None:
         eval_changed = data.is_eval != stored.is_eval
         stored.is_eval = data.is_eval
+    if "pair_connection_id" in given:
+        if data.pair_connection_id is not None:
+            # 등록한 LLM이어야 한다(없으면 NotFoundError, 다른 역할이면 InvalidInputError).
+            picked = await connections.get_saved_connection(
+                db, connection_id=data.pair_connection_id
+            )
+            if picked.role != ConnectionRole.LLM.value:
+                raise InvalidInputError(PAIR_MODEL_ROLE_MESSAGE)
+        stored.pair_connection_id = data.pair_connection_id
     stored.updated_at = datetime.now(UTC)
     await db.flush()
     if length_changed:

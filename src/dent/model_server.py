@@ -1,22 +1,20 @@
 """모델 서버: python -m dent.model_server embedding|decision_model · python -m dent.model_server trained --port … --folder …
 
-런처가 실행할 때 고른 내장 모델(system/embedded_models.py, 환경 변수 RUN_ENV)마다 하나씩 띄운다. 127.0.0.1의 PORT+1(임베딩) ·
-PORT+2(판정 모델)에서 연다. 실행하자마자 /health로 단계를 알리고, 뒤에서 파일 확인 · 받기 → 장치 확인 → 불러오기 → 준비됨으로 간다.
+관리 프로세스가 로드해 둔 내장 모델(system/embedded_models.py, storage/models/choices.json)마다 하나씩 띄운다. 127.0.0.1의 PORT+1(임베딩) ·
+PORT+2(판정 모델)에서 연다. 실행하자마자 /health로 단계를 알리고, 뒤에서 파일 확인 → 장치 확인 → 불러오기 → 준비됨으로 간다.
 준비되기 전의 다른 요청에는 503을 준다. 실패해도 끝나지 않고 /health에 까닭을 둔다(홈의 모델 칸에 보인다).
 
-- 파일: 이 PC의 폴더를 골랐으면 sha256으로 같은 모델인지 확인하고(처음 한 번), 아니면 storage/models에 받는다.
+- 파일: 받기 작업이 받아 둔 것을 쓴다. 확인한 기록이 없으면 sha256으로 같은 모델인지 확인한다(처음 한 번).
 - 장치: 고른 장치(cuda:N · mps · cpu)가 없으면 말없이 바꾸지 않고 실패로 둔다(예: GPU 2번 없음).
-  올린 뒤에도 실제 장치를 다시 본다(laya는 메모리가 모자라면 스스로 CPU로 내려가므로).
 
 - 임베딩(bge-m3): OpenAI 호환 POST /v1/embeddings · GET /v1/models. dense 1,024차원(첫 토큰, 길이 1로 정규화).
-- 판정 모델(laya): laya의 /v1/systemone 서버를 그대로 쓰되 체크포인트를 storage/models/laya에서 읽는다.
 - 판정 모델(d1-2B): HTTP 서버가 없는 모델이라 model.system_one을 같은 모양의 POST /v1/systemone으로 감싼다.
   모델 코드는 받은 폴더의 .py를 실행한다(커밋 · sha256을 맞춘 파일만).
-- 학습한 판(trained): DENT가 학습한 분류 판 하나를 올려 POST /v1/classify(토큰 · 잘림 · logit · 확률)로 예측한다.
-  관리 프로세스가 올린 판(system_loaded_models)마다 하나씩 띄우고 종료한다(system/serving.py). 포트 · 폴더 · 장치는 인자로 받는다.
+- 학습한 판(trained): DENT가 학습한 분류 판 하나를 로드해 POST /v1/classify(토큰 · 잘림 · logit · 확률)로 예측한다.
+  관리 프로세스가 로드한 판(system_loaded_models)마다 하나씩 띄우고 종료한다(system/serving.py). 포트 · 폴더 · 장치는 인자로 받는다.
 
-torch · torchvision · transformers · laya는 쓸 때만 설치하는 패키지라 불러오기 단계에서만 import한다.
-모델은 모델 폴더에서만 읽고(허깅페이스 캐시를 쓰지 않는다) 인터넷에는 파일을 받을 때만 나간다.
+torch · torchvision · transformers는 쓸 때만 설치하는 패키지라 불러오기 단계에서만 import한다.
+모델은 모델 폴더에서만 읽고(허깅페이스 캐시를 쓰지 않는다) 인터넷에 나가지 않는다.
 """
 
 import argparse
@@ -72,13 +70,12 @@ LOAD_FAILED_DETAIL = "모델을 불러오지 못했습니다. storage/logs의 �
 BUSY_DETAIL = "모델 서버가 바쁩니다. 잠시 뒤에 다시 보내 주세요."
 GONE_DETAIL = "요청한 쪽이 기다리다 떠났습니다."
 
-# 장치 문제로 올리지 못했을 때의 까닭
+# 장치 문제로 로드하지 못했을 때의 까닭
 NO_APPLE_GPU_MESSAGE = "Apple GPU를 쓸 수 없습니다"
 NO_GPU_MESSAGE = "GPU를 쓸 수 없습니다 · 설치된 PyTorch가 GPU판이 아니거나 드라이버가 없습니다"
 MISSING_GPU_MESSAGE = "GPU {index}번이 없습니다 · 이 PC의 GPU {count}개"
 UNKNOWN_DEVICE_MESSAGE = "모르는 장치입니다 · {device}"
-OUT_OF_MEMORY_MESSAGE = "메모리가 모자라 {device}에 올리지 못했습니다"
-FELL_BACK_MESSAGE = "{device}에 올리지 못해 CPU로 내려갔습니다(메모리가 모자랄 수 있음)"
+OUT_OF_MEMORY_MESSAGE = "메모리가 모자라 {device}에 로드하지 못했습니다"
 
 # 학습한 판 역할의 이름(/health의 role · 명령 인자)
 TRAINED_ROLE = "trained"
@@ -89,7 +86,7 @@ CLASSIFY_MAX_INPUTS = PREDICT_MAX_TEXTS
 # 불러오기 함수: (모델 폴더, 폴더 모양, 장치) → (모델의 앱, /health에 더 실을 값)
 Loader = Callable[[Path, Layout, str], tuple[AsgiApp, dict[str, Any]]]
 
-# 남은 시간을 싣기 시작하는 받은 시간(초). 처음 몇 초는 속도가 흔들려 싣지 않는다.
+# 남은 시간을 싣기 시작하는 시간(초). 처음 몇 초는 속도가 흔들려 싣지 않는다.
 ETA_MIN_ELAPSED_S = 3.0
 
 # 받은 폴더의 모델 코드(.py)를 transformers가 옮겨 불러오는 폴더 (storage/models 안)
@@ -128,7 +125,7 @@ ENCODE_TIME_WEIGHT = 0.3
 
 @dataclass(frozen=True)
 class TrainedServed:
-    """올린 학습한 판(/health의 모델 칸). 받을 파일이 없어 크기는 0이다."""
+    """로드한 학습한 판(/health의 모델 칸). 받을 파일이 없어 크기는 0이다."""
 
     # 화면에 보일 이름 (데이터셋 #판)
     key: str
@@ -153,9 +150,9 @@ class ModelState:
         # 까닭이나 값 (실패 까닭 …). 없으면 ''
         self.detail = ""
 
-        # 내려받기: 받은 바이트 · 받기 시작한 시각(time.monotonic)
+        # 파일 확인: 잰 바이트 · 시작한 시각(time.monotonic)
         self.done_bytes = 0
-        self.download_started_at: float | None = None
+        self.verify_started_at: float | None = None
 
         # 쓰는 장치 (예: 'cuda:1 · RTX 4090', 'mps', 'cpu'). 불러오기 전에는 None
         self.device: str | None = None
@@ -163,23 +160,15 @@ class ModelState:
         # 준비된 뒤 /health에 더 싣는 값 (임베딩: dim, 판정 모델: loaded)
         self.ready_facts: dict[str, Any] = {}
 
-    def downloading(self) -> None:
-        """내려받기를 시작한다."""
-        self._start_files(ServerPhase.DOWNLOADING)
-
     def verifying(self) -> None:
-        """이 PC의 파일을 sha256으로 확인하기 시작한다."""
-        self._start_files(ServerPhase.VERIFYING)
-
-    def _start_files(self, phase: ServerPhase) -> None:
-        """파일 단계(받기 · 확인)를 시작한다. 진행을 0부터 잰다."""
+        """파일을 sha256으로 확인하기 시작한다. 진행을 0부터 잰다."""
         with self._lock:
-            self.phase = phase
+            self.phase = ServerPhase.VERIFYING
             self.done_bytes = 0
-            self.download_started_at = time.monotonic()
+            self.verify_started_at = time.monotonic()
 
     def progress(self, done_bytes: int) -> None:
-        """받은 바이트(모든 파일 합)를 적는다."""
+        """잰 바이트(모든 파일 합)를 적는다."""
         with self._lock:
             self.done_bytes = done_bytes
 
@@ -221,11 +210,10 @@ class ModelState:
             return body
 
     def _eta_s(self) -> int | None:
-        """받거나 확인하는 중이면 지금까지의 속도로 어림한 남은 초. 아직 모르면 None."""
-        is_files_phase = self.phase in (ServerPhase.DOWNLOADING, ServerPhase.VERIFYING)
-        if not is_files_phase or self.download_started_at is None:
+        """확인하는 중이면 지금까지의 속도로 어림한 남은 초. 아직 모르면 None."""
+        if self.phase is not ServerPhase.VERIFYING or self.verify_started_at is None:
             return None
-        elapsed = time.monotonic() - self.download_started_at
+        elapsed = time.monotonic() - self.verify_started_at
         is_too_early = elapsed < ETA_MIN_ELAPSED_S or self.done_bytes <= 0
         if is_too_early:
             return None
@@ -304,9 +292,9 @@ def prepare_model(
     loader: Loader,
     resolve_device: Callable[[str], tuple[str, str]],
 ) -> AsgiApp:
-    """파일을 확인하거나 받고, 고른 장치를 확인해 모델을 불러온 뒤 모델의 앱을 돌려준다.
+    """파일을 확인하고, 고른 장치를 확인해 모델을 불러온 뒤 모델의 앱을 돌려준다.
 
-    패키지가 없거나, 파일이 다르거나 받지 못하거나, 장치가 없으면 ExternalServiceError(까닭).
+    패키지가 없거나, 파일이 없거나 다르거나, 장치가 없으면 ExternalServiceError(까닭).
     """
     model = state.model
     missing = embedded_models.missing_packages([model])
@@ -315,7 +303,9 @@ def prepare_model(
     folder = embedded_models.model_folder(settings, choice)
     layout = embedded_models.files_ready(settings, folder, model)
     if layout is None:
-        layout = _prepare_files(state, settings=settings, choice=choice, folder=folder)
+        logger.info("모델 파일을 확인합니다(sha256): %s", folder)
+        state.verifying()
+        layout = embedded_models.verify_files(settings, folder, model, on_progress=state.progress)
     device, label = resolve_device(choice.device)
     state.loading(label)
     started = time.perf_counter()
@@ -323,24 +313,6 @@ def prepare_model(
     logger.info("모델 준비: %s · %s · %.1f초", model.key, label, time.perf_counter() - started)
     state.ready(facts)
     return app
-
-
-def _prepare_files(
-    state: ModelState, *, settings: Settings, choice: ModelChoice, folder: Path
-) -> Layout:
-    """이 PC의 폴더면 sha256으로 확인하고, storage/models면 빠진 파일을 받는다. 폴더 모양을 돌려준다."""
-    model = state.model
-    is_own_folder = choice.folder is None
-    has_all_files = embedded_models.layout_of(folder, model) is not None
-    if is_own_folder and not has_all_files:
-        logger.info("모델 파일을 받습니다: %s → %s", model.repo, folder)
-        state.downloading()
-        embedded_models.download_files(settings, folder, model, on_progress=state.progress)
-        logger.info("모델 파일을 모두 받았습니다: %s", folder)
-        return Layout.FILES
-    logger.info("모델 파일을 확인합니다(sha256): %s", folder)
-    state.verifying()
-    return embedded_models.verify_files(settings, folder, model, on_progress=state.progress)
 
 
 def resolve_torch_device(requested: str) -> tuple[str, str]:
@@ -553,50 +525,6 @@ def load_embedding(folder: Path, _layout: Layout, device: str) -> tuple[AsgiApp,
     return embedding_app(encoder.encode, name=name), {"dim": encoder.dim}
 
 
-# ---------- 판정 모델 (laya) ----------
-
-
-def load_laya(folder: Path, layout: Layout, device: str) -> tuple[AsgiApp, dict[str, Any]]:
-    """laya 체크포인트를 모두 불러와 판정 모델 호환 앱과 /health에 실을 값(loaded)을 돌려준다.
-
-    고른 장치에 올라가지 못하고 CPU로 내려갔으면 ExternalServiceError(말없이 CPU로 돌지 않게).
-    """
-    import torch
-    from laya.router import Router
-    from laya.serve import create_app
-    from transformers.utils import logging as transformers_logging
-
-    # 불러오기 진행 막대가 로그에 섞이지 않게 한다.
-    transformers_logging.disable_progress_bar()
-
-    router = Router(models=decision_model_checkpoints(folder, layout), device=device)
-    # 실행할 때 모두 올려 첫 판정을 빠르게 한다.
-    router.preload()
-    wanted = torch.device(device)
-    # laya는 장치에 올리지 못하면 스스로 CPU로 내려간다. 올라간 장치를 체크포인트마다 다시 본다.
-    placed = [agent.device for agent in getattr(router, "_agents", {}).values()]
-    fell_back = [
-        where for where in placed if where.type != wanted.type or where.index != wanted.index
-    ]
-    if fell_back:
-        raise ExternalServiceError(FELL_BACK_MESSAGE.format(device=device))
-    return create_app(router), {"loaded": sorted(router.loaded)}
-
-
-def decision_model_checkpoints(folder: Path, layout: Layout) -> dict[str, str]:
-    """laya 체크포인트 이름 → 폴더. 체크포인트 폴더는 그 체크포인트의 rl_agent_config.json이 있는 곳이다.
-
-    DENT 모양은 english · multilingual · typed-decisions 폴더가 나란하고, 저장소 모양은 english가 맨 위에 있다.
-    """
-    model = embedded_models.CATALOG["laya"]
-    found: dict[str, str] = {}
-    for item in model.files:
-        name, _, rest = item.path.partition("/")
-        if rest == "rl_agent_config.json":
-            found[name] = str(embedded_models.file_path(folder, item, layout).parent)
-    return found
-
-
 # ---------- 판정 모델 (d1) ----------
 
 # d1을 불러온 뒤 한 번 물어 커널을 미리 준비하는 판정
@@ -611,7 +539,7 @@ D1_WARMUP_QUESTIONS = {
 
 
 class DecideRequest(BaseModel):
-    """판정 요청 (/v1/systemone): 상태 하나와 이름 붙인 질문들. laya · TypeSafe Jev와 같은 모양이다."""
+    """판정 요청 (/v1/systemone): 상태 하나와 이름 붙인 질문들. TypeSafe Jev 같은 판정 모델 서버와 같은 모양이다."""
 
     # 모델 이름(비우면 이 서버의 모델). 다른 이름이면 404
     model: str | None = None
@@ -805,7 +733,7 @@ def prepare_trained(
     resolve_device: Callable[[str], tuple[str, str]],
     load: Callable[[Path, str, int], Classifier] = Classifier,
 ) -> AsgiApp:
-    """학습한 판을 고른 장치에 올려 앱을 돌려준다. 패키지가 없거나 장치가 없거나 메모리가 모자라면 ExternalServiceError."""
+    """학습한 판을 고른 장치에 로드해 앱을 돌려준다. 패키지가 없거나 장치가 없거나 메모리가 모자라면 ExternalServiceError."""
     # 학습한 판도 bge-m3와 같은 패키지(torch · transformers)로 돈다.
     missing = embedded_models.missing_packages([embedded_models.CATALOG["bge-m3"]])
     if missing:
@@ -827,7 +755,6 @@ def prepare_trained(
 
 LOADERS: dict[str, Loader] = {
     "bge-m3": load_embedding,
-    "laya": load_laya,
     "d1-2b": load_d1,
 }
 
@@ -844,7 +771,7 @@ async def _send_json(send: Send, status_code: int, body: dict[str, Any]) -> None
 
 
 def main(argv: list[str] | None = None) -> int:
-    """역할의 모델 서버를 실행한다. 설정이 틀렸거나 그 역할에 내장 모델을 고르지 않았으면 1."""
+    """역할의 모델 서버를 실행한다. 설정이 틀렸거나 그 역할에 로드해 둔 내장 모델이 없으면 1."""
     parser = argparse.ArgumentParser(
         prog="python -m dent.model_server", description="DENT 모델 서버"
     )
@@ -853,10 +780,10 @@ def main(argv: list[str] | None = None) -> int:
         choices=[*(role.value for role in embedded_models.MODELS_OF_ROLE), TRAINED_ROLE],
         help="모델의 역할",
     )
-    # 학습한 판(trained)만 쓰는 인자: 관리 프로세스가 올린 판(system/serving.ServerSpec)으로 채운다.
-    parser.add_argument("--loaded-id", type=int, help="올린 번호(로그 파일 이름)")
+    # 학습한 판(trained)만 쓰는 인자: 관리 프로세스가 로드한 판(system/serving.ServerSpec)으로 채운다.
+    parser.add_argument("--loaded-id", type=int, help="로드한 번호(로그 파일 이름)")
     parser.add_argument("--port", type=int, help="열 포트")
-    parser.add_argument("--device", help="올릴 장치: cuda:0 · mps · cpu")
+    parser.add_argument("--device", help="로드할 장치: cuda:0 · mps · cpu")
     parser.add_argument("--folder", type=Path, help="판의 모델 파일 폴더")
     parser.add_argument("--max-len", type=int, default=0, help="학습 때의 최대 토큰 길이")
     parser.add_argument("--name", default="", help="화면에 보일 이름(데이터셋 #판)")
@@ -871,9 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         setup_logging(settings, process=PROCESS_NAMES[role], label=label)
         choice = embedded_models.chosen_choice(role)
         if choice is None:
-            raise StartupError(
-                "이번에 올리기로 고른 내장 모델이 없습니다. uv run dent를 실행하며 고르세요."
-            )
+            raise StartupError("로드해 둔 내장 모델이 없습니다. 설정 › 시스템 모델에서 로드하세요.")
     except StartupError as error:
         report_startup_error(error, label=label)
         return 1

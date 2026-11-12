@@ -1,5 +1,5 @@
 // 시스템 API를 부르는 함수: 올린 파일, 허깅페이스 미리 보기, 데이터셋 목록, 가져오기 기록, 작업, 작업 실행기, 내보낸 파일,
-// 외부 모델 연결, 모델 목록, 판 올리기 · 내리기 · 예측, 학습 베이스 모델.
+// 외부 모델 연결, 모델 목록, 판 로드 · 언로드 · 예측, 학습 베이스 모델.
 // 주소 하나에 함수 하나이고, 이름은 백엔드 라우터 함수와 같다. 모두 /api/v1 아래에 있다.
 // 실패하면 http.ts의 ApiError(한국어 문장)를 던진다. 모듈만의 API는 각 모듈의 api.ts에 있다.
 import { request, upload, type UploadOptions } from '@/system/http'
@@ -9,10 +9,13 @@ import type {
   RepoPlanRead,
   CleanupPlanRead,
   CleanupResultRead,
+  ConnectionCheckCreate,
   ConnectionCheckRead,
+  ConnectionCreate,
   ConnectionRead,
   ConnectionRole,
   ConnectionUpdate,
+  EmbeddedRowRead,
   DatasetRead,
   DatasetUpdate,
   DeviceRead,
@@ -31,6 +34,7 @@ import type {
   LoadedRead,
   ModelCatalogRead,
   ModelRemovedRead,
+  ModelSettingsRead,
   PredictRead,
   TrainedLineRead,
   WorkersRead,
@@ -91,7 +95,7 @@ export function getImport(importId: number, signal?: AbortSignal): Promise<Impor
 }
 
 /** 작업 하나를 읽는다. 없으면 ApiError(404). */
-/** 학습 베이스 모델들(내장 bge-m3가 먼저) */
+/** 학습 베이스 모델들(기본 kcbert-large가 먼저) */
 export function listBaseModels(signal?: AbortSignal): Promise<BaseModelRead[]> {
   return request('GET', `${BASE}/base-models`, { signal })
 }
@@ -126,6 +130,16 @@ export function listJobs(query: JobQuery, signal?: AbortSignal): Promise<JobPage
 // ---------- 작업 실행기 ----------
 
 /** 정한 작업 실행기 수 · 번호마다 상태와 도는 작업 · 도는 작업과 대기 작업 수. */
+/** 학습한 모델 파일의 설정: 데이터셋마다 남길 판 수 */
+export function getModelSettings(signal?: AbortSignal): Promise<ModelSettingsRead> {
+  return request('GET', `${BASE}/models/settings`, { signal })
+}
+
+/** 남길 판 수를 바꾼다(다음에 학습이 끝날 때부터). 범위 밖이면 422 */
+export function updateModelSettings(keepFiles: number): Promise<ModelSettingsRead> {
+  return request('PUT', `${BASE}/models/settings`, { body: { keep_files: keepFiles } })
+}
+
 export function getWorkers(signal?: AbortSignal): Promise<WorkersRead> {
   return request('GET', `${BASE}/workers`, { signal })
 }
@@ -154,24 +168,34 @@ export function exportFileUrl(exportId: number): string {
 
 // ---------- 외부 모델 연결 ----------
 
-/** 세 역할(임베딩 · 판정 모델 · LLM)의 연결과 마지막 확인 결과. */
+/** 등록한 시스템 모델 모두(로드해 둔 내장 모델 포함)와 마지막 확인 결과 · 기본인지. 역할 차례. */
 export function listConnections(signal?: AbortSignal): Promise<ConnectionRead[]> {
   return request('GET', `${BASE}/connections`, { signal })
 }
 
-/** 저장하지 않고 연결만 확인한다. 주소 모양이 틀리면 422. */
-export function checkConnection(role: ConnectionRole, data: ConnectionUpdate): Promise<ConnectionCheckRead> {
-  return request('POST', `${BASE}/connections/${role}/check`, { body: data })
+/** 저장하지 않고 연결만 확인한다. 키를 비웠으면 connection_id 줄의 키를 쓴다. */
+export function checkConnection(data: ConnectionCheckCreate): Promise<ConnectionCheckRead> {
+  return request('POST', `${BASE}/connections/check`, { body: data })
 }
 
-/** 연결을 저장하고 바로 확인한 결과를 받는다. 주소 모양이 틀리면 422. */
-export function saveConnection(role: ConnectionRole, data: ConnectionUpdate): Promise<ConnectionRead> {
-  return request('PUT', `${BASE}/connections/${role}`, { body: data })
+/** 모델을 등록하고 바로 확인한다. 역할의 첫 모델이면 기본이 된다. */
+export function createConnection(data: ConnectionCreate): Promise<ConnectionRead> {
+  return request('POST', `${BASE}/connections`, { body: data })
 }
 
-/** 연결을 끊는다(저장한 연결을 지운다). 없으면 404. */
-export function deleteConnection(role: ConnectionRole): Promise<void> {
-  return request('DELETE', `${BASE}/connections/${role}`)
+/** 등록한 모델을 고치고 바로 확인한다. 키를 비우면 저장된 키를 그대로 둔다. */
+export function updateConnection(id: number, data: ConnectionUpdate): Promise<ConnectionRead> {
+  return request('PUT', `${BASE}/connections/${id}`, { body: data })
+}
+
+/** 등록한 모델을 지운다. 기본이었으면 다음 모델(내장 · 가장 먼저 등록한 것)이 기본이 된다. */
+export function deleteConnection(id: number): Promise<void> {
+  return request('DELETE', `${BASE}/connections/${id}`)
+}
+
+/** 역할의 기본을 고른다. null은 로드해 둔 내장 모델. */
+export function setDefaultConnection(role: ConnectionRole, connectionId: number | null): Promise<void> {
+  return request('PUT', `${BASE}/connections/defaults/${role}`, { body: { connection_id: connectionId } })
 }
 
 // ---------- LLM 도우미 ----------
@@ -218,7 +242,17 @@ export function useVersion(datasetId: number, number: number): Promise<TrainedLi
   return request('POST', `${BASE}/models/trained/${datasetId}/${number}/use`)
 }
 
-/** 판의 모델 파일만 지운다(기록 · 점수 · 그래프는 남음, 판 기록을 지우는 API는 없다). 학습 중이거나 쓰는 판이면 409. */
+/** 모델(데이터셋의 모든 판)의 파일을 지운다(쓰는 판도, 기록 · 점수 · 그래프는 남음). 학습 중 · 로드된 판이 있으면 409. */
+export function deleteModelFiles(datasetId: number): Promise<ModelRemovedRead> {
+  return request('DELETE', `${BASE}/models/trained/${datasetId}/files`)
+}
+
+/** 모델(데이터셋의 모든 판)을 기록까지 지운다. 학습 중 · 로드된 판 · 다른 데이터셋의 자식 판이 있으면 409. */
+export function deleteModel(datasetId: number): Promise<ModelRemovedRead> {
+  return request('DELETE', `${BASE}/models/trained/${datasetId}`)
+}
+
+/** 판의 모델 파일만 지운다(기록 · 점수 · 그래프는 남음). 학습 중이거나 쓰는 판이면 409. */
 export function deleteVersionFiles(datasetId: number, number: number): Promise<ModelRemovedRead> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}/files`)
 }
@@ -233,34 +267,64 @@ export function getGraph(signal?: AbortSignal): Promise<GraphRead> {
   return request('GET', `${BASE}/models/graph`, { signal })
 }
 
-/** 이 PC의 장치(판을 올릴 곳): GPU 다음에 CPU. */
+/** 이 PC의 장치(판을 로드할 곳): GPU 다음에 CPU. */
 export function getDevices(signal?: AbortSignal): Promise<DeviceRead[]> {
   return request('GET', `${BASE}/models/devices`, { signal })
 }
 
-/** 올린 판과 지금 단계(띄우는 중 · 불러오는 중 · 올라감 · 실패 · 멈춤). */
+/** 로드한 판과 지금 단계(띄우는 중 · 불러오는 중 · 로드됨 · 실패 · 멈춤). */
 export function getLoaded(signal?: AbortSignal): Promise<LoadedListRead> {
   return request('GET', `${BASE}/models/loaded`, { signal })
 }
 
-/** 판을 올린다(관리 프로세스가 몇 초 안에 띄움). 파일 · 라벨이 없거나 없는 장치면 422, 다른 장치 · 너무 많음 · 학습 중 GPU면 409. */
+/** 판을 로드한다(관리 프로세스가 몇 초 안에 띄움). 파일 · 라벨이 없거나 없는 장치면 422, 다른 장치 · 너무 많음 · 학습 중 GPU면 409. */
 export function loadVersion(datasetId: number, number: number, device: string): Promise<LoadedRead> {
   return request('POST', `${BASE}/models/trained/${datasetId}/${number}/load`, { body: { device } })
 }
 
-/** 판을 내린다. */
+/** 판을 언로드한다. */
 export function unloadVersion(datasetId: number, number: number): Promise<{ unloaded: boolean }> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}/load`)
 }
 
-/** 올린 판으로 예측한다. 올라가 있지 않거나 준비 전이면 409. */
+/** 로드한 판으로 예측한다. 로드되어 있지 않거나 준비 전이면 409. */
 export function predictVersion(datasetId: number, number: number, texts: string[]): Promise<PredictRead> {
   return request('POST', `${BASE}/models/trained/${datasetId}/${number}/predict`, { body: { texts } })
 }
 
-/** 받아 둔 내장 모델 파일을 지운다. 이번 실행에 올렸거나 학습이 쓰는 중이면 409. */
+/** 내장 모델 모두와 지금 상태(설정 › 시스템 모델의 줄). */
+export function listEmbeddedModels(signal?: AbortSignal): Promise<EmbeddedRowRead[]> {
+  return request('GET', `${BASE}/models/builtin`, { signal })
+}
+
+/** 받기 작업을 넣는다(모델 패키지 · 파일). 이미 받았거나 받는 중이면 409. */
+export function downloadEmbeddedModel(key: string): Promise<{ key: string; job_id: number }> {
+  return request('POST', `${BASE}/models/builtin/${key}/download`)
+}
+
+/** 받기를 멈춘다. 받는 중이 아니면 409. */
+export function stopEmbeddedDownload(key: string): Promise<void> {
+  return request('DELETE', `${BASE}/models/builtin/${key}/download`)
+}
+
+/** 모델을 장치에 로드한다(관리 프로세스가 몇 초 안에 띄움). 같은 역할의 다른 모델은 언로드된다. */
+export function loadEmbeddedModel(key: string, device: string): Promise<void> {
+  return request('POST', `${BASE}/models/builtin/${key}/load`, { body: { device } })
+}
+
+/** 모델을 언로드한다. */
+export function unloadEmbeddedModel(key: string): Promise<void> {
+  return request('DELETE', `${BASE}/models/builtin/${key}/load`)
+}
+
+/** 받아 둔 시스템 모델 파일을 지운다. 로드되어 있으면 409. */
 export function deleteBuiltin(key: string): Promise<ModelRemovedRead> {
   return request('DELETE', `${BASE}/models/builtin/${encodeURIComponent(key)}`)
+}
+
+/** 받은 학습 베이스 모델 파일을 지운다. 학습이 도는 중이면 409. 이름의 '/'는 주소에 그대로 둔다. */
+export function deleteBaseModel(name: string): Promise<ModelRemovedRead> {
+  return request('DELETE', `${BASE}/models/base/${name.split('/').map(encodeURIComponent).join('/')}`)
 }
 
 /** 받은 토크나이저를 지운다. */

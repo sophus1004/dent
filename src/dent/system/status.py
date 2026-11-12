@@ -1,13 +1,13 @@
 """실행된 뒤의 상태. API 서버의 /readyz가 이것을 돌려준다.
 
 DB 연결, 테이블 버전, storage는 '쓸 준비'의 조건이다. 하나라도 안 되면 준비되지 않은 것이다.
-작업 실행기와 외부 모델 서버(임베딩 · 판정 모델 · LLM · 학습할 모델)는 참고로만 알려 준다. 이것들이 안 돼도 데이터를 보고 고칠 수는 있다.
+작업 실행기와 외부 모델 서버(임베딩 · 판정 모델 · LLM, 역할마다 기본 모델)는 참고로만 알려 준다. 이것들이 안 돼도 데이터를 보고 고칠 수는 있다.
 
 외부 서버 연결은 system_connections에서 읽고, 확인 결과를 1분 동안 기억한다(화면이 부를 때마다 누르지 않게).
 기억은 (주소, 모델, 공급자, 키)를 함께 적어 두므로 연결을 바꾸면 바로 새로 확인한다. 저장 · 삭제할 때도 기억을 지운다.
 그래서 연결을 바꿔도 다시 실행할 필요가 없다.
 
-내장 모델(실행할 때 올린 것)은 먼저 모델 서버의 /health를 읽는다. 내려받는 중 · 불러오는 중이면
+내장 모델(로드해 둔 것)은 먼저 모델 서버의 /health를 읽는다. 확인하는 중 · 불러오는 중이면
 그 단계와 진행을 돌려주고 기억하지 않는다(준비되는 대로 바로 보이게). 준비되면 외부 서버와 똑같이 확인한다.
 홈의 모델 칸은 역할마다 한 줄(ModelInfo: 내장 · 모델 · 공급자 · 상태 · 진행)을 /readyz의 models로 받는다.
 """
@@ -18,7 +18,16 @@ from dataclasses import dataclass, field, replace
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.system import connections, decision_model, embedded_models, embedding, jobs, llm, workers
+from dent.system import (
+    connections,
+    decision_model,
+    embedded_models,
+    embedding,
+    jobs,
+    llm,
+    serving,
+    workers,
+)
 from dent.system.checks import check_schema as check_schema_version
 from dent.system.checks import check_storage, check_vector, connect_database
 from dent.system.config import Settings, get_settings
@@ -37,11 +46,9 @@ FAILED_WORD = "실패"
 NOT_CONNECTED_WORD = "미연결"
 
 # 내장 모델 서버가 준비되기 전의 상태 낱말. 화면은 ' · ' 앞의 낱말로 상태를 가른다.
-DOWNLOADING_WORD = "내려받는 중"
 VERIFYING_WORD = "확인하는 중"
 LOADING_WORD = "불러오는 중"
 PREPARING_WORDS = {
-    ServerPhase.DOWNLOADING: DOWNLOADING_WORD,
     ServerPhase.VERIFYING: VERIFYING_WORD,
     ServerPhase.LOADING: LOADING_WORD,
 }
@@ -49,13 +56,16 @@ PREPARING_WORDS = {
 # 내장 모델 서버가 답하지 않을 때의 까닭 (런처 없이 API 서버만 실행했거나 모델 서버가 멈췄다)
 MODEL_SERVER_OFF_DETAIL = "모델 서버 종료됨"
 
+# 로드한 뒤 관리 프로세스가 서버를 띄우는 동안의 값
+MODEL_SERVER_STARTING_DETAIL = "띄우는 중"
+
 # DB에 붙지 못해 확인하지 못한 항목의 설명
 AFTER_DATABASE_DETAIL = "DB에 붙은 뒤에 확인합니다."
 
 # 1GB (저장 공간 · 모델 파일 크기를 GB로 보인다)
 BYTES_PER_GB = 1024**3
 
-# 100% (내려받기 진행)
+# 100% (파일 확인 진행)
 PERCENT = 100
 
 # /readyz가 확인하는 외부 서버
@@ -63,7 +73,6 @@ CHECKED_ROLES = (
     ConnectionRole.EMBEDDING,
     ConnectionRole.DECISION_MODEL,
     ConnectionRole.LLM,
-    ConnectionRole.TARGET,
 )
 
 
@@ -85,7 +94,7 @@ class ModelInfo:
     # 역할: embedding · decision_model · llm
     role: str
 
-    # 내장 모델 이름(bge-m3 · laya). 내장이 아니면 None
+    # 내장 모델 이름(bge-m3 · d1-2B). 내장이 아니면 None
     embedded: str | None
 
     # 연결 주소. 미연결이면 None
@@ -97,19 +106,25 @@ class ModelInfo:
     # LLM 공급자. 없으면 None
     provider: str | None
 
-    # 상태: ok · downloading · verifying · loading · failed · off(미연결)
+    # 상태: ok · verifying · loading · failed · off(미연결)
     state: str
 
     # 값이나 까닭. 예: '1024차원 · 47ms', '연결 거부'. 없으면 ''
     detail: str
 
-    # 파일 받기 · 확인: 한 · 전체 바이트와 남은 초. 받거나 확인하는 중이 아니면 None
+    # 파일 확인: 잰 · 전체 바이트와 남은 초. 확인하는 중이 아니면 None
     done_bytes: int | None = None
     total_bytes: int | None = None
     eta_s: int | None = None
 
     # 쓰는 장치 (mps · cuda · cpu). 모르면 None
     device: str | None = None
+
+    # 기본 모델의 이름(등록할 때 붙인 이름 · 내장 모델 이름). 미연결이면 None
+    name: str | None = None
+
+    # 이 역할에 등록한 모델 수(로드해 둔 내장 모델 포함)
+    count: int = 0
 
 
 @dataclass
@@ -125,26 +140,26 @@ class Readiness:
     # 참고로만 알려 주는 상태 (작업 실행기, 임베딩, 판정 모델, LLM)
     info: dict[str, Check] = field(default_factory=dict)
 
-    # 홈의 모델 칸: 임베딩 · 판정 모델 · LLM · 학습할 모델 순서로 한 줄씩
+    # 홈의 모델 칸: 임베딩 · 판정 모델 · LLM 순서로 역할의 기본 모델 한 줄씩
     models: list[ModelInfo] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class ConnectionStatus:
-    """역할 하나의 연결과 그 상태."""
+    """등록한 모델(또는 로드해 둔 내장 모델) 하나와 그 상태."""
 
-    # 역할: embedding · decision_model · llm
-    role: ConnectionRole
+    # 연결. 내장 모델이면 번호(id)가 없다.
+    connection: Connection
 
-    # 저장된 연결. 없으면 None(미연결).
-    connection: Connection | None
+    # 역할의 기본인지
+    is_default: bool
 
-    # 마지막 확인 결과. 연결이 없으면 None.
-    check: ConnectionCheck | None
+    # 마지막 확인 결과
+    check: ConnectionCheck
 
 
-# 역할별 마지막 확인: (확인한 시각, 연결 값(_target_of), 결과)
-_connection_cache: dict[ConnectionRole, tuple[float, tuple[str | None, ...], ConnectionCheck]] = {}
+# 연결 값마다 마지막 확인: (역할, 연결 값(_target_of)) → (확인한 시각, 결과)
+_connection_cache: dict[tuple[str, tuple[str | None, ...]], tuple[float, ConnectionCheck]] = {}
 
 
 async def collect_readiness(
@@ -233,13 +248,19 @@ async def _connection_info(
 ) -> tuple[Check, ModelInfo]:
     """/readyz에 보일 연결 한 줄과 홈의 모델 칸 한 줄.
 
-    연결 한 줄: '연결됨 · 1024차원 · 42ms' · '실패 · 연결 거부' · '미연결' · '내려받는 중 · 43% · 0.9 / 2.2GB'.
+    연결 한 줄: '연결됨 · 1024차원 · 42ms' · '실패 · 연결 거부' · '미연결' · '확인하는 중 · 43% · 0.9 / 2.2GB'.
     """
     connection = await connections.get_connection(db, role=role)
-    embedded = embedded_models.chosen_model(role)
+    count = len(await connections.saved_connections(db, role=role))
+    if embedded_models.chosen_model(role) is not None:
+        count += 1
     if connection is None:
-        model = _model_info(role, embedded=None, connection=None, state="off", detail="")
+        model = _model_info(
+            role, embedded=None, connection=None, state="off", detail="", count=count
+        )
         return Check(ok=False, detail=NOT_CONNECTED_WORD), model
+    # 기본이 내장 모델이면(번호 없음) 그 이름을 싣는다. 등록한 모델을 기본으로 골랐으면 내장 모델이 돌아도 싣지 않는다.
+    embedded = embedded_models.chosen_model(role) if connection.id is None else None
     result = await connection_status(db, connection, transport=transport)
     phase = result.facts.get("phase")
     preparing_word = PREPARING_WORDS.get(ServerPhase(phase)) if isinstance(phase, str) else None
@@ -257,6 +278,7 @@ async def _connection_info(
         state=state,
         detail=result.detail,
         facts=result.facts,
+        count=count,
     )
     return check, model
 
@@ -274,8 +296,9 @@ def _model_info(
     state: str,
     detail: str,
     facts: dict[str, connections.FactValue] | None = None,
+    count: int = 0,
 ) -> ModelInfo:
-    """홈의 모델 칸 한 줄. 내려받기 진행과 장치는 확인 결과(facts)에서 꺼낸다."""
+    """홈의 모델 칸 한 줄. 파일 확인 진행과 장치는 확인 결과(facts)에서 꺼낸다."""
     facts = facts or {}
 
     def number(name: str) -> int | None:
@@ -295,6 +318,8 @@ def _model_info(
         total_bytes=number("total_bytes"),
         eta_s=number("eta_s"),
         device=device if isinstance(device, str) else None,
+        name=None if connection is None else connection.name,
+        count=count,
     )
 
 
@@ -323,15 +348,16 @@ async def connection_status(
     """저장된 연결의 상태. 1분 안에 같은 주소 · 모델로 확인한 결과가 있으면 그것을 쓴다.
 
     recheck면 기억을 쓰지 않고 새로 확인한다(저장 직후). 내장 모델이면 모델 서버의 단계를 먼저 본다:
-    준비되기 전이면 facts.phase(downloading · loading · failed)와 진행을 담아 돌려주고 기억하지 않는다.
+    준비되기 전이면 facts.phase(verifying · loading · failed)와 진행을 담아 돌려주고 기억하지 않는다.
     준비됐으면 외부 서버처럼 확인하고 장치(facts.device)를 붙인다.
     """
     role = ConnectionRole(connection.role)
     settings = get_settings()
     server: embedded_models.ServerState | None = None
-    if embedded_models.chosen_model(role) is not None:
+    is_embedded = connection.id is None and embedded_models.chosen_model(role) is not None
+    if is_embedded:
         server = await embedded_models.read_server(settings, role, transport=transport)
-        preparing = _preparing_check(server)
+        preparing = _preparing_check(server, role=role, settings=settings)
         if preparing is not None:
             return preparing
     result = await _remembered_status(db, connection, recheck=recheck, transport=transport)
@@ -341,9 +367,24 @@ async def connection_status(
     return result
 
 
-def _preparing_check(server: embedded_models.ServerState | None) -> ConnectionCheck | None:
-    """내장 모델 서버가 준비되기 전이면 그 단계의 확인 결과, 준비됐으면 None."""
-    if server is None:
+def _preparing_check(
+    server: embedded_models.ServerState | None, *, role: ConnectionRole, settings: Settings
+) -> ConnectionCheck | None:
+    """내장 모델 서버가 준비되기 전이면 그 단계의 확인 결과, 준비됐으면 None.
+
+    모델을 바꾸는 동안 앞 모델의 서버가 아직 포트에서 답하면 준비되지 않은 것으로 본다(그 답을 기억하지 않게).
+    """
+    model = embedded_models.chosen_model(role)
+    is_changing = server is not None and server.model not in (None, model and model.key)
+    if server is None or is_changing:
+        running = serving.read_embedded_state(settings)
+        is_starting = running is not None and running.get(role.value) is not False
+        if is_starting:
+            return ConnectionCheck(
+                ok=False,
+                detail=MODEL_SERVER_STARTING_DETAIL,
+                facts={"phase": ServerPhase.LOADING.value},
+            )
         return ConnectionCheck(
             ok=False, detail=MODEL_SERVER_OFF_DETAIL, facts={"phase": ServerPhase.FAILED.value}
         )
@@ -375,17 +416,16 @@ async def _remembered_status(
     transport: httpx.AsyncBaseTransport | None,
 ) -> ConnectionCheck:
     """1분 안에 같은 연결 값으로 확인한 결과가 있으면 그것, 없거나 recheck면 새로 확인해 기억한다."""
-    role = ConnectionRole(connection.role)
+    key = (connection.role, _target_of(connection))
     now = time.monotonic()
-    cached = _connection_cache.get(role)
+    cached = _connection_cache.get(key)
     if cached is not None and not recheck:
-        checked_at, target, result = cached
-        is_same_target = target == _target_of(connection)
+        checked_at, result = cached
         is_recent = now - checked_at < CONNECTION_STATUS_TTL_S
-        if is_same_target and is_recent:
+        if is_recent:
             return result
     result = await check_connection(db, connection, transport=transport)
-    _connection_cache[role] = (now, _target_of(connection), result)
+    _connection_cache[key] = (now, result)
     return result
 
 
@@ -395,23 +435,23 @@ def _target_of(connection: Connection) -> tuple[str | None, ...]:
 
 
 def forget_connection_status(role: ConnectionRole | None = None) -> None:
-    """기억한 확인 결과를 지운다. 연결을 저장 · 삭제하면 부른다. role이 없으면 모두 지운다."""
-    if role is None:
-        _connection_cache.clear()
-        return
-    _connection_cache.pop(role, None)
+    """기억한 확인 결과를 지운다. 연결을 고치거나 지우면 부른다. role이 없으면 모두 지운다."""
+    for key in list(_connection_cache):
+        if role is None or key[0] == role.value:
+            _connection_cache.pop(key, None)
 
 
 async def list_connection_statuses(
     db: AsyncSession, *, transport: httpx.AsyncBaseTransport | None = None
 ) -> list[ConnectionStatus]:
-    """역할마다(임베딩 · 판정 모델 · LLM · 학습할 모델) 연결과 상태. 저장하지 않은 역할도 빈 줄로 넣는다."""
-    saved = {row.role: row for row in await connections.list_connections(db)}
+    """등록한 모델 모두(로드해 둔 내장 모델 포함)와 상태 · 기본인지. 역할 차례."""
+    defaults = await connections.default_keys(db)
     statuses: list[ConnectionStatus] = []
-    for role in ConnectionRole:
-        connection = saved.get(role.value)
-        check = None
-        if connection is not None:
-            check = await connection_status(db, connection, transport=transport)
-        statuses.append(ConnectionStatus(role=role, connection=connection, check=check))
+    for connection in await connections.list_connections(db):
+        role = ConnectionRole(connection.role)
+        key = connection.id if connection.id is not None else connections.EMBEDDED_DEFAULT
+        check = await connection_status(db, connection, transport=transport)
+        statuses.append(
+            ConnectionStatus(connection=connection, is_default=defaults[role] == key, check=check)
+        )
     return statuses

@@ -68,7 +68,7 @@ from dent.system.models import (
 
 HELPER_JOB_KIND = "helper"
 
-LLM_NOT_CONNECTED_MESSAGE = "LLM이 연결되지 않았습니다. 연결 설정에서 LLM을 저장해 주세요."
+LLM_NOT_CONNECTED_MESSAGE = "LLM이 연결되지 않았습니다. 설정 › 시스템 모델에서 LLM을 등록해 주세요."
 ALREADY_RUNNING_MESSAGE = "도우미가 이미 일하는 중입니다."
 NOT_FIXABLE_MESSAGE = "AI로 고칠 수 없는 것을 골랐습니다. 남은 것을 다시 읽어 주세요."
 BALANCE_BLOCKED_MESSAGE = "막힘 · 심각이 남아 새 문장을 만들지 않음"

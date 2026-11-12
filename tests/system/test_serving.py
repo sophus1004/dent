@@ -1,4 +1,4 @@
-"""판 올리기 · 내리기 · 예측(system/serving.py): 원하는 상태 적기 · 막기 · 지금 단계 · 라벨 이름 붙이기."""
+"""판 로드 · 언로드 · 예측(system/serving.py): 원하는 상태 적기 · 막기 · 지금 단계 · 라벨 이름 붙이기."""
 
 import httpx
 import pytest
@@ -117,7 +117,7 @@ async def test_load_raises_conflict_for_another_device_too_many_or_a_gpu_while_t
         training_active=False,
     )
 
-    # 실행 · 확인: 다른 장치 · 학습 중 GPU는 막고, 학습 중이어도 CPU는 올린다
+    # 실행 · 확인: 다른 장치 · 학습 중 GPU는 막고, 학습 중이어도 CPU는 로드한다
     with pytest.raises(ConflictError, match="이미 mps"):
         await serving.load(
             db_session,
@@ -147,7 +147,7 @@ async def test_load_raises_conflict_for_another_device_too_many_or_a_gpu_while_t
     assert on_cpu.device == "cpu"
     monkeypatch.setattr(serving, "MAX_LOADED", 2)
     third = await make_loadable_line(db_session, "뉴스 주제")
-    with pytest.raises(ConflictError, match="까지 올립니다"):
+    with pytest.raises(ConflictError, match="까지 로드합니다"):
         await serving.load(
             db_session,
             settings=settings,
@@ -241,7 +241,7 @@ async def test_predict_raises_conflict_when_not_loaded_or_not_ready(db_session):
     dataset = await make_loadable_line(db_session)
 
     # 실행 · 확인
-    with pytest.raises(ConflictError, match="올라가 있지 않은"):
+    with pytest.raises(ConflictError, match="로드되어 있지 않은"):
         await serving.predict(
             db_session,
             settings=settings,
@@ -271,7 +271,7 @@ async def test_predict_raises_conflict_when_not_loaded_or_not_ready(db_session):
 
 
 async def test_loaded_versions_are_kept_out_of_cleanup_and_file_deletion(db_session):
-    # 준비: 쓰지 않는 판을 올린다(올리지 않았으면 정리할 것)
+    # 준비: 쓰지 않는 판을 로드한다(로드하지 않았으면 정리할 것)
     settings = get_settings()
     dataset = await make_loadable_line(db_session)
     model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
@@ -301,9 +301,9 @@ async def test_loaded_versions_are_kept_out_of_cleanup_and_file_deletion(db_sess
     # 실행
     plan = await model_catalog.cleanup_plan(db_session, settings=settings)
 
-    # 확인: 정리에서 빠지고 파일을 지우려 하면 409, 내리면 지울 수 있다
-    assert ("고객 문의 #1", "올라감") in plan.protected
-    with pytest.raises(ConflictError, match="올라간 판"):
+    # 확인: 정리에서 빠지고 파일을 지우려 하면 409, 언로드하면 지울 수 있다
+    assert ("고객 문의 #1", "로드됨") in plan.protected
+    with pytest.raises(ConflictError, match="로드된 판"):
         await model_catalog.delete_version_files(
             db_session, settings=settings, dataset_id=dataset.id, number=1
         )
@@ -316,7 +316,7 @@ async def test_loaded_versions_are_kept_out_of_cleanup_and_file_deletion(db_sess
 
 
 async def test_unload_all_forgets_every_loaded_version(db_session):
-    # 준비: 지난 실행에 올린 판 둘
+    # 준비: 지난 실행에 로드한 판 둘
     settings = get_settings()
     first = await make_loadable_line(db_session)
     second = await make_loadable_line(db_session, "백과 문장")

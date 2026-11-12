@@ -4,20 +4,17 @@
 `dent stop`으로 관리 프로세스 · API 서버 · 작업 실행기 · 모델 서버 · 내장 DB가 모두 종료되는지 본다.
 Windows · macOS · Linux에서 같은 명령으로 잰다. 여러 OS를 확인하는 CI가 쓴다. 되면 0, 안 되면 1로 끝나고 로그를 보인다.
 
---model: 내장 임베딩(bge-m3)을 CPU에 올려 본다. 모델 패키지를 이 PC에 맞는 판으로 설치하고(런처와 같은 명령),
-지난번 선택(storage/models/choices.json)을 CPU로 적은 뒤 실행해서, 모델이 준비되면 임베딩 하나를 받아 본다.
-처음이면 모델 파일(약 2.1GB)을 받는다.
+--model: 내장 임베딩(bge-m3)을 CPU에 올려 본다. 화면의 [받기]와 같은 함수로 모델 패키지와 파일(처음이면 약 2.1GB)을 받고,
+storage/models/choices.json에 CPU로 적은 뒤 실행해서, 모델이 준비되면 임베딩 하나를 받아 본다.
 """
 
 import argparse
 import io
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -37,9 +34,6 @@ READY_TIMEOUT_S = 180
 MODEL_TIMEOUT_S = 1800
 STOP_TIMEOUT_S = 120
 
-# 모델 패키지 설치를 기다리는 최대 시간(초)
-INSTALL_TIMEOUT_S = 1800
-
 # 상태를 묻는 간격(초)
 POLL_INTERVAL_S = 2.0
 
@@ -56,11 +50,7 @@ def main() -> int:
 
     settings = Settings(port=PORT)
     if args.model:
-        _install_model_packages()
-        choice = ModelChoice(ConnectionRole.EMBEDDING, device="cpu")
-        embedded_models.save_choices(
-            settings, {ConnectionRole.EMBEDDING: choice, ConnectionRole.DECISION_MODEL: None}
-        )
+        _download_embedding(settings)
 
     started = _dent("--no-browser", "-y", timeout=READY_TIMEOUT_S)
     ok = started.returncode == 0 and _check(settings, model=args.model)
@@ -158,22 +148,16 @@ def _embed(port: int, text: str) -> list[float]:
         return json.load(response)["data"][0]["embedding"]
 
 
-def _install_model_packages() -> None:
-    """런처와 같은 명령으로 모델 패키지를 이 PC에 맞는 판으로 설치한다."""
-    uv = os.environ.get("UV") or shutil.which("uv")
-    if uv is None:
-        raise SystemExit("uv를 찾지 못했습니다")
-    with tempfile.TemporaryDirectory() as folder:
-        constraints = Path(folder) / "constraints.txt"
-        subprocess.run(
-            embedded_models.export_command(uv, constraints), cwd=PROJECT_ROOT, check=True
-        )
-        subprocess.run(
-            embedded_models.install_command(uv, sys.executable, constraints),
-            cwd=PROJECT_ROOT,
-            check=True,
-            timeout=INSTALL_TIMEOUT_S,
-        )
+def _download_embedding(settings: Settings) -> None:
+    """화면의 [받기]와 같은 함수로 임베딩 모델의 패키지와 파일을 받고, CPU에 올려 두기로 적는다."""
+    model = embedded_models.CATALOG["bge-m3"]
+    if embedded_models.missing_packages([model]):
+        embedded_models.install_packages(should_stop=lambda: False)
+    folder = settings.embedded_models_path / model.key
+    if embedded_models.files_ready(settings, folder, model) is None:
+        embedded_models.download_files(settings, folder, model, on_progress=lambda _done: None)
+    choice = ModelChoice(ConnectionRole.EMBEDDING, device="cpu")
+    embedded_models.save_choice(settings, ConnectionRole.EMBEDDING, choice)
 
 
 def _get_json(url: str) -> dict | None:

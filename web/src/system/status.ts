@@ -1,13 +1,13 @@
-// /readyz의 답을 화면 줄로 바꾼다. 홈의 시스템 · 모델 칸, 상태 화면, 사이드바 상태 줄이 같이 쓴다.
+// /readyz의 답을 화면 줄로 바꾼다. 홈의 시스템 · 모델 칸, 설정 › 상태, 사이드바 설정 줄이 같이 쓴다.
 // 시스템 줄(DB · 스키마 · 저장 공간 · 작업 실행기): "이름 · 상태 · 값". 서버의 detail은 문장일 때가 있어
 // 그대로 보이지 않고, 필요한 값(버전, 여유 공간 …)만 뽑아 쓴다.
-// 모델 줄(임베딩 · 판정 모델 · LLM): /readyz의 models에서 모델 이름 · 출처(내장 · 공급자 · 주소) · 상태 · 값 · 내려받기 진행.
+// 모델 줄(임베딩 · 판정 모델 · LLM): /readyz의 models에서 기본 모델의 이름 · 출처(내장 · 공급자 · 주소) · 상태 · 값 · 내려받기 진행 ·
+// 그 밖에 등록한 모델 수.
 import {
   Bot,
   Cpu,
   Database,
   Gavel,
-  GraduationCap,
   HardDrive,
   Layers,
   Waypoints,
@@ -33,7 +33,7 @@ export interface SystemRow {
   value: string
   // 값 앞의 태그. 예: '내장'(내장 DB). 없으면 null
   tag: string | null
-  // 서버가 준 원래 설명. 준비 조건이 안 될 때 상태 화면에서만 보인다.
+  // 서버가 준 원래 설명. 준비 조건이 안 될 때 설정 › 상태에서만 보인다.
   detail: string
   // 줄 끝의 작은 버튼(예: 작업 실행기 [설정]). 없으면 null
   action: SystemRowAction | null
@@ -46,7 +46,7 @@ export interface SystemRowAction {
   run: () => void
 }
 
-// 모델 줄의 상태: good 실행 중 · 연결됨, run 내려받는 중 · 확인하는 중 · 불러오는 중, bad 실패, off 미연결
+// 모델 줄의 상태: good 실행 중 · 연결됨, run 확인하는 중 · 불러오는 중, bad 실패, off 미연결
 export type ModelTone = SystemTone | 'run'
 
 export interface ModelRow {
@@ -55,18 +55,20 @@ export interface ModelRow {
   icon: LucideIcon
   // 예: '임베딩'
   name: string
-  // 모델 이름. 예: 'BAAI/bge-m3'. 미연결이거나 판정 모델 자동 고르기면 ''
+  // 기본 모델의 이름. 예: 'BAAI/bge-m3', '사내 GPU · Qwen3-32B'. 미연결이면 ''
   model: string
+  // 기본 말고 더 등록한 모델 수(줄에 '외 n'). 없으면 0
+  others: number
   // 출처 태그: 내장이면 '내장', LLM이면 공급자 이름, 그 밖의 외부 서버는 ''
   source: string
   // 내장 모델인지 (출처 태그를 강조 색으로)
   embedded: boolean
   tone: ModelTone
-  // 상태 낱말: 실행 중 · 연결됨 · 내려받는 중 · 확인하는 중 · 불러오는 중 · 실패 · 미연결
+  // 상태 낱말: 실행 중 · 연결됨 · 확인하는 중 · 불러오는 중 · 실패 · 미연결
   word: string
   // 값이나 까닭. 예: 'mps · 1024차원 · 47ms', 'api.openai.com · 1117ms', '연결 거부'
   value: string
-  // 내려받는 중이면 0~1과 글자(예: '43% · 0.9 / 2.2 GB · 약 2분'), 아니면 null
+  // 파일을 확인하는 중이면 0~1과 글자(예: '43% · 0.9 / 2.2 GB · 약 2분'), 아니면 null
   progress: { fraction: number; text: string } | null
 }
 
@@ -78,7 +80,6 @@ const MODEL_ROLES: Record<ModelInfoRead['role'], { icon: LucideIcon; name: strin
   embedding: { icon: Waypoints, name: '임베딩' },
   decision_model: { icon: Gavel, name: '판정 모델' },
   llm: { icon: Bot, name: 'LLM' },
-  target: { icon: GraduationCap, name: '학습할 모델' },
 }
 
 // 1GB (내려받기 진행을 GB로 보인다)
@@ -112,7 +113,7 @@ export function systemRows(readiness: ReadinessRead): SystemRow[] {
   ]
 }
 
-/** /readyz의 models를 모델 줄 세 개(임베딩 · 판정 모델 · LLM)로. */
+/** /readyz의 models를 모델 줄 세 개(임베딩 · 판정 모델 · LLM의 기본 모델)로. */
 export function modelRows(readiness: ReadinessRead): ModelRow[] {
   return (readiness.models ?? []).map(modelRow)
 }
@@ -121,12 +122,14 @@ export function modelRows(readiness: ReadinessRead): ModelRow[] {
 function modelRow(info: ModelInfoRead): ModelRow {
   const role = MODEL_ROLES[info.role]
   const embedded = info.embedded !== null
+  // 이름을 따로 주지 않은 모델은 이름이 역할 이름이라(판정 모델 자동 고르기) 모델 이름 · 내장 모델 이름을 보인다
+  const isNamed = info.name !== null && info.name !== role.name
   const base = {
     key: info.role,
     icon: role.icon,
     name: role.name,
-    // 판정 모델은 연결에 모델 이름이 없어(서버가 고름) 내장 모델 이름을 보인다
-    model: info.model ?? info.embedded ?? '',
+    model: isNamed ? (info.name ?? '') : (info.model ?? info.embedded ?? ''),
+    others: Math.max(0, info.count - 1),
     source: sourceOf(info),
     embedded,
     progress: null,
@@ -140,15 +143,14 @@ function modelRow(info: ModelInfoRead): ModelRow {
     const value = base.model ? joined([host, detail]) : detail
     return { ...base, model, tone: 'good', word: '연결됨', value }
   }
-  if (info.state === 'downloading' || info.state === 'verifying') {
-    const word = info.state === 'downloading' ? '내려받는 중' : '확인하는 중'
-    return { ...base, tone: 'run', word, value: '', progress: downloadProgress(info) }
+  if (info.state === 'verifying') {
+    return { ...base, tone: 'run', word: '확인하는 중', value: '', progress: verifyProgress(info) }
   }
   if (info.state === 'loading') {
     return { ...base, tone: 'run', word: '불러오는 중', value: joined([info.device, info.detail]) }
   }
   if (info.state === 'failed') return { ...base, tone: 'bad', word: '실패', value: info.detail }
-  return { ...base, model: '', source: embedded ? '내장' : '', tone: 'off', word: '미연결', value: '' }
+  return { ...base, model: '', others: 0, source: embedded ? '내장' : '', tone: 'off', word: '미연결', value: '' }
 }
 
 // 출처 태그: 내장 · LLM 공급자 이름 · 그 밖은 없음(값에 주소가 보인다)
@@ -184,8 +186,8 @@ function joined(parts: (string | null | undefined)[]): string {
   return parts.filter((part) => part).join(' · ')
 }
 
-// 내려받기 진행: 0~1과 '43% · 0.9 / 2.2 GB · 약 2분'
-function downloadProgress(info: ModelInfoRead): { fraction: number; text: string } {
+// 파일 확인 진행: 0~1과 '43% · 0.9 / 2.2 GB · 약 2분'
+function verifyProgress(info: ModelInfoRead): { fraction: number; text: string } {
   const total = info.total_bytes ?? 0
   const done = info.done_bytes ?? 0
   const fraction = total > 0 ? Math.min(done / total, 1) : 0

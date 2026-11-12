@@ -1,10 +1,11 @@
-"""학습한 모델 판을 메모리에 올리고 내리고, 올린 판으로 예측한다(DENT 화면과 스튜디오가 함께 쓴다).
+"""학습한 모델 판을 메모리에 로드하고 언로드하고, 로드한 판으로 예측한다(DENT 화면과 스튜디오가 함께 쓴다).
 
 원하는 상태는 system_loaded_models에 적고, 관리 프로세스(supervisor)가 몇 초마다 읽어 판마다 모델 서버
 (python -m dent.model_server trained)를 띄우거나 종료한다. 화면은 상태만 적고 프로세스를 직접 띄우지 않는다.
-지금 단계는 그 판의 모델 서버 /health(불러오는 중 · 올라감 · 실패)와, 관리 프로세스가 적는 상태 파일
-(storage/run/trained-servers.json: 서버가 도는지 · 멈췄는지)로 안다.
-같은 판은 한 번만 올리고, 판 기록이나 데이터셋을 지우면 그 줄도 지워져 서버가 종료된다.
+지금 단계는 그 판의 모델 서버 /health(불러오는 중 · 로드됨 · 실패)와, 관리 프로세스가 적는 상태 파일
+(storage/run/trained-servers.json: 서버가 도는지 · 멈췄는지)로 안다. 내장 모델의 서버도 같은 모양의 파일을 둔다
+(embedded-servers.json, 로드는 system/embedded_serving.py).
+같은 판은 한 번만 로드하고, 판 기록이나 데이터셋을 지우면 그 줄도 지워져 서버가 종료된다.
 """
 
 import asyncio
@@ -26,10 +27,10 @@ from dent.system.exceptions import ConflictError, ExternalServiceError, InvalidI
 from dent.system.models import Dataset, LoadedModel, TrainedModel, TrainingStatus
 from dent.system.schemas import PREDICT_MAX_TEXTS
 
-# 올린 판의 모델 서버 포트: 화면 포트 + 이 값부터(내장 모델 서버는 + 1 · + 2를 쓴다)
+# 로드한 판의 모델 서버 포트: 화면 포트 + 이 값부터(내장 모델 서버는 + 1 · + 2를 쓴다)
 PORT_OFFSET = 10
 
-# 함께 올릴 수 있는 판 수. 판 하나가 GPU 메모리 1 GB 남짓이고 포트를 이만큼 잡아 둔다.
+# 함께 로드할 수 있는 판 수. 판 하나가 GPU 메모리 1 GB 남짓이고 포트를 이만큼 잡아 둔다.
 MAX_LOADED = 8
 
 # 모델 서버에 단계를 묻는 시간 한도(초). 목록을 읽을 때마다 묻으므로 짧게 둔다.
@@ -38,41 +39,42 @@ HEALTH_TIMEOUT_S = 1.0
 # 예측 요청의 시간 한도(초)
 PREDICT_TIMEOUT_S = 30.0
 
-# 관리 프로세스가 올린 판의 서버마다 상태를 적는 파일 (storage/run 안, 작업 실행기 상태 파일과 같은 자리)
+# 관리 프로세스가 로드한 판의 서버마다 상태를 적는 파일 (storage/run 안, 작업 실행기 상태 파일과 같은 자리)
 STATE_FILE_NAME = "trained-servers.json"
+EMBEDDED_STATE_FILE_NAME = "embedded-servers.json"
 RUN_DIR_NAME = "run"
 
 # 같은 관리 프로세스인지 가를 때 만든 시각이 달라도 되는 차이(초)
 CREATE_TIME_TOLERANCE_S = 1.0
 
-NOT_DONE_MESSAGE = "다 학습한 판만 올릴 수 있습니다."
-NO_FILES_MESSAGE = "파일이 없는 판은 올릴 수 없습니다(정리 · 파일 지우기로 지움)."
-NO_LABELS_MESSAGE = "라벨 이름이 없는 판은 올릴 수 없습니다."
+NOT_DONE_MESSAGE = "다 학습한 판만 로드할 수 있습니다."
+NO_FILES_MESSAGE = "파일이 없는 판은 로드할 수 없습니다(정리 · 파일 지우기로 지움)."
+NO_LABELS_MESSAGE = "라벨 이름이 없는 판은 로드할 수 없습니다."
 UNKNOWN_DEVICE_MESSAGE = "이 PC에 없는 장치입니다 · {device}"
-OTHER_DEVICE_MESSAGE = "이미 {device}에 올라가 있습니다 · 내린 뒤 다시 올리세요."
-TOO_MANY_MESSAGE = f"판은 {MAX_LOADED}개까지 올립니다 · 다른 판을 내린 뒤 올리세요."
+OTHER_DEVICE_MESSAGE = "이미 {device}에 로드되어 있습니다 · 언로드한 뒤 다시 로드하세요."
+TOO_MANY_MESSAGE = f"판은 {MAX_LOADED}개까지 로드합니다 · 다른 판을 언로드한 뒤 로드하세요."
 TRAINING_ON_GPU_MESSAGE = (
-    "학습이 도는 동안에는 GPU에 올리지 않습니다 · 끝난 뒤 올리거나 cpu로 올리세요."
+    "학습이 도는 동안에는 GPU에 로드하지 않습니다 · 끝난 뒤 로드하거나 cpu로 로드하세요."
 )
-NOT_LOADED_MESSAGE = "올라가 있지 않은 판입니다 · 먼저 올리세요."
+NOT_LOADED_MESSAGE = "로드되어 있지 않은 판입니다 · 먼저 로드하세요."
 NOT_READY_MESSAGE = "판이 아직 준비되지 않았습니다 · {phase}"
 SERVER_FAILED_MESSAGE = "판의 모델 서버에 묻지 못했습니다 · {detail}"
 TOO_MANY_TEXTS_MESSAGE = f"한 번에 {PREDICT_MAX_TEXTS}문장까지 예측합니다."
 
 
 class LoadPhase(StrEnum):
-    """올린 판의 지금 단계."""
+    """로드한 판의 지금 단계."""
 
     # 관리 프로세스가 서버를 띄우는 중(아직 /health가 답하지 않음)
     STARTING = "starting"
 
-    # 모델을 장치에 올리는 중
+    # 모델을 장치에 로드 중
     LOADING = "loading"
 
-    # 올라감 · 예측할 수 있음
+    # 로드됨 · 예측할 수 있음
     READY = "ok"
 
-    # 올리지 못함(까닭은 detail)
+    # 로드하지 못함(까닭은 detail)
     FAILED = "failed"
 
     # 서버가 멈춤(로그 파일에 까닭)
@@ -86,7 +88,7 @@ class LoadPhase(StrEnum):
 PHASE_WORDS = {
     LoadPhase.STARTING: "띄우는 중",
     LoadPhase.LOADING: "불러오는 중",
-    LoadPhase.READY: "올라감",
+    LoadPhase.READY: "로드됨",
     LoadPhase.FAILED: "실패",
     LoadPhase.STOPPED: "멈춤",
     LoadPhase.NO_SUPERVISOR: "관리 프로세스 없음",
@@ -95,9 +97,9 @@ PHASE_WORDS = {
 
 @dataclass(frozen=True)
 class LoadedVersion:
-    """올린 판 하나와 지금 단계."""
+    """로드한 판 하나와 지금 단계."""
 
-    # 올린 줄 · 판 기록 · 데이터셋 이름
+    # 로드한 줄 · 판 기록 · 데이터셋 이름
     loaded: LoadedModel
     model: TrainedModel
     dataset_name: str
@@ -113,7 +115,7 @@ class LoadedVersion:
 class ServerSpec:
     """관리 프로세스가 띄울 서버 하나(원하는 상태)."""
 
-    # 올린 번호 · 포트 · 장치 · 모델 폴더(절대 경로) · 최대 토큰 길이 · 로그 · 화면에 보일 이름
+    # 로드한 번호 · 포트 · 장치 · 모델 폴더(절대 경로) · 최대 토큰 길이 · 로그 · 화면에 보일 이름
     loaded_id: int
     port: int
     device: str
@@ -148,44 +150,61 @@ class PredictResult:
 # ---------- 상태 파일 (관리 프로세스가 쓴다) ----------
 
 
-def state_file(settings: Settings) -> Path:
+def state_file(settings: Settings, name: str = STATE_FILE_NAME) -> Path:
     """관리 프로세스가 서버마다 상태를 적는 파일."""
-    return settings.storage_path / RUN_DIR_NAME / STATE_FILE_NAME
+    return settings.storage_path / RUN_DIR_NAME / name
+
+
+def _write_state(path: Path, servers: dict[str, bool]) -> None:
+    """서버마다 도는지(True) · 멈췄는지(False)를 적은 프로세스와 함께 적는다. 반쯤 쓴 파일을 읽지 않게 옮겨 넣는다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    me = psutil.Process()
+    data = {"pid": me.pid, "created": me.create_time(), "servers": servers}
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _read_state(path: Path) -> dict[str, bool] | None:
+    """적어 둔 서버마다 상태. 파일이 없거나 적은 관리 프로세스가 끝났으면 None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        process = psutil.Process(int(data["pid"]))
+        if abs(process.create_time() - float(data["created"])) >= CREATE_TIME_TOLERANCE_S:
+            return None
+        return {str(key): bool(alive) for key, alive in data["servers"].items()}
+    except (OSError, ValueError, TypeError, KeyError, psutil.Error):
+        return None
 
 
 def write_server_state(settings: Settings, *, servers: dict[int, bool]) -> None:
-    """관리 프로세스가 올린 번호마다 서버가 도는지(True) · 멈췄는지(False)를 적는다. 반쯤 쓴 파일을 읽지 않게 옮겨 넣는다."""
-    path = state_file(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    me = psutil.Process()
-    data = {
-        "pid": me.pid,
-        "created": me.create_time(),
-        "servers": {str(loaded_id): alive for loaded_id, alive in sorted(servers.items())},
-    }
-    temporary = path.with_name(f"{STATE_FILE_NAME}.tmp")
-    temporary.write_text(json.dumps(data), encoding="utf-8")
-    temporary.replace(path)
+    """관리 프로세스가 로드한 번호마다 서버가 도는지 · 멈췄는지를 적는다."""
+    _write_state(state_file(settings), {str(key): value for key, value in sorted(servers.items())})
+
+
+def read_server_state(settings: Settings) -> dict[int, bool] | None:
+    """로드한 번호마다 서버 상태. 파일이 없거나 적은 관리 프로세스가 끝났으면 None."""
+    servers = _read_state(state_file(settings))
+    return None if servers is None else {int(key): alive for key, alive in servers.items()}
+
+
+def write_embedded_state(settings: Settings, *, roles: dict[str, bool]) -> None:
+    """관리 프로세스가 내장 모델의 역할마다 서버가 도는지 · 멈췄는지를 적는다."""
+    _write_state(state_file(settings, EMBEDDED_STATE_FILE_NAME), roles)
+
+
+def read_embedded_state(settings: Settings) -> dict[str, bool] | None:
+    """내장 모델의 역할마다 서버 상태. 파일이 없거나 적은 관리 프로세스가 끝났으면 None."""
+    return _read_state(state_file(settings, EMBEDDED_STATE_FILE_NAME))
 
 
 def remove_server_state(settings: Settings) -> None:
     """상태 파일을 지운다(관리 프로세스가 종료할 때)."""
     state_file(settings).unlink(missing_ok=True)
+    state_file(settings, EMBEDDED_STATE_FILE_NAME).unlink(missing_ok=True)
 
 
-def read_server_state(settings: Settings) -> dict[int, bool] | None:
-    """관리 프로세스가 적은 서버마다 상태. 파일이 없거나 적은 관리 프로세스가 끝났으면 None."""
-    try:
-        data = json.loads(state_file(settings).read_text(encoding="utf-8"))
-        process = psutil.Process(int(data["pid"]))
-        if abs(process.create_time() - float(data["created"])) >= CREATE_TIME_TOLERANCE_S:
-            return None
-        return {int(key): bool(alive) for key, alive in data["servers"].items()}
-    except (OSError, ValueError, TypeError, KeyError, psutil.Error):
-        return None
-
-
-# ---------- 올리기 · 내리기 ----------
+# ---------- 로드 · 언로드 ----------
 
 
 def model_path(settings: Settings, model: TrainedModel) -> Path | None:
@@ -205,10 +224,10 @@ async def load(
     device: str,
     training_active: bool,
 ) -> LoadedModel:
-    """판을 올린다(원하는 상태를 적음). 같은 장치에 이미 올라가 있으면 그 줄. 커밋한다.
+    """판을 로드한다(원하는 상태를 적음). 같은 장치에 이미 로드되어 있으면 그 줄. 커밋한다.
 
     데이터셋 · 판이 없으면 NotFoundError. 다 학습하지 않았거나 파일 · 라벨 이름이 없거나 없는 장치면 InvalidInputError.
-    다른 장치에 올라가 있거나, 너무 많이 올렸거나, 학습이 도는데 GPU에 올리려 하면 ConflictError.
+    다른 장치에 로드되어 있거나, 너무 많이 로드했거나, 학습이 도는데 GPU에 로드하려 하면 ConflictError.
     training_active는 부른 쪽이 잰다(학습이 기다리거나 도는지).
     """
     model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
@@ -243,7 +262,7 @@ async def load(
 
 
 async def unload(db: AsyncSession, *, dataset_id: int, number: int) -> bool:
-    """판을 내린다(관리 프로세스가 서버를 종료한다). 올라가 있지 않았으면 False. 커밋한다. 판이 없으면 NotFoundError."""
+    """판을 언로드한다(관리 프로세스가 서버를 종료한다). 로드되어 있지 않았으면 False. 커밋한다. 판이 없으면 NotFoundError."""
     model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
     loaded = await db.scalar(select(LoadedModel).where(LoadedModel.trained_model_id == model.id))
     if loaded is None:
@@ -254,7 +273,7 @@ async def unload(db: AsyncSession, *, dataset_id: int, number: int) -> bool:
 
 
 async def unload_all(db: AsyncSession) -> int:
-    """올린 판을 모두 내린다(DENT를 실행할 때: 종료하면 내린 것으로 보고 다음 실행에 다시 올리지 않는다). 내린 수. 커밋한다."""
+    """로드한 판을 모두 언로드한다(DENT를 실행할 때: 종료하면 언로드한 것으로 보고 다음 실행에 다시 로드하지 않는다). 언로드한 수. 커밋한다."""
     rows = list(await db.scalars(select(LoadedModel)))
     for row in rows:
         await db.delete(row)
@@ -263,12 +282,12 @@ async def unload_all(db: AsyncSession) -> int:
 
 
 async def loaded_model_ids(db: AsyncSession) -> set[int]:
-    """올라간 판 기록 번호들(정리 · 지우기가 건너뛴다)."""
+    """로드된 판 기록 번호들(정리 · 지우기가 건너뛴다)."""
     return set(await db.scalars(select(LoadedModel.trained_model_id)))
 
 
 async def count_loaded(db: AsyncSession) -> int:
-    """올린 판 수."""
+    """로드한 판 수."""
     return int(await db.scalar(select(func.count()).select_from(LoadedModel)) or 0)
 
 
@@ -278,7 +297,7 @@ async def count_loaded(db: AsyncSession) -> int:
 async def list_loaded(
     db: AsyncSession, *, settings: Settings, transport: httpx.AsyncBaseTransport | None = None
 ) -> list[LoadedVersion]:
-    """올린 판과 지금 단계(모델 서버에 함께 묻는다). 올린 순서대로."""
+    """로드한 판과 지금 단계(모델 서버에 함께 묻는다). 로드한 순서대로."""
     rows = list(
         await db.execute(
             select(LoadedModel, TrainedModel, Dataset.name)
@@ -370,7 +389,7 @@ def _with_phase(
 
 
 def log_name(loaded_id: int) -> str:
-    """올린 판 서버의 로그 파일 이름(storage/logs 안)."""
+    """로드한 판 서버의 로그 파일 이름(storage/logs 안)."""
     return f"model-trained-{loaded_id}.log"
 
 
@@ -386,9 +405,9 @@ async def predict(
     texts: list[str],
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> PredictResult:
-    """올린 판으로 문장들을 예측한다(학습과 같은 토크나이저 · 최대 길이 · 라벨 차례).
+    """로드한 판으로 문장들을 예측한다(학습과 같은 토크나이저 · 최대 길이 · 라벨 차례).
 
-    판이 없으면 NotFoundError, 문장이 너무 많으면 InvalidInputError, 올라가 있지 않거나 준비 전이면 ConflictError,
+    판이 없으면 NotFoundError, 문장이 너무 많으면 InvalidInputError, 로드되어 있지 않거나 준비 전이면 ConflictError,
     모델 서버가 답하지 않으면 ExternalServiceError.
     """
     if len(texts) > PREDICT_MAX_TEXTS:

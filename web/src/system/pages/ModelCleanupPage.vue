@@ -1,24 +1,26 @@
 <!--
   모델 정리 (#/models/cleanup): 모델 파일을 비운다. 파일만 지우고 기록 · 점수는 남는다.
     결론    고른 것 n GB [정리 n GB] → 확인 한 줄(되돌릴 수 없음) → 지움 · 알림 '비움 n GB'
-    묶음    까닭별(쓰지 않는 판 · 학습이 남긴 폴더 · 받다 멈춘 파일), 묶음 · 줄마다 고르기(처음엔 모두 고름)
-    옆      지우지 않음(쓰는 판 · 가장 좋은 판 · 학습 중 · 내장 모델) · 앞으로 남기기(학습이 끝날 때 스스로)
+    묶음    까닭별(남길 수를 넘은 판 · 학습이 남긴 폴더 · 받다 멈춘 파일), 묶음 · 줄마다 고르기(처음엔 모두 고름)
+    옆      지우지 않음(쓰는 판 · 남길 판 n/n · 로드됨 · 학습 중) · 앞으로 남기기(학습 준비 카드의 판 파일 수, 학습이 끝날 때 스스로)
   GET · POST /api/v1/models/cleanup. 그사이 정리할 것이 아니게 된 것은 서버가 건너뛴다.
 -->
 <script setup lang="ts">
 import { Box, Check, CircleCheck, Lock, LoaderCircle, Settings2, Trash2, TriangleAlert } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 
-import { getCleanup, runCleanup } from '@/system/api'
+import { getCleanup, getModelSettings, runCleanup } from '@/system/api'
 import { fileSize, fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import { pushToast } from '@/system/toasts'
-import type { CleanupGroupRead, CleanupPlanRead } from '@/system/types'
+import type { CleanupGroupRead, CleanupPlanRead, ModelSettingsRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
 
 const plan = ref<CleanupPlanRead | null>(null)
+// 남길 판 수(지난번 학습 준비 카드에 적은 값). 못 읽었으면 null
+const modelSettings = ref<ModelSettingsRead | null>(null)
 const picked = ref<Set<string>>(new Set())
 const error = ref<string | null>(null)
 const confirming = ref(false)
@@ -59,7 +61,7 @@ function toggleItem(key: string): void {
 
 async function load(): Promise<void> {
   try {
-    plan.value = await getCleanup()
+    ;[plan.value, modelSettings.value] = await Promise.all([getCleanup(), getModelSettings()])
     picked.value = new Set(plan.value.groups.flatMap((group) => group.items.map((item) => item.key)))
     error.value = null
   } catch (failure) {
@@ -122,7 +124,7 @@ onMounted(load)
       <div class="grid gap-3">
         <div v-if="plan.groups.length === 0" class="card flex items-center gap-2.5 px-[18px] py-5 text-ui" data-cleanup-empty>
           <CircleCheck class="size-5 text-success" /><b class="font-semibold">정리할 것 없음</b>
-          <span class="text-muted-foreground">쓰는 판 · 가장 좋은 판만 남아 있음</span>
+          <span class="text-muted-foreground">남길 판만 남아 있음</span>
         </div>
         <section v-for="group in plan.groups" :key="group.key" class="card overflow-hidden" :data-cleanup-group="group.key">
           <button type="button" class="flex w-full items-center gap-3 border-b px-[18px] py-3 text-left" @click="toggleGroup(group)">
@@ -175,9 +177,9 @@ onMounted(load)
           </div>
           <dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-[18px] py-3 text-ui">
             <dt class="text-muted-foreground">판</dt>
-            <dd class="m-0 font-semibold">쓰는 판 · 가장 좋은 판</dd>
+            <dd class="m-0 font-semibold">데이터셋마다 {{ modelSettings ? fmt(modelSettings.keep_files) : '—' }} · 쓰는 판 + 점수 높은 순 · 학습 준비에서 정함</dd>
             <dt class="text-muted-foreground">체크포인트</dt>
-            <dd class="m-0 font-semibold">마지막 학습 하나</dd>
+            <dd class="m-0 font-semibold">판마다 마지막 모델 하나</dd>
           </dl>
         </section>
       </div>

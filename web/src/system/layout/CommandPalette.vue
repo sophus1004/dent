@@ -3,13 +3,14 @@
   '작업' 묶음에는 각 모듈이 내놓은 바로가기(commands)가 먼저 온다. 예: 새 데이터셋 가져오기
 -->
 <script setup lang="ts">
-import { Activity, History, House, SunMoon, Workflow, type LucideIcon } from '@lucide/vue'
+import { Activity, Boxes, History, House, Settings, SunMoon, Workflow, type LucideIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { openInNewTab, STUDIO_URL } from '@/system/apps'
 import { useModules } from '@/system/module'
+import { settingsPath } from '@/system/settings'
 import { cycleTheme, nextTheme, theme, THEME_NAMES } from '@/system/theme'
 import {
   CommandDialog,
@@ -34,7 +35,9 @@ const modules = useModules()
 
 const moveCommands: PaletteCommand[] = [
   { label: '홈', icon: House, run: () => void router.push('/') },
-  { label: '상태', icon: Activity, run: () => void router.push('/status') },
+  { label: '설정', icon: Settings, run: () => void router.push(settingsPath('models')) },
+  { label: '시스템 모델', icon: Boxes, hint: '설정', run: () => void router.push(settingsPath('models')) },
+  { label: '상태', icon: Activity, hint: '설정', run: () => void router.push(settingsPath('status')) },
   { label: '작업 기록', icon: History, run: () => void router.push('/jobs') },
   { label: '스튜디오', icon: Workflow, hint: '새 탭', run: () => openInNewTab(STUDIO_URL) },
 ]

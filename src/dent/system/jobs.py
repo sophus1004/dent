@@ -17,6 +17,7 @@
 """
 
 import logging
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -571,6 +572,38 @@ async def cancel_job(session: AsyncSession, *, job_id: int) -> None:
         .where(Job.id == job_id)
         .values(status=JobStatus.CANCELED, finished_at=datetime.now(UTC))
     )
+
+
+async def cancel_unfinished(session: AsyncSession, *, module: str, kind: str) -> list[Job]:
+    """기다리거나 도는 이 종류의 작업을 모두 멈춘 것으로 끝낸다. 멈춘 작업들. 커밋은 부른 쪽이 한다.
+
+    작업 실행기가 뜨기 전(API 서버가 뜰 때)에 지난 실행이 남긴 작업을 정리하려고 쓴다.
+    """
+    rows = await session.scalars(
+        update(Job)
+        .where(
+            Job.module == module,
+            Job.kind == kind,
+            Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+        )
+        .values(status=JobStatus.CANCELED, cancel_requested=True, finished_at=datetime.now(UTC))
+        .returning(Job)
+    )
+    return list(rows.all())
+
+
+# 이 프로세스(작업 실행기)가 종료하라는 신호를 받았는지. 신호는 다른 스레드에서 올 수 있어 Event로 둔다.
+_stopping = threading.Event()
+
+
+def mark_stopping() -> None:
+    """이 프로세스가 종료하는 중이라고 적는다(작업 실행기가 종료 신호를 받을 때)."""
+    _stopping.set()
+
+
+def is_stopping() -> bool:
+    """이 프로세스가 종료하는 중인지. 다음 실행에 이어 하지 않는 긴 작업(모델 받기)이 보고 바로 멈춘다."""
+    return _stopping.is_set()
 
 
 async def finish_job(session: AsyncSession, *, job_id: int, result: dict[str, Any]) -> None:

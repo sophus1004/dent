@@ -25,7 +25,7 @@ NEW_FLOW_NAME = "새 워크플로우"
 MAX_FLOWS = 500
 
 NOT_FOUND_MESSAGE = "워크플로우를 찾을 수 없습니다."
-NO_LLM_MESSAGE = "LLM 연결이 없습니다. 연결 설정에서 LLM을 연결하세요."
+NO_LLM_MESSAGE = "LLM 연결이 없습니다. DENT의 설정 › 시스템 모델에서 LLM을 등록하세요."
 BUSY_MESSAGE = "LLM이 짜는 중입니다. 끝난 뒤에 다시 요청하세요."
 NOT_ASKING_MESSAGE = "묻고 있는 것이 없습니다. 고치기 요청을 쓰세요."
 NOTHING_TO_CHANGE_MESSAGE = "아직 짠 워크플로우가 없습니다. 새로 요청하세요."

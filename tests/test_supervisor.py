@@ -1,9 +1,9 @@
 """관리 프로세스 테스트: 기록 · 종료 요청, 자식 출력 거르기, 진행 알림 칸 · 한 줄씩 알리기, 자식에게 넘기는 환경 변수,
-종료 요청이 오면 지켜보기를 멈춤, 작업 실행기 늘리기 · 줄이기 · 멈춘 번호만 다시 띄우기 · 함께 종료."""
+종료 요청이 오면 지켜보기를 멈춤, 작업 실행기 늘리기 · 줄이기 · 멈춘 번호만 다시 띄우기 · 함께 종료, 내장 모델 서버 맞추기."""
 
 import io
-import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import psutil
@@ -99,30 +99,25 @@ def test_child_output_hides_model_server_lines_and_info_until_ready():
     assert [line[10:] for line in lines] == ["API       경고  느립니다", "작업      가져오기 끝"]
 
 
-def test_report_key_moves_every_ten_percent_while_downloading():
+def test_report_key_moves_every_quarter_while_verifying():
     # 준비
-    def downloading(done: int) -> ServerState:
-        return ServerState(phase=ServerPhase.DOWNLOADING, done_bytes=done, total_bytes=100)
+    def verifying(done: int) -> ServerState:
+        return ServerState(phase=ServerPhase.VERIFYING, done_bytes=done, total_bytes=100)
 
     # 확인
-    assert supervisor.report_key(downloading(5)) == supervisor.report_key(downloading(9))
-    assert supervisor.report_key(downloading(9)) != supervisor.report_key(downloading(10))
+    assert supervisor.report_key(verifying(5)) == supervisor.report_key(verifying(24))
+    assert supervisor.report_key(verifying(24)) != supervisor.report_key(verifying(25))
     assert supervisor.report_key(ServerState(phase=ServerPhase.READY)) == (ServerPhase.READY, 0)
     assert supervisor.report_key(None) == (None, 0)
 
 
-def test_child_env_passes_choices_to_child_processes():
-    # 준비
-    choice = ModelChoice(ConnectionRole.DECISION_MODEL, device="mps", folder="/models/laya")
-
+def test_child_env_asks_for_utf8_output():
     # 실행
-    env = supervisor.child_env([choice])
+    env = supervisor.child_env()
 
     # 확인
-    assert json.loads(env[embedded_models.RUN_ENV]) == {
-        "decision_model": {"model": "laya", "device": "mps", "folder": "/models/laya"}
-    }
     assert env["PYTHONIOENCODING"] == "utf-8"
+    assert env["PYTHONUNBUFFERED"] == "1"
 
 
 def test_report_models_tells_each_change_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -300,7 +295,7 @@ def test_stop_asks_all_workers_at_once(tmp_path: Path, monkeypatch: pytest.Monke
     assert pool.spawned == {}
 
 
-# ---------- 올린 판의 모델 서버 ----------
+# ---------- 로드한 판의 모델 서버 ----------
 
 
 def _trained_spec(loaded_id: int, port: int) -> dict:
@@ -329,7 +324,7 @@ def test_sync_trained_spawns_wanted_servers_stops_unloaded_ones_and_keeps_crashe
     kwargs = _pool_kwargs(tmp_path)
     settings = kwargs["settings"]
 
-    # 실행: 둘을 올리고 → 하나가 멈추고 → 다른 하나를 내린다
+    # 실행: 둘을 로드하고 → 하나가 멈추고 → 다른 하나를 언로드한다
     supervisor.sync_trained(
         trained,
         wanted={1: _trained_spec(1, 8110), 2: _trained_spec(2, 8111)},
@@ -347,7 +342,7 @@ def test_sync_trained_spawns_wanted_servers_stops_unloaded_ones_and_keeps_crashe
     crashed_state = serving.read_server_state(settings)
     supervisor.sync_trained(trained, wanted={1: _trained_spec(1, 8110)}, spawn=spawn, **kwargs)
 
-    # 확인: 인자로 포트 · 장치 · 폴더 · 최대 길이를 넘기고, 멈춘 서버는 다시 띄우지 않으며, 내린 서버엔 종료를 알린다
+    # 확인: 인자로 포트 · 장치 · 폴더 · 최대 길이를 넘기고, 멈춘 서버는 다시 띄우지 않으며, 언로드한 서버엔 종료를 알린다
     assert spawned[0][1][:4] == ("trained", "--loaded-id", "1", "--port")
     assert "--max-len" in spawned[0][1] and "24" in spawned[0][1]
     assert first_state == {1: True, 2: True}
@@ -355,3 +350,153 @@ def test_sync_trained_spawns_wanted_servers_stops_unloaded_ones_and_keeps_crashe
     assert len(spawned) == 2
     assert spawned[1][0].asked_to_stop
     assert serving.read_server_state(settings) == {1: False}
+
+
+# ---------- 내장 모델 서버 맞추기 ----------
+
+BGE_CPU = ModelChoice(ConnectionRole.EMBEDDING, device="cpu")
+BGE_MPS = ModelChoice(ConnectionRole.EMBEDDING, device="mps")
+D1_CPU = ModelChoice(ConnectionRole.DECISION_MODEL, device="cpu", key="d1-2b")
+D1 = ModelChoice(ConnectionRole.DECISION_MODEL, device="mps", key="d1-2b")
+
+
+def _model_spawns() -> tuple[list[tuple[_FakeWorker, str]], Callable[..., _FakeWorker]]:
+    """가짜 모델 서버를 띄우는 함수와 띄운 서버들(프로세스, 역할)."""
+    spawned: list[tuple[_FakeWorker, str]] = []
+
+    def spawn(_module: str, role: str, **_kwargs: object) -> _FakeWorker:
+        process = _FakeWorker(len(spawned) + 1)
+        spawned.append((process, role))
+        return process
+
+    return spawned, spawn
+
+
+def test_sync_models_spawns_wanted_and_stops_unloaded_server(tmp_path: Path):
+    # 준비
+    spawned, spawn = _model_spawns()
+    models = supervisor.ModelServers()
+    kwargs = _pool_kwargs(tmp_path)
+
+    # 실행: 로드하고 → 언로드한다
+    supervisor.sync_models(
+        models, wanted={ConnectionRole.EMBEDDING: BGE_CPU}, spawn=spawn, **kwargs
+    )
+    loaded_state = serving.read_embedded_state(kwargs["settings"])
+    supervisor.sync_models(models, wanted={}, spawn=spawn, **kwargs)
+
+    # 확인
+    assert [role for _process, role in spawned] == ["embedding"]
+    assert loaded_state == {"embedding": True}
+    assert spawned[0][0].asked_to_stop
+    assert serving.read_embedded_state(kwargs["settings"]) == {}
+
+
+def test_sync_models_waits_for_old_server_before_spawning_on_same_port(tmp_path: Path):
+    # 준비: d1-2B가 cpu에서 돈다
+    spawned, spawn = _model_spawns()
+    models = supervisor.ModelServers()
+    kwargs = _pool_kwargs(tmp_path)
+    role = ConnectionRole.DECISION_MODEL
+    supervisor.sync_models(models, wanted={role: D1_CPU}, spawn=spawn, **kwargs)
+
+    # 실행: mps로 바꾼다 → 앞 서버가 끝나기 전 · 끝난 뒤
+    supervisor.sync_models(models, wanted={role: D1}, spawn=spawn, **kwargs)
+    count_while_stopping = len(spawned)
+    spawned[0][0].code = 0
+    supervisor.sync_models(models, wanted={role: D1}, spawn=spawn, **kwargs)
+
+    # 확인: 역할마다 포트가 하나라 앞 서버가 끝난 뒤에 띄운다
+    assert spawned[0][0].asked_to_stop
+    assert count_while_stopping == 1
+    assert len(spawned) == 2
+    assert models.choices[role] == D1
+
+
+def test_sync_models_restarts_server_when_device_changes(tmp_path: Path):
+    # 준비
+    spawned, spawn = _model_spawns()
+    models = supervisor.ModelServers()
+    kwargs = _pool_kwargs(tmp_path)
+    role = ConnectionRole.EMBEDDING
+    supervisor.sync_models(models, wanted={role: BGE_CPU}, spawn=spawn, **kwargs)
+
+    # 실행
+    supervisor.sync_models(models, wanted={role: BGE_MPS}, spawn=spawn, **kwargs)
+    spawned[0][0].code = 0
+    supervisor.sync_models(models, wanted={role: BGE_MPS}, spawn=spawn, **kwargs)
+
+    # 확인
+    assert len(spawned) == 2
+    assert models.choices[role] == BGE_MPS
+
+
+def test_sync_models_keeps_crashed_server_down_until_unloaded(tmp_path: Path):
+    # 준비: 서버가 멈췄다
+    spawned, spawn = _model_spawns()
+    models = supervisor.ModelServers()
+    kwargs = _pool_kwargs(tmp_path)
+    role = ConnectionRole.EMBEDDING
+    term, _buffer = _terminal()
+    supervisor.sync_models(models, wanted={role: BGE_CPU}, spawn=spawn, **kwargs)
+    spawned[0][0].code = 1
+    supervisor.reap_models(models, output=kwargs["output"], term=term)
+
+    # 실행: 같은 것을 원해도 다시 띄우지 않고 → 언로드했다 로드하면 띄운다
+    supervisor.sync_models(models, wanted={role: BGE_CPU}, spawn=spawn, **kwargs)
+    crashed_state = serving.read_embedded_state(kwargs["settings"])
+    count_after_crash = len(spawned)
+    supervisor.sync_models(models, wanted={}, spawn=spawn, **kwargs)
+    supervisor.sync_models(models, wanted={role: BGE_CPU}, spawn=spawn, **kwargs)
+
+    # 확인
+    assert crashed_state == {"embedding": False}
+    assert count_after_crash == 1
+    assert len(spawned) == 2
+
+
+def test_forget_unloaded_drops_failed_model_and_keeps_loaded_one(tmp_path: Path):
+    # 준비: 임베딩은 로드됨, 판정 모델은 실패. 둘 다 원하는 상태에 적혀 있다
+    _spawned, spawn = _model_spawns()
+    models = supervisor.ModelServers()
+    kwargs = _pool_kwargs(tmp_path)
+    settings = kwargs["settings"]
+    wanted = {ConnectionRole.EMBEDDING: BGE_CPU, ConnectionRole.DECISION_MODEL: D1}
+    for choice in wanted.values():
+        embedded_models.save_choice(settings, choice.role, choice)
+    supervisor.sync_models(models, wanted=wanted, spawn=spawn, **kwargs)
+    phases = {
+        embedded_models.model_port(settings, ConnectionRole.EMBEDDING): ServerPhase.READY,
+        embedded_models.model_port(settings, ConnectionRole.DECISION_MODEL): ServerPhase.FAILED,
+    }
+
+    # 실행
+    supervisor.forget_unloaded(
+        models, settings=settings, probe=lambda port: ServerState(phase=phases[port])
+    )
+
+    # 확인: 다음 실행에는 로드되어 있던 임베딩만 다시 로드한다
+    assert embedded_models.load_choices(settings) == {ConnectionRole.EMBEDDING: BGE_CPU}
+
+
+def test_forget_unloaded_drops_crashed_model_and_keeps_loading_one(tmp_path: Path):
+    # 준비: 임베딩 서버는 멈췄고, 판정 모델은 아직 불러오는 중이다
+    spawned, spawn = _model_spawns()
+    models = supervisor.ModelServers()
+    kwargs = _pool_kwargs(tmp_path)
+    settings = kwargs["settings"]
+    term, _buffer = _terminal()
+    wanted = {ConnectionRole.EMBEDDING: BGE_CPU, ConnectionRole.DECISION_MODEL: D1}
+    for choice in wanted.values():
+        embedded_models.save_choice(settings, choice.role, choice)
+    supervisor.sync_models(models, wanted=wanted, spawn=spawn, **kwargs)
+    spawned[0][0].code = 1
+    supervisor.reap_models(models, output=kwargs["output"], term=term)
+
+    # 실행
+    supervisor.forget_unloaded(
+        models, settings=settings, probe=lambda _port: ServerState(phase=ServerPhase.LOADING)
+    )
+
+    # 확인: 사람이 로드하라고 한 것(불러오는 중)은 남긴다
+    assert embedded_models.load_choices(settings) == {ConnectionRole.DECISION_MODEL: D1}

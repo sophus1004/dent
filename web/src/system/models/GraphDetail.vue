@@ -2,7 +2,7 @@
   그래프 화면의 오른쪽 자세히: 고른 줄 하나.
     판         머리(이름 · 쓰는 중 · 가장 좋은) · 길(베이스 모델 → … → 이 판) ·
                이름: 값(점수 · 지표 · 부모 대비 · 학습 · 메모리 · 한 일 · 데이터(지문) · 설정 · 자식 · 파일) ·
-               판 올리기 한 줄(LoadBar) · [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
+               판 로드 한 줄(LoadBar) · [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
     베이스 모델  이름 · 출처 · 이 나무의 판 · 이어 학습 · 데이터셋
   판 기록 지우기는 이 화면에만 있다(목록 · 곁 패널은 파일만). 잠김: 학습 중 · 쓰는 판 · 이어 학습한 자식 판이 있는 판.
   지우기는 확인 창(ModelDeleteDialog)을 거치고 가장 좋은 판은 한 번 더 묻는다. 바꾸면 changed를 알린다(그래프를 다시 읽음).
@@ -266,7 +266,7 @@ async function remove(): Promise<void> {
       <!-- 베이스 모델 -->
       <dl v-else class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-graph-root>
         <dt class="text-muted-foreground">출처</dt>
-        <dd class="m-0 font-semibold">{{ rootSource === 'builtin' ? '내장 모델' : '바탕 모델' }}</dd>
+        <dd class="m-0 font-semibold">{{ rootSource === 'default' ? '기본' : '허깅페이스' }}</dd>
         <dt class="text-muted-foreground">판</dt>
         <dd class="m-0"><b class="font-semibold">{{ fmt(tree.versions) }}</b><span class="text-muted-foreground"> · 이어 학습 {{ fmt(tree.continued) }} · 데이터셋 {{ fmt(tree.datasets) }}</span></dd>
         <dt class="text-muted-foreground">처음부터</dt>

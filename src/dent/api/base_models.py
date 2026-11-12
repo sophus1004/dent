@@ -1,6 +1,6 @@
 """학습 베이스 모델 API (/api/v1/base-models): 판을 학습할 때 처음 가중치를 가져오는 모델의 목록 · 살피기 · 받기.
 
-내장 bge-m3와 허깅페이스에서 받은 인코더 모델. 받기는 수 GB라 작업 실행기의 작업으로 넣고, 화면은 작업 진행률을 묻는다.
+기본 kcbert-large와 허깅페이스에서 받은 인코더 모델. 받기는 수 GB라 작업 실행기의 작업으로 넣고, 화면은 작업 진행률을 묻는다.
 """
 
 from typing import Annotated
@@ -26,7 +26,7 @@ Db = Annotated[AsyncSession, Depends(get_db)]
 
 @router.get("")
 async def list_base_models() -> list[BaseModelRead]:
-    """베이스 모델들: 내장 bge-m3가 먼저, 받은 모델은 이름 순."""
+    """베이스 모델들: 기본 베이스 모델이 먼저, 받은 모델은 이름 순."""
     return [_read(model) for model in base_service.list_base_models(get_settings())]
 
 

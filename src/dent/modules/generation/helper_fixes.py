@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.modules.generation import making
 from dent.modules.generation import overview as overview_service
+from dent.modules.generation import service as generation_service
 from dent.modules.generation.models import Goal
 from dent.modules.generation.rules import CheckKey
 from dent.modules.generation.schemas import CheckRead, OverviewRead
@@ -145,7 +146,7 @@ async def left_items(db: AsyncSession, *, dataset_id: int) -> list[LeftItem]:
         if key == PAIRS_KEY:
             if await wants_pairs(db, overview):
                 by_target = (
-                    await connections.get_connection(db, role=ConnectionRole.TARGET) is not None
+                    await generation_service.pair_connection(db, dataset_id=dataset_id) is not None
                 )
                 items.append(_pairs_item(overview.unpaired, by_target=by_target))
             continue
@@ -167,8 +168,8 @@ async def wants_pairs(db: AsyncSession, overview: OverviewRead) -> bool:
     return await connections.get_connection(db, role=ConnectionRole.DECISION_MODEL) is not None
 
 
-# 학습할 모델이 연결돼 있을 때 비교 만들기의 하는 일 (그 모델이 응답을 쓴다)
-PAIRS_BY_TARGET_TEXT = "학습할 모델 응답 하나 더 · 판정 모델이 고르기"
+# 비교 응답 모델을 골랐을 때 비교 만들기의 하는 일 (그 모델이 평소처럼 응답을 쓴다)
+PAIRS_BY_TARGET_TEXT = "비교 응답 모델 응답 하나 더 · 판정 모델이 고르기"
 
 
 def _pairs_item(count: int, *, by_target: bool) -> LeftItem:

@@ -1,7 +1,7 @@
 <!--
-  모델 줄 목록(임베딩 · 판정 모델 · LLM): 아이콘 · 이름 · (모델 이름 + 출처 태그 / 값 또는 내려받기 막대) · 상태 낱말 · 끝 아이콘.
-  한 줄이 두 줄 높이라 옆의 시스템 칸(네 줄)과 높이가 맞는다. 미연결이면 [연결]이 연결 설정을 연다.
-  홈의 모델 칸과 상태 화면이 같이 쓴다.
+  모델 줄 목록(임베딩 · 판정 모델 · LLM의 기본 모델): 아이콘 · 이름 · (모델 이름 + 출처 태그 + '외 n' / 값 또는 내려받기 막대)
+  · 상태 낱말 · 끝 아이콘. 한 줄이 두 줄 높이라 옆의 시스템 칸(네 줄)과 높이가 맞는다.
+  미연결이면 [등록]이 설정 › 시스템 모델을 연다. 홈의 모델 칸과 설정 › 상태가 같이 쓴다.
 -->
 <script setup lang="ts">
 import { CircleCheck, Download, LoaderCircle, OctagonAlert, Plug } from '@lucide/vue'
@@ -37,12 +37,20 @@ const WORD_CLASS: Record<ModelTone, string> = {
       <dt class="font-medium">{{ row.name }}</dt>
       <dd class="grid min-w-0 gap-1">
         <span v-if="row.tone === 'off' && !row.embedded">
-          <Button type="button" variant="outline" size="xs" @click="openConnectionSettings"><Plug />연결</Button>
+          <Button type="button" variant="outline" size="xs" @click="openConnectionSettings"><Plug />등록</Button>
         </span>
         <template v-else>
           <span class="flex min-w-0 items-center gap-2">
             <b v-if="row.model" class="truncate font-semibold" :title="row.model">{{ row.model }}</b>
             <SourceTag v-if="row.source" :label="row.source" :embedded="row.embedded" />
+            <span
+              v-if="row.others"
+              class="shrink-0 text-meta whitespace-nowrap text-muted-foreground"
+              :title="`기본 말고 등록한 모델 ${row.others}개`"
+              data-others
+            >
+              외 {{ row.others }}
+            </span>
           </span>
           <span v-if="row.progress" class="grid grid-cols-[minmax(3rem,1fr)_auto] items-center gap-2">
             <Progress :value="row.progress.fraction" :label="row.word" />

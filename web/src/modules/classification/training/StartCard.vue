@@ -1,8 +1,11 @@
 <!--
   학습 준비 카드 (학습 모드 · 진행 탭의 처음 · [새 학습]): 사람은 방식 · 장치 · 시간을 고르고, 설정은 학습 도우미에 맡기거나 직접 정한다.
     방식  한 번 학습 · 자동 개선(학습 → 틀린 것 나누기 → 데이터 탓 고치기를 시간 안에서 되풀이)
-    베이스 모델  내장 bge-m3 · 받은 모델 가운데 고름(층 · 최대 길이 · 크기) · [다른 모델 받기](허깅페이스 인코더 모델, BaseDownloadDialog) ·
-                 이어 학습은 아직 · [모델 화면]. 바꾸면 GET …/training/plan?base=로 다시 재 층 · 최대 길이 · 메모리 · 시간을 바꾼다.
+    베이스 모델  받은 모델 가운데 고름(이름만, 아래 줄에 모양 · 층 · 최대 길이 · 크기). 받은 모델이 없으면 '모델 없음'.
+                 [모델 받기] 하나(BaseDownloadDialog, 기본 베이스 모델 beomi/kcbert-large를 채워 바로 살핌, 다른 이름으로 바꿔 받음)
+                 · 이어 학습은 아직 · [모델 화면]. 받은 모델이 없거나 학습 패키지가 없으면 [모델 받기]가 주 버튼이다.
+                 바꾸면 GET …/training/plan?base=로 다시 재 층 · 최대 길이 · 메모리 · 시간을 바꾼다. 받은 뒤에는 그 모델을 고르고 계획을 다시 읽는다.
+    판 파일      끝날 때 모델 파일을 남길 판 수(자연수, 지난번 값으로 채움 · 쓰는 판 + 점수 높은 순, 넘는 판은 파일만 지움). 범위 밖이면 빨간 칸 · 시작 막음.
     장치  이 PC의 장치마다 맞음(들어감 · 빠듯 · 안 들어감 · 느림) · 필요 / 여유 메모리 · 모델마다 어림. 학습 도우미가 권한 장치를 먼저 고른다.
           장치 표가 34rem보다 좁으면(도우미 창을 옆에 둘 때) 필요 / 여유 칸을 뺀다.
     시간  상한: 10분 · 30분 · 1시간 · 나아지지 않을 때까지를 바로 고르거나 분을 적는다(범위 minutes_range, 비우면 나아지지 않을 때까지).
@@ -91,9 +94,11 @@ const NUMBER_KEYS: TrainingSettingKey[] = ['epochs', 'batch']
 // 적은 학습률을 반올림하는 유효 숫자 수 (화면 글 rateText와 같다: 보이는 값으로 학습한다)
 const RATE_DIGITS = 3
 
-// 고른 베이스 모델(처음엔 받은 계획의 것, 보통 내장 bge-m3) · 받기 창
-const base = ref<string>(props.plan.base_model)
+// 고른 베이스 모델: 받은 계획의 것(기본 베이스 모델), 그것을 받지 않았으면 받은 모델 가운데 처음 것 · 받기 창
+const base = ref<string>(firstBase(props.plan))
 const downloadOpen = ref(false)
+// 이 카드에서 모델을 받았는지(받은 계획의 '받지 않음'이 낡아 다시 잰 계획을 쓴다)
+const downloaded = ref(false)
 
 const mode = ref<TrainingMode>('auto')
 const minutes = ref<TrainingMinutes>(30)
@@ -121,15 +126,28 @@ const drafts = ref<Partial<Record<TrainingSettingKey, string>>>(
 const rateDraft = ref<string>('')
 
 // 다시 재야 하는지: 받은 계획과 다른 베이스 모델이거나 직접 정한 칸이 있을 때
-const needsReplan = computed(() => base.value !== props.plan.base_model || (way.value === 'manual' && changedCount.value > 0))
+const needsReplan = computed(
+  () => downloaded.value || base.value !== props.plan.base_model || (way.value === 'manual' && changedCount.value > 0),
+)
 const shownPlan = computed(() => (needsReplan.value && replanned.value) || props.plan)
-const chosenBase = computed(() => shownPlan.value.bases.find((item) => item.name === base.value) ?? null)
+// 고를 수 있는 베이스 모델: 이 PC에 받은 것만(받지 않은 기본 모델은 [모델 받기]로)
+const readyBases = computed(() => shownPlan.value.bases.filter((item) => item.ready))
+const chosenBase = computed(() => readyBases.value.find((item) => item.name === base.value) ?? null)
+// [모델 받기] 창에 채워 둘 이름: 기본 베이스 모델
+const defaultBaseName = computed(() => shownPlan.value.bases.find((item) => item.source === 'default')?.name ?? null)
+// 받아야 하는지: 받은 모델이 없거나 학습 패키지가 없다([모델 받기]를 주 버튼으로)
+const needsDownload = computed(() => chosenBase.value === null || shownPlan.value.missing_packages.length > 0)
 // 범위 밖이거나 읽을 수 없는 칸
 const invalidKeys = computed<TrainingSettingKey[]>(() => {
   if (way.value !== 'manual') return []
   const keys = NUMBER_KEYS.filter((key) => parseNatural(key, drafts.value[key] ?? '') === null)
   return rateDraft.value.trim() && parseRate(rateDraft.value) === null ? ['lr', ...keys] : keys
 })
+// 판 파일: 학습이 끝날 때 모델 파일을 남길 판 수(지난번 값으로 채움). 범위 안의 자연수여야 시작한다
+const keepDraft = ref<string>(String(props.plan.keep_files))
+const keepFiles = computed(() => naturalIn(keepDraft.value, props.plan.keep_files_range))
+const keepInvalid = computed(() => keepFiles.value === null)
+
 const minutesInvalid = computed(
   () => mode.value === 'auto' && minutesDraft.value.trim() !== '' && parseMinutes(minutesDraft.value) === null,
 )
@@ -229,9 +247,18 @@ const replan = useDebounceFn(async (): Promise<void> => {
 }, REPLAN_WAIT_MS)
 
 watch([way, manual, base], () => void replan(), { deep: true })
+// 계획의 기본 모델을 받지 않아 다른 받은 모델을 처음부터 골랐으면 그 모델로 다시 잰다
+if (base.value !== props.plan.base_model) void replan()
+
+/** 처음 고를 베이스 모델: 계획의 것을 받았으면 그것, 아니면 받은 모델 가운데 처음 것(없으면 계획의 것 · 시작은 막힘). */
+function firstBase(plan: TrainingPlanRead): string {
+  const ready = plan.bases.filter((item) => item.ready)
+  return ready.some((item) => item.name === plan.base_model) ? plan.base_model : (ready[0]?.name ?? plan.base_model)
+}
 
 // 받은 모델을 바로 고른다(다시 잰 계획에 새 모델이 들어 있다)
 function onDownloaded(name: string): void {
+  downloaded.value = true
   base.value = name
   void replan()
 }
@@ -282,6 +309,7 @@ const canStart = computed(
     !replanError.value &&
     invalidKeys.value.length === 0 &&
     !minutesInvalid.value &&
+    !keepInvalid.value &&
     chosen.value !== null &&
     chosen.value.fit !== 'no',
 )
@@ -314,6 +342,7 @@ function start(): void {
     minutes: mode.value === 'once' ? 0 : minutes.value,
     settings: changedCount.value ? changed.value : null,
     base: base.value,
+    keep_files: keepFiles.value,
   })
 }
 </script>
@@ -339,12 +368,26 @@ function start(): void {
       <span class="pt-1 text-ui font-semibold text-muted-foreground">베이스 모델</span>
       <span class="grid gap-1.5">
         <span class="flex flex-wrap items-center gap-2">
-          <NativeSelect v-model="base" class="w-64 font-mono text-[12.5px]" aria-label="베이스 모델" data-training-base-select>
-            <option v-for="item in shownPlan.bases" :key="item.name" :value="item.name" :disabled="!item.ready">
-              {{ item.name }}{{ item.source === 'builtin' ? ' · 내장' : '' }}{{ item.ready ? '' : ' · 파일 없음' }}
-            </option>
+          <NativeSelect
+            v-if="readyBases.length"
+            v-model="base"
+            class="w-64 font-mono text-[12.5px]"
+            aria-label="베이스 모델"
+            data-training-base-select
+          >
+            <option v-for="item in readyBases" :key="item.name" :value="item.name">{{ item.name }}</option>
           </NativeSelect>
-          <Button variant="outline" size="sm" data-action="training-base-download" @click="downloadOpen = true"><Download />다른 모델 받기</Button>
+          <NativeSelect v-else :model-value="null" class="w-64" aria-label="베이스 모델" disabled data-training-base-select>
+            <option :value="null">모델 없음</option>
+          </NativeSelect>
+          <Button
+            :variant="needsDownload ? 'default' : 'outline'"
+            size="sm"
+            data-action="training-base-download"
+            @click="downloadOpen = true"
+          >
+            <Download />모델 받기
+          </Button>
           <!-- 기능 미구현: 사용자와 함께 구현 -->
           <Button variant="quiet" size="sm" data-todo="training-continue"><GitBranchPlus />이어 학습</Button>
           <RouterLink to="/models" class="inline-flex items-center gap-1 text-meta font-semibold text-accent-foreground hover:underline"><Box class="size-3" />모델 화면</RouterLink>
@@ -353,7 +396,7 @@ function start(): void {
           처음부터 · {{ chosenBase.model_type }} · {{ fmt(chosenBase.layers) }}층 · 최대 {{ fmt(chosenBase.max_tokens) }}토큰 · {{ fileSize(chosenBase.weight_bytes) }}
         </span>
       </span>
-      <BaseDownloadDialog v-model:open="downloadOpen" @done="onDownloaded" />
+      <BaseDownloadDialog v-model:open="downloadOpen" :name="defaultBaseName" @done="onDownloaded" />
     </div>
 
     <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3">
@@ -489,6 +532,35 @@ function start(): void {
           </span>
           <span v-if="replanError" class="text-ui text-danger-ink" data-settings-error>{{ replanError }}</span>
         </span>
+      </span>
+    </div>
+
+    <div class="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-4 border-b px-[18px] py-3" data-training-keep>
+      <span class="pt-1 text-ui font-semibold text-muted-foreground">판 파일</span>
+      <span class="grid gap-1.5">
+        <span class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span class="inline-flex items-center gap-1.5">
+            <Input
+              :model-value="keepDraft"
+              type="number"
+              inputmode="numeric"
+              :min="plan.keep_files_range[0]"
+              :max="plan.keep_files_range[1]"
+              step="1"
+              class="h-7 w-20 tabular-nums"
+              aria-label="남길 판 파일 수"
+              :aria-invalid="keepInvalid || undefined"
+              data-field="keep-files"
+              @update:model-value="keepDraft = String($event)"
+            />
+            <span class="text-ui text-muted-foreground">개</span>
+          </span>
+          <span v-if="keepInvalid" class="text-meta font-semibold text-danger-ink" data-keep-invalid>
+            자연수 {{ plan.keep_files_range[0] }}~{{ plan.keep_files_range[1] }}
+          </span>
+          <span v-else class="text-meta text-muted-foreground">끝날 때 · 쓰는 판 + 점수 높은 순</span>
+        </span>
+        <span class="text-meta text-muted-foreground">넘는 판은 파일만 지움 · 기록 · 점수 · 평가 데이터는 남음 · 판마다 마지막 모델 하나</span>
       </span>
     </div>
 

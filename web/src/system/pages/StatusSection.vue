@@ -1,13 +1,12 @@
 <!--
-  상태 화면 (#/status): /readyz를 홈의 시스템 · 모델 칸 모양으로 보인다.
-  위에는 준비 상태 한 낱말과 개수, 아래에는 시스템 줄(이름 · 상태 · 값, 안 되는 준비 조건은 서버의 설명도)과
-  모델 줄(임베딩 · 판정 모델 · LLM).
+  설정 › 상태: /readyz를 홈의 시스템 · 모델 칸 모양으로 보인다.
+  위에는 준비 상태 한 낱말과 개수 · [다시 확인], 아래에는 시스템 줄(이름 · 상태 · 값, 안 되는 준비 조건은 서버의 설명도)과
+  모델 줄(임베딩 · 판정 모델 · LLM의 기본 모델).
 -->
 <script setup lang="ts">
-import { Activity, RefreshCw } from '@lucide/vue'
+import { RefreshCw } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
 
-import TopBar from '@/system/layout/TopBar.vue'
 import ModelRows from '@/system/pages/ModelRows.vue'
 import SystemRows from '@/system/pages/SystemRows.vue'
 import { checkedOnce, readiness, refreshReadiness } from '@/system/readiness'
@@ -35,11 +34,7 @@ onMounted(refreshReadiness)
 </script>
 
 <template>
-  <TopBar :crumbs="[{ label: '상태', icon: Activity }]">
-    <Button variant="outline" size="sm" @click="refreshReadiness"><RefreshCw />다시 확인</Button>
-  </TopBar>
-
-  <div class="mx-auto w-full max-w-[880px] space-y-4 px-5 py-7 md:px-8">
+  <div class="space-y-4" data-section="status">
     <section class="card flex flex-wrap items-center gap-x-8 gap-y-3 px-5 py-4" aria-label="준비 상태">
       <div>
         <div class="caps">준비 상태</div>
@@ -59,6 +54,9 @@ onMounted(refreshReadiness)
           <dd class="text-title font-semibold">{{ count('off') }}</dd>
         </div>
       </dl>
+      <Button variant="outline" size="sm" :class="{ 'ml-auto': !rows.length }" @click="refreshReadiness">
+        <RefreshCw />다시 확인
+      </Button>
     </section>
 
     <section v-if="!checkedOnce || readiness" class="card" aria-label="시스템">

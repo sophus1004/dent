@@ -37,12 +37,12 @@ class CheckRead(BaseModel):
 
 
 class ModelInfoRead(BaseModel):
-    """홈의 모델 칸 한 줄: 역할 하나의 모델과 상태."""
+    """홈의 모델 칸 한 줄: 역할 하나의 기본 모델과 상태."""
 
-    # 역할: embedding · decision_model · llm · target
+    # 역할: embedding · decision_model · llm
     role: str
 
-    # 내장 모델 이름(bge-m3 · laya). 내장이 아니면 null
+    # 내장 모델 이름(bge-m3 · d1-2B). 내장이 아니면 null
     embedded: str | None
 
     # 연결 주소. 미연결이면 null
@@ -54,19 +54,25 @@ class ModelInfoRead(BaseModel):
     # LLM 공급자. 없으면 null
     provider: str | None
 
-    # 상태: ok · downloading · loading · failed · off(미연결)
+    # 상태: ok · verifying · loading · failed · off(미연결)
     state: str
 
     # 값이나 까닭. 예: '1024차원 · 47ms', '연결 거부'. 없으면 ''
     detail: str
 
-    # 내려받기: 받은 · 전체 바이트와 남은 초. 내려받는 중이 아니면 null
+    # 파일 확인: 잰 · 전체 바이트와 남은 초. 확인하는 중이 아니면 null
     done_bytes: int | None
     total_bytes: int | None
     eta_s: int | None
 
     # 쓰는 장치 (mps · cuda · cpu). 모르면 null
     device: str | None
+
+    # 기본 모델의 이름(등록할 때 붙인 이름 · 내장 모델 이름). 미연결이면 null
+    name: str | None
+
+    # 이 역할에 등록한 모델 수(로드해 둔 내장 모델 포함)
+    count: int
 
 
 class ReadinessRead(BaseModel):
@@ -80,10 +86,10 @@ class ReadinessRead(BaseModel):
 
     # 참고로만 알려 주는 상태: worker, embedding, decision_model, llm.
     # 연결 상태는 '연결됨 · 1024차원 · 42ms' · '실패 · 연결 거부' · '미연결'처럼 낱말로 시작한다.
-    # 내장 모델이 준비되기 전이면 '내려받는 중 · 43% · 0.9 / 2.2GB' · '불러오는 중'.
+    # 내장 모델이 준비되기 전이면 '확인하는 중 · 43% · 0.9 / 2.2GB' · '불러오는 중'.
     info: dict[str, CheckRead]
 
-    # 홈의 모델 칸: 임베딩 · 판정 모델 · LLM · 학습할 모델 순서로 한 줄씩
+    # 홈의 모델 칸: 임베딩 · 판정 모델 · LLM 순서로 한 줄씩(역할마다 기본 모델)
     models: list[ModelInfoRead]
 
 
@@ -105,7 +111,7 @@ async def readyz(
 ) -> ReadinessRead:
     """DB 연결, 테이블 버전, storage가 모두 되면 200, 아니면 503.
 
-    작업 실행기와 외부 모델 연결(임베딩 · 판정 모델 · LLM · 학습할 모델)은 참고로만 알려 준다.
+    작업 실행기와 외부 모델 연결(임베딩 · 판정 모델 · LLM)은 참고로만 알려 준다.
     """
     readiness = await status_service.collect_readiness(get_settings(), transport=transport)
     if not readiness.ready:

@@ -71,7 +71,7 @@ export interface DatasetSummaryRead {
   updated_at: string
 }
 
-// 데이터셋 설정 (만들 데이터 · 평가셋 · 학습할 모델)
+// 데이터셋 설정 (만들 데이터 · 평가셋 · 학습할 모델 · 비교 응답 모델)
 export interface SettingsRead {
   goal: Goal
   // 평가셋인지 (다른 데이터셋의 오염 대조에 쓰인다)
@@ -83,6 +83,8 @@ export interface SettingsRead {
   // 지금 긴 대화 표시를 잰 모델 · 최대 길이 (설정과 다르면 다시 재는 중)
   measured_model: string | null
   measured_max_tokens: number | null
+  // 비교 만들기의 둘째 응답을 쓸 LLM(등록한 시스템 모델 번호). null이면 기본 LLM이 다른 구성으로 쓴다.
+  pair_connection_id: number | null
 }
 
 // 설정 고치기 (준 값만). 학습할 모델을 빈 글로 주면 지운다.
@@ -91,6 +93,7 @@ export interface SettingsUpdate {
   is_eval?: boolean
   tokenizer_model?: string | null
   max_tokens?: number
+  pair_connection_id?: number | null
 }
 
 export interface DatasetRead extends DatasetSummaryRead {

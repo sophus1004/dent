@@ -1,6 +1,6 @@
 <!--
   데이터 모드 진단 탭 맨 위의 '학습' 줄: 쓰는 모델(없으면 마지막 판) · F1 · 그 뒤 고친 문장 n · 몫 · 도는 자동 개선의 시간.
-  고친 몫이 5% 이상이면 '다시 학습 권함'. [판 n · 1위 #k](가장 최근 데이터의 1위)는 학습 모드의 모델 탭(리더보드)에서 그 판을 열고,
+  고친 몫이 5% 이상이면 '다시 학습 권함'. [판 n · 1위 #k](가장 최근 데이터의 1위)는 모델 모드의 판 탭(리더보드)에서 그 판을 열고,
   [학습 화면]은 학습 모드의 진행 탭으로 간다. 판이 없고 도는 학습도 없으면 그리지 않는다.
 -->
 <script setup lang="ts">
@@ -68,7 +68,7 @@ const shown = computed(() => Boolean(stale.value || running.value))
         </span>
         <Button v-if="latestTop" variant="outline" size="sm" as-child>
           <RouterLink
-            :to="{ name: 'classification-training-models', params: { datasetId }, query: { model: latestTop.number } }"
+            :to="{ name: 'classification-models', params: { datasetId }, query: { model: latestTop.number } }"
             data-action="open-board"
           >
             <Trophy />판 {{ fmt(doneCount) }} · 1위 {{ shortBase(latestTop.base_model) }} #{{ latestTop.number }}

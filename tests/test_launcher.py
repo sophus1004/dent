@@ -1,13 +1,10 @@
-"""런처 테스트: 지난번 선택으로 실행(-y · 터미널 아님), 없어진 장치는 올리지 않기, 모델 패키지가 없을 때,
-앞서 남은 모델 서버 종료 · 다른 프로그램이면 멈춤, 종료(stop) · 상태(status) · 로그 줄 · 이미 실행 중일 때."""
+"""런처 테스트: 로드해 둔 모델 살피기(장치 · 파일 · 패키지가 없으면 언로드), 앞서 남은 모델 서버 종료 · 다른 프로그램이면 멈춤,
+종료(stop) · 상태(status) · 로그 줄 · 이미 실행 중일 때."""
 
 import io
 from pathlib import Path
 
 import pytest
-from prompt_toolkit.application import create_app_session
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
 from dent import launcher, supervisor
@@ -32,119 +29,81 @@ def _settings(tmp_path: Path) -> Settings:
     return Settings(_env_file=None, storage_dir=tmp_path, port=8100)
 
 
-def _keys(text: str, action):  # type: ignore[no-untyped-def]
-    """키를 흘려 넣고 action(고르기)을 돌린다."""
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        pipe.send_text(text)
-        return action()
+def _ready(monkeypatch: pytest.MonkeyPatch, *, files: bool = True, missing: tuple = ()) -> None:
+    """모델 파일 · 패키지가 있는 것처럼 한다."""
+    monkeypatch.setattr(embedded_models, "has_files", lambda _settings, _model: files)
+    monkeypatch.setattr(embedded_models, "missing_packages", lambda _models: list(missing))
 
 
-# 화살표 위 · 아래 · Enter
-UP, DOWN, ENTER = "\x1b[A", "\x1b[B", "\r"
-
-
-def test_choose_models_without_asking_puts_up_nothing_before_first_choice(tmp_path: Path):
+def test_usable_choices_is_empty_before_first_load(tmp_path: Path):
     # 준비
     term, buffer = _terminal()
 
     # 실행
-    choices = launcher._choose_models(_settings(tmp_path), term, found=[CPU], ask=False)
+    choices = launcher._usable_choices(_settings(tmp_path), term, found=[CPU])
 
-    # 확인
+    # 확인: 처음에는 아무것도 묻지 않고 로드하지 않는다
     assert choices == []
-    assert "임베딩 · bge-m3 → 올리지 않음 · 고른 적 없음" in buffer.getvalue()
+    assert buffer.getvalue() == ""
 
 
-def test_choose_models_without_asking_uses_last_choice(tmp_path: Path):
-    # 준비: 지난번에 임베딩은 GPU 0, 판정 모델은 올리지 않음
+def test_usable_choices_keeps_model_on_same_device(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # 준비
     settings = _settings(tmp_path)
     embedding = ModelChoice(ConnectionRole.EMBEDDING, device="cuda:0")
-    embedded_models.save_choices(
-        settings, {ConnectionRole.EMBEDDING: embedding, ConnectionRole.DECISION_MODEL: None}
-    )
-    term, buffer = _terminal()
+    embedded_models.save_choice(settings, ConnectionRole.EMBEDDING, embedding)
+    _ready(monkeypatch)
+    term, _buffer = _terminal()
 
     # 실행
-    choices = launcher._choose_models(settings, term, found=[GPU, CPU], ask=False)
+    choices = launcher._usable_choices(settings, term, found=[GPU, CPU])
 
     # 확인
     assert choices == [embedding]
-    assert "임베딩 · bge-m3 → GPU 0 · RTX 4090 · 받기 · 2.1 GB · 지난번" in buffer.getvalue()
-    assert "판정 모델 → 올리지 않음 · 지난번" in buffer.getvalue()
 
 
-def test_ask_role_picks_decision_model_and_shows_its_license(tmp_path: Path):
-    # 준비: 처음 고르기라 올릴 곳은 '올리지 않음'에 있다
-    term, buffer = _terminal()
-
-    # 실행: CPU · d1-2B · 받기
-    choice = _keys(
-        UP + ENTER + DOWN + ENTER + ENTER,
-        lambda: launcher._ask_role(
-            _settings(tmp_path), term, ConnectionRole.DECISION_MODEL, last={}, found=[CPU]
-        ),
-    )
-
-    # 확인: 받기 전에 라이선스의 제한이 보인다
-    assert choice == ModelChoice(ConnectionRole.DECISION_MODEL, device="cpu", key="d1-2b")
-    assert (
-        "판정 모델 · 모델 → d1-2B · LFM Open License v1.0(연매출 1천만 달러 이상 기업은 상업 사용 불가)"
-        in (buffer.getvalue())
-    )
-
-
-def test_ask_role_starts_model_at_last_choice(tmp_path: Path):
-    # 준비: 지난번에 d1-2B를 골랐다
-    last = {
-        ConnectionRole.DECISION_MODEL: ModelChoice(
-            ConnectionRole.DECISION_MODEL, device="cpu", key="d1-2b"
-        )
-    }
-    term, _buffer = _terminal()
-
-    # 실행: Enter만 세 번
-    choice = _keys(
-        ENTER * 3,
-        lambda: launcher._ask_role(
-            _settings(tmp_path), term, ConnectionRole.DECISION_MODEL, last=last, found=[CPU]
-        ),
-    )
-
-    # 확인
-    assert choice == ModelChoice(ConnectionRole.DECISION_MODEL, device="cpu", key="d1-2b")
-
-
-def test_choose_models_skips_device_that_is_gone(tmp_path: Path):
-    # 준비: 지난번에 고른 GPU 1이 이제 없다
+def test_usable_choices_unloads_model_whose_device_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 준비: 로드해 둔 GPU 1이 이제 없다
     settings = _settings(tmp_path)
-    embedded_models.save_choices(
-        settings,
-        {ConnectionRole.EMBEDDING: ModelChoice(ConnectionRole.EMBEDDING, device="cuda:1")},
-    )
+    choice = ModelChoice(ConnectionRole.EMBEDDING, device="cuda:1")
+    embedded_models.save_choice(settings, ConnectionRole.EMBEDDING, choice)
+    _ready(monkeypatch)
     term, buffer = _terminal()
 
     # 실행
-    choices = launcher._choose_models(settings, term, found=[GPU, CPU], ask=False)
+    choices = launcher._usable_choices(settings, term, found=[GPU, CPU])
 
-    # 확인: 말없이 다른 장치로 바꾸지 않고 올리지 않는다
+    # 확인: 말없이 다른 장치로 바꾸지 않고 언로드한다
     assert choices == []
-    assert "지난번 장치(cuda:1)가 이 PC에 없어 올리지 않습니다" in buffer.getvalue()
+    assert embedded_models.load_choices(settings) == {}
+    assert "장치(cuda:1)가 이 PC에 없습니다 · 로드하지 않습니다" in buffer.getvalue()
 
 
-def test_ensure_packages_without_asking_puts_up_nothing_when_packages_are_missing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("files", "missing", "problem"),
+    [
+        (False, (), "모델 파일이 없습니다"),
+        (True, ("torch",), "모델 패키지가 없습니다(torch)"),
+    ],
+)
+def test_usable_choices_unloads_model_without_files_or_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: bool, missing: tuple, problem: str
 ):
     # 준비
-    monkeypatch.setattr(embedded_models, "missing_packages", lambda _models: ["torch"])
-    term, buffer = _terminal()
+    settings = _settings(tmp_path)
     choice = ModelChoice(ConnectionRole.EMBEDDING, device="cpu")
+    embedded_models.save_choice(settings, ConnectionRole.EMBEDDING, choice)
+    _ready(monkeypatch, files=files, missing=missing)
+    term, buffer = _terminal()
 
     # 실행
-    kept = launcher._ensure_packages([choice], term, found=[CPU], ask=False)
+    choices = launcher._usable_choices(settings, term, found=[CPU])
 
-    # 확인: 묻지 않고는 설치하지 않는다
-    assert kept == []
-    assert "모델 패키지(PyTorch 등)가 없어" in buffer.getvalue()
+    # 확인
+    assert choices == []
+    assert problem in buffer.getvalue()
 
 
 def test_clear_leftovers_does_nothing_when_ports_are_free(
@@ -166,22 +125,39 @@ def test_clear_leftovers_does_nothing_when_ports_are_free(
 def test_clear_leftovers_stops_leftover_model_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    # 준비: 앞서 강제로 끝나 같은 모델의 서버가 남아 있다(종료하라고 하면 포트가 빈다)
+    # 준비: 앞서 강제로 끝나 서버 하나가 남아 있다(종료하라고 하면 포트가 빈다)
+    settings = _settings(tmp_path)
+    port = embedded_models.model_port(settings, ConnectionRole.DECISION_MODEL)
     stopped: list[int] = []
-    monkeypatch.setattr(supervisor, "is_port_in_use", lambda _port: not stopped)
-    leftover = ServerState(phase=ServerPhase.READY, model="bge-m3", pid=4321)
+    monkeypatch.setattr(
+        supervisor, "is_port_in_use", lambda checked: checked == port and not stopped
+    )
+    leftover = ServerState(phase=ServerPhase.READY, model="laya", pid=4321)
     monkeypatch.setattr(embedded_models, "probe_server", lambda _port: leftover)
     monkeypatch.setattr(launcher, "_stop_pid", stopped.append)
     term, buffer = _terminal()
 
-    # 실행
-    launcher._clear_leftovers(
-        _settings(tmp_path), [ModelChoice(ConnectionRole.EMBEDDING, device="cpu")], term
-    )
+    # 실행: 로드해 둔 것이 없어도 남은 서버는 정리한다
+    launcher._clear_leftovers(settings, [], term)
 
-    # 확인: 이번에 고른 장치 · 파일로 새로 띄우려고 종료한다
+    # 확인
     assert stopped == [4321]
     assert "앞서 남은 모델 서버 · 종료했습니다" in buffer.getvalue()
+
+
+def test_clear_leftovers_skips_other_program_on_unused_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 준비: 내장 모델을 로드하지 않았으면 그 포트의 다른 프로그램은 막지 않는다
+    monkeypatch.setattr(supervisor, "is_port_in_use", lambda _port: True)
+    monkeypatch.setattr(embedded_models, "probe_server", lambda _port: None)
+    term, buffer = _terminal()
+
+    # 실행
+    launcher._clear_leftovers(_settings(tmp_path), [], term)
+
+    # 확인
+    assert buffer.getvalue() == ""
 
 
 def test_clear_leftovers_stops_when_other_program_uses_port(
@@ -200,15 +176,6 @@ def test_clear_leftovers_stops_when_other_program_uses_port(
 
     # 확인
     assert caught.value.message.startswith("8101 포트를 다른 프로그램이 쓰고 있습니다.")
-
-
-def test_default_device_is_off_before_first_choice():
-    # 확인: 처음에는 '올리지 않음'(목록 끝), 지난번 장치가 있으면 그 자리
-    assert launcher._default_device_index(ConnectionRole.EMBEDDING, last={}, found=[GPU, CPU]) == 2
-    last = {ConnectionRole.EMBEDDING: ModelChoice(ConnectionRole.EMBEDDING, device="cpu")}
-    assert (
-        launcher._default_device_index(ConnectionRole.EMBEDDING, last=last, found=[GPU, CPU]) == 1
-    )
 
 
 def test_stop_command_says_not_running_when_nothing_runs(
@@ -292,12 +259,12 @@ def test_model_status_reads_readyz_rows():
         {
             "role": "decision_model",
             "embedded": "laya",
-            "state": "downloading",
+            "state": "verifying",
             "device": None,
             "done_bytes": 1024**3,
             "total_bytes": 2 * 1024**3,
         }
-    ) == ("판정 모델 · 내장", "받는 중 50% · 1.0 GB / 2.0 GB")
+    ) == ("판정 모델 · 내장", "파일 확인 중 50%")
     assert launcher._model_status({"role": "llm", "embedded": None, "state": "off"}) == (
         "LLM",
         "미연결",

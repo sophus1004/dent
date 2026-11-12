@@ -6,8 +6,15 @@ from sqlalchemy import select
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from dent.modules.generation.jobs import run_contamination_job, run_length_job
-from dent.system.models import Job
-from tests.modules.generation.helpers import conversation, import_file, jsonl_bytes, messages_rows
+from dent.system import connections as connections_service
+from dent.system.models import ConnectionRole, Job
+from tests.modules.generation.helpers import (
+    connect_models,
+    conversation,
+    import_file,
+    jsonl_bytes,
+    messages_rows,
+)
 
 API = "/api/v1/generation"
 
@@ -131,3 +138,29 @@ async def test_settings_rejects_bad_model_name(client, db_session):
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_settings_saves_pair_model_and_rejects_other_role_or_missing(client, db_session):
+    # 준비: LLM 둘(기본 · 비교 응답 모델)과 판정 모델을 등록했다
+    finished = await import_file(
+        db_session, jsonl_bytes(messages_rows([conversation("안녕?", "안녕하세요.")]))
+    )
+    pair_model = await connect_models(db_session, llm=True, target=True)
+    decision_model = await connections_service.get_connection(
+        db_session, role=ConnectionRole.DECISION_MODEL
+    )
+    path = f"{API}/datasets/{finished.dataset_id}/settings"
+
+    # 실행
+    saved = await client.patch(path, json={"pair_connection_id": pair_model})
+    wrong_role = await client.patch(path, json={"pair_connection_id": decision_model.id})
+    missing = await client.patch(path, json={"pair_connection_id": 999})
+    cleared = await client.patch(path, json={"pair_connection_id": None})
+
+    # 확인
+    assert saved.status_code == status.HTTP_200_OK
+    assert saved.json()["pair_connection_id"] == pair_model
+    assert wrong_role.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert wrong_role.json() == {"detail": "비교 응답은 등록한 LLM 가운데서 고릅니다."}
+    assert missing.status_code == status.HTTP_404_NOT_FOUND
+    assert cleared.json()["pair_connection_id"] is None

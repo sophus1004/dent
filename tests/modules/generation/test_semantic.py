@@ -455,7 +455,7 @@ async def test_rewrite_returns_422_without_llm(client, db_session):
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "LLM 미연결: 연결 설정에서 LLM을 연결하세요."}
+    assert response.json() == {"detail": "LLM 미연결: 설정 › 시스템 모델에서 LLM을 등록하세요."}
 
 
 async def test_state_is_outdated_after_a_decision(client, db_session):

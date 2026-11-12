@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dent.system.connections import FactValue
 from dent.system.models import (
     API_KEY_MAX_LENGTH,
+    CONNECTION_NAME_MAX_LENGTH,
     DATASET_NAME_MAX_LENGTH,
     MAX_WORKERS,
     MIN_WORKERS,
@@ -444,9 +445,12 @@ class WorkersRead(BaseModel):
 
 
 class ConnectionUpdate(BaseModel):
-    """연결 저장 · 확인 입력."""
+    """등록한 모델 고치기 입력(역할은 바꾸지 않는다)."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 화면에 보일 이름. 비우면 모델 이름(없으면 역할 이름)으로 채운다.
+    name: str | None = Field(default=None, max_length=CONNECTION_NAME_MAX_LENGTH)
 
     # 서버 주소. http:// 또는 https://로 시작한다. 끝의 /는 떼고 저장한다.
     base_url: str = Field(min_length=1, max_length=BASE_URL_MAX_LENGTH)
@@ -457,8 +461,29 @@ class ConnectionUpdate(BaseModel):
     # LLM 공급자. LLM이면 꼭 있어야 하고, 다른 역할이면 버린다.
     provider: LlmProvider | None = None
 
-    # 서버 API 키. 비우면 저장된 키를 그대로 쓴다(같은 공급자 · 주소일 때만).
+    # 서버 API 키. 비우면 그 줄에 저장된 키를 그대로 쓴다(같은 공급자 · 주소일 때만).
     api_key: str | None = Field(default=None, max_length=API_KEY_MAX_LENGTH)
+
+
+class ConnectionCreate(ConnectionUpdate):
+    """모델 등록 입력."""
+
+    # 역할: embedding · decision_model · llm
+    role: ConnectionRole
+
+
+class ConnectionCheckCreate(ConnectionCreate):
+    """저장하지 않고 연결만 확인하는 입력."""
+
+    # 고치는 중인 줄의 번호(키를 비웠을 때 그 줄의 키를 쓴다). 새로 등록하는 중이면 null
+    connection_id: int | None = None
+
+
+class DefaultUpdate(BaseModel):
+    """역할의 기본 고르기 입력."""
+
+    # 등록한 모델 번호. null이면 로드해 둔 내장 모델
+    connection_id: int | None = None
 
 
 class ConnectionCheckRead(BaseModel):
@@ -476,31 +501,40 @@ class ConnectionCheckRead(BaseModel):
 
 
 class ConnectionRead(BaseModel):
-    """역할 하나의 연결과 마지막 확인 결과."""
+    """등록한 모델(또는 로드해 둔 내장 모델) 하나와 마지막 확인 결과."""
+
+    # 등록 번호. 로드해 둔 내장 모델이면 null(받기 · 로드는 /api/v1/models/builtin)
+    id: int | None
 
     # 역할: embedding · decision_model · llm
     role: ConnectionRole
 
-    # 실행할 때 올린 내장 모델 이름(bge-m3 · laya). 내장이면 화면에서 바꿀 수 없다. 아니면 null
+    # 화면에 보일 이름
+    name: str
+
+    # 내장 모델 이름(bge-m3 · d1-2B). 등록한 모델이면 null
     embedded: str | None
 
-    # 서버 주소. 저장하지 않았으면 null(미연결)
-    base_url: str | None
+    # 역할의 기본인지(쓰는 곳이 따로 고르지 않으면 이것을 쓴다)
+    is_default: bool
+
+    # 서버 주소
+    base_url: str
 
     # 모델 이름. 비어 있으면 서버가 고른다.
     model: str | None
 
-    # LLM 공급자. LLM이 아니거나 저장하지 않았으면 null
+    # LLM 공급자. LLM이 아니면 null
     provider: LlmProvider | None
 
     # 저장된 API 키의 앞뒤 몇 글자(예: 'sk-p…rCoA'). 키 자체는 내보내지 않는다. 없으면 null
     api_key_hint: str | None
 
-    # 마지막으로 저장한 시각. 저장하지 않았으면 null
+    # 마지막으로 저장한 시각. 내장 모델이면 null
     updated_at: datetime | None
 
-    # 마지막 확인 결과. 저장하지 않았으면 null
-    check: ConnectionCheckRead | None
+    # 마지막 확인 결과
+    check: ConnectionCheckRead
 
 
 # ---------- LLM 도우미 ----------
@@ -706,7 +740,7 @@ CLEANUP_KEY_MAX_LENGTH = 1024
 # 정리 한 번에 받는 열쇠 수 상한
 CLEANUP_MAX_KEYS = 500
 
-# 판을 올릴 장치 글자의 최대 길이 (판 기록의 장치 칸과 같다)
+# 판을 로드할 장치 글자의 최대 길이 (판 기록의 장치 칸과 같다)
 LOAD_DEVICE_MAX_LENGTH = STATUS_MAX_LENGTH
 
 # 예측할 문장 하나의 최대 글자 수 · 한 번에 받는 문장 수(serving과 모델 서버가 같은 값을 쓴다)
@@ -720,18 +754,18 @@ class ModelUseRead(BaseModel):
     # 모듈 이름(예: classification). 모든 모듈이 같이 쓰는 연결이면 null
     module: str | None
 
-    # 쓰는 일: 쓰는 모델 · 학습한 판 · 임베딩 연결 · 판정 모델 연결 · 학습 베이스 · 길이 세기
+    # 쓰는 일: 쓰는 모델 · 학습한 판 · 학습 베이스 · 길이 세기
     role: str
 
 
 class ModelEntryRead(BaseModel):
     """목록의 한 줄: 모델 하나(학습한 모델은 데이터셋 하나)."""
 
-    # 줄 열쇠: trained:<데이터셋> · builtin:<이름> · tokenizer:<폴더>
+    # 줄 열쇠: trained:<데이터셋> · base:<저장소> · tokenizer:<폴더>
     key: str
 
-    # 출처: trained · builtin · tokenizer
-    source: Literal["trained", "builtin", "tokenizer"]
+    # 출처: trained(학습한 모델) · base(학습 베이스 모델) · tokenizer. 시스템 모델은 설정 › 시스템 모델에서 본다
+    source: Literal["trained", "base", "tokenizer"]
 
     # 보일 이름: 데이터셋 이름 · 허깅페이스 저장소
     name: str
@@ -756,7 +790,7 @@ class ModelEntryRead(BaseModel):
     best_number: int | None
     running: bool
 
-    # 내장 모델 · 토크나이저: 상태(ready · folder · missing) · 저장소 · 커밋 · 폴더 · 파일 수 · 받을 크기
+    # 베이스 모델 · 토크나이저: 상태(ready) · 저장소 · 커밋 · 폴더 · 파일 수 · 크기
     state: str
     repo: str | None
     revision: str | None
@@ -777,11 +811,11 @@ class ModelCatalogRead(BaseModel):
 
 
 class BaseModelRead(BaseModel):
-    """학습 베이스 모델 하나(내장 bge-m3 · 허깅페이스에서 받은 모델)."""
+    """학습 베이스 모델 하나(기본 kcbert-large · 허깅페이스에서 받은 모델)."""
 
     model_config = ConfigDict(from_attributes=True)
 
-    # 이름(허깅페이스 저장소) · 출처(builtin · hub) · 이 PC에 파일이 있는지 · 받은 판(커밋)
+    # 이름(허깅페이스 저장소) · 출처(default · hub) · 이 PC에 파일이 있는지 · 받은 판(커밋)
     name: str
     source: str
     ready: bool
@@ -969,8 +1003,24 @@ class ModelRemovedRead(BaseModel):
     freed_bytes: int
 
 
+class ModelSettingsRead(BaseModel):
+    """학습한 모델 파일의 설정(지난번 학습 준비 카드에 적은 남길 판 수, 정리 화면이 읽는다)."""
+
+    # 데이터셋마다 모델 파일을 남길 판 수(쓰는 판 · 점수 높은 판부터) · 고를 수 있는 범위
+    keep_files: int
+    min_keep_files: int
+    max_keep_files: int
+
+
+class ModelSettingsUpdate(BaseModel):
+    """학습한 모델 파일의 설정 바꾸기."""
+
+    # 데이터셋마다 모델 파일을 남길 판 수. 범위 밖이면 422
+    keep_files: int
+
+
 class DeviceRead(BaseModel):
-    """이 PC의 장치 하나(판을 올릴 곳)."""
+    """이 PC의 장치 하나(판을 로드할 곳)."""
 
     # 장치 글자(cuda:0 · mps · cpu) · 사람이 읽는 이름 · 자세한 이름
     key: str
@@ -983,17 +1033,55 @@ class DeviceRead(BaseModel):
     free_bytes: int | None
 
 
+class EmbeddedRowRead(BaseModel):
+    """설정 › 시스템 모델의 내장 모델 한 줄."""
+
+    # 열쇠(bge-m3 · d1-2b) · 보일 이름 · 역할 · 받을 크기(바이트)
+    key: str
+    name: str
+    role: ConnectionRole
+    total_bytes: int
+
+    # 라이선스의 제한 태그 · 그 내용. 제한이 없으면 ''
+    license_tag: str
+    license_note: str
+
+    # 상태: none · downloading · ready, 로드했으면 starting · loading · ok · failed · stopped · no_supervisor
+    state: str
+
+    # 까닭 (실패 까닭 · 로그 파일). 없으면 ''
+    detail: str
+
+    # 로드한 장치 글자(mps · cuda:0 · cpu). 로드하지 않았으면 null
+    device: str | None
+
+    # 받는 중: 단계(packages · downloading) · 받은 바이트
+    phase: str | None
+    done_bytes: int
+
+    # 파일은 있는데 패키지가 없는지
+    needs_packages: bool
+
+
+class EmbeddedDownloadRead(BaseModel):
+    """받기 작업을 넣은 결과."""
+
+    # 내장 모델 열쇠 · 작업 번호
+    key: str
+    job_id: int
+
+
 class LoadCreate(BaseModel):
-    """판 올리기 입력."""
+    """판 · 내장 모델 로드 입력."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    # 올릴 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
+    # 로드할 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
     device: str = Field(min_length=1, max_length=LOAD_DEVICE_MAX_LENGTH)
 
 
 class LoadedRead(BaseModel):
-    """올린 판 하나와 지금 단계."""
+    """로드한 판 하나와 지금 단계."""
 
     # 판 기록 번호(모든 데이터셋에서 하나) · 데이터셋 · 판 번호 · 모듈 · 베이스 모델 · 점수
     model_id: int
@@ -1004,7 +1092,7 @@ class LoadedRead(BaseModel):
     base_model: str
     score: float | None
 
-    # 올린 장치 · 포트 · 올린 시각
+    # 로드한 장치 · 포트 · 로드한 시각
     device: str
     port: int
     created_at: datetime
@@ -1020,9 +1108,9 @@ class LoadedRead(BaseModel):
 
 
 class LoadedListRead(BaseModel):
-    """올린 판 목록(올린 순서)."""
+    """로드한 판 목록(로드한 순서)."""
 
-    # 올린 판들 · 올릴 수 있는 최대 수
+    # 로드한 판들 · 로드할 수 있는 최대 수
     items: list[LoadedRead]
     max_loaded: int
 
@@ -1030,7 +1118,7 @@ class LoadedListRead(BaseModel):
 class ServerSpecRead(BaseModel):
     """관리 프로세스가 띄울 판 서버 하나."""
 
-    # 올린 번호 · 포트 · 장치 · 모델 폴더(절대 경로) · 최대 토큰 길이 · 화면에 보일 이름
+    # 로드한 번호 · 포트 · 장치 · 모델 폴더(절대 경로) · 최대 토큰 길이 · 화면에 보일 이름
     loaded_id: int
     port: int
     device: str
@@ -1040,14 +1128,14 @@ class ServerSpecRead(BaseModel):
 
 
 class UnloadedRead(BaseModel):
-    """판 내리기 결과."""
+    """판 언로드 결과."""
 
-    # 올라가 있었는지(False면 이미 내려 있었음)
+    # 로드되어 있었는지(False면 이미 언로드되어 있었음)
     unloaded: bool
 
 
 class PredictCreate(BaseModel):
-    """올린 판으로 예측하기 입력."""
+    """로드한 판으로 예측하기 입력."""
 
     # 문장들. 앞뒤 공백은 그대로 둔다(학습한 글과 같게).
     texts: list[Annotated[str, Field(min_length=1, max_length=PREDICT_TEXT_MAX_LENGTH)]] = Field(
@@ -1104,8 +1192,8 @@ class GraphRootRead(BaseModel):
     # 바탕 모델 이름
     name: str
 
-    # 출처: builtin(내장 모델) · other
-    source: Literal["builtin", "other"]
+    # 출처: default(기본 kcbert-large) · other(허깅페이스에서 받은 모델)
+    source: Literal["default", "other"]
 
 
 class GraphRead(BaseModel):

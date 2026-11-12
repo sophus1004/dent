@@ -110,7 +110,7 @@ from dent.system.models import (
 
 HELPER_JOB_KIND = "helper"
 
-LLM_NOT_CONNECTED_MESSAGE = "LLM이 연결되지 않았습니다. 연결 설정에서 LLM을 저장해 주세요."
+LLM_NOT_CONNECTED_MESSAGE = "LLM이 연결되지 않았습니다. 설정 › 시스템 모델에서 LLM을 등록해 주세요."
 ALREADY_RUNNING_MESSAGE = "도우미가 이미 일하는 중입니다."
 NOT_ASKING_MESSAGE = "허락을 기다리는 도우미가 아닙니다."
 NO_CHUNK_FIRST_MESSAGE = "먼저 나눌 긴 문서가 없는 허락입니다."

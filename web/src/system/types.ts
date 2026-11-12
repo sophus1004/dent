@@ -246,6 +246,13 @@ export interface WorkerSlotRead {
 }
 
 // GET · PUT /api/v1/workers의 답
+// GET · PUT /api/v1/models/settings: 데이터셋마다 모델 파일을 남길 판 수(쓰는 판 · 점수 높은 판부터) · 범위
+export interface ModelSettingsRead {
+  keep_files: number
+  min_keep_files: number
+  max_keep_files: number
+}
+
 export interface WorkersRead {
   // 정한 실행기 수
   count: number
@@ -262,54 +269,93 @@ export interface WorkersRead {
   slots: WorkerSlotRead[]
 }
 
-// ---------- 외부 모델 연결 ----------
+// ---------- 시스템 모델 ----------
 
-// 연결 역할: 임베딩 서버 · 판정 모델 서버 · LLM
-// target: 학습할 모델 (선택, LLM과 같은 방식으로 붙고 비교 만들기의 응답을 쓴다)
-export type ConnectionRole = 'embedding' | 'decision_model' | 'llm' | 'target'
+// 시스템 모델의 역할: 임베딩 서버 · 판정 모델 서버 · LLM. 역할마다 여러 개를 등록하고 하나를 기본으로 둔다.
+export type ConnectionRole = 'embedding' | 'decision_model' | 'llm'
 
-// PUT /api/v1/connections/{role}, POST /api/v1/connections/{role}/check 의 요청
 // LLM 공급자. 부르는 방식(키 헤더 · 주소)이 공급자마다 다르다.
 export type LlmProvider = 'openai' | 'vllm' | 'anthropic' | 'google' | 'xai'
 
+// PUT /api/v1/connections/{id} 의 요청
 export interface ConnectionUpdate {
+  // 목록에 보일 이름. 비우면 모델 이름(없으면 역할 이름)
+  name?: string | null
   // http:// 또는 https://로 시작한다. 끝의 /는 서버가 뗀다.
   base_url: string
-  // 비우면 서버가 고른다(판정 모델은 자동). 임베딩은 꼭, LLM은 저장할 때 꼭 있어야 한다.
+  // 비우면 서버가 고른다(판정 모델은 자동). 임베딩은 꼭, LLM은 등록할 때 꼭 있어야 한다.
   model: string | null
   // LLM이면 꼭 준다. 다른 역할이면 서버가 버린다.
   provider?: LlmProvider | null
-  // 서버 API 키. 비우면 저장된 키를 그대로 쓴다(같은 공급자 · 주소일 때만).
+  // 서버 API 키. 비우면 그 줄에 저장된 키를 그대로 쓴다(같은 공급자 · 주소일 때만).
   api_key?: string | null
+}
+
+// POST /api/v1/connections 의 요청
+export interface ConnectionCreate extends ConnectionUpdate {
+  role: ConnectionRole
+}
+
+// POST /api/v1/connections/check 의 요청. 키를 비우면 connection_id 줄의 키를 쓴다.
+export interface ConnectionCheckCreate extends ConnectionCreate {
+  connection_id?: number | null
 }
 
 // 확인하며 알아낸 값 하나
 export type ConnectionFact = string | number | string[] | null
 
-// POST /api/v1/connections/{role}/check 의 답
+// POST /api/v1/connections/check 의 답
 export interface ConnectionCheckRead {
   ok: boolean
   // 되면 사실(예: '1024차원 · 42ms'), 안 되면 까닭(예: '연결 거부'). 앞에 '연결됨' · '실패'를 붙여 보인다.
   detail: string
-  // 임베딩: dim · latency_ms, 판정 모델: device · loaded · latency_ms · model
+  // 임베딩: dim · latency_ms, 판정 모델: device · loaded · latency_ms · model, LLM: models
   facts: Record<string, ConnectionFact>
 }
 
-// GET /api/v1/connections 의 한 줄, PUT의 답
+// GET /api/v1/connections 의 한 줄, 등록 · 고치기의 답
 export interface ConnectionRead {
+  // 등록 번호. 로드해 둔 내장 모델은 null(받기 · 로드는 EmbeddedRowRead)
+  id: number | null
   role: ConnectionRole
-  // 실행할 때 올린 내장 모델 이름(bge-m3 · laya · d1-2B). 내장이면 화면에서 바꿀 수 없다. 아니면 null
+  // 목록에 보일 이름. 예: '사내 GPU · Qwen3-32B', 내장이면 'bge-m3'
+  name: string
+  // 로드해 둔 내장 모델 이름(bge-m3 · d1-2B). 아니면 null
   embedded: string | null
-  // 저장하지 않았으면 null(미연결)
+  // 그 역할의 기본인지(따로 고르지 않은 곳이 모두 쓴다)
+  is_default: boolean
   base_url: string | null
   model: string | null
-  // LLM 공급자. LLM이 아니거나 저장하지 않았으면 null
+  // LLM 공급자. LLM이 아니면 null
   provider: LlmProvider | null
   // 저장된 API 키의 앞뒤 몇 글자(예: 'sk-p…rCoA'). 키 자체는 오지 않는다. 없으면 null
   api_key_hint: string | null
   updated_at: string | null
-  // 마지막 확인 결과. 저장하지 않았으면 null
+  // 마지막 확인 결과
   check: ConnectionCheckRead | null
+}
+
+// GET /api/v1/models/builtin 의 한 줄: 설정 › 시스템 모델의 내장 모델
+export interface EmbeddedRowRead {
+  // 열쇠(bge-m3 · d1-2b) · 보일 이름 · 역할 · 받을 크기(바이트)
+  key: string
+  name: string
+  role: ConnectionRole
+  total_bytes: number
+  // 라이선스의 제한 태그 · 그 내용. 제한이 없으면 ''
+  license_tag: string
+  license_note: string
+  // none · downloading · ready, 로드했으면 starting · loading · ok · failed · stopped · no_supervisor
+  state: string
+  // 까닭 (실패 까닭 · 로그 파일). 없으면 ''
+  detail: string
+  // 로드한 장치 글자(mps · cuda:0 · cpu). 로드하지 않았으면 null
+  device: string | null
+  // 받는 중: 단계(packages · downloading) · 받은 바이트
+  phase: string | null
+  done_bytes: number
+  // 파일은 있는데 패키지가 없는지
+  needs_packages: boolean
 }
 
 // ---------- LLM 도우미 ----------
@@ -464,9 +510,10 @@ export interface ModelUseRead {
 
 // 목록의 한 줄: 모델 하나(학습한 모델은 데이터셋 하나)
 export interface ModelEntryRead {
-  // trained:<데이터셋> · builtin:<이름> · tokenizer:<폴더>
+  // trained:<데이터셋> · base:<저장소> · tokenizer:<폴더>
   key: string
-  source: 'trained' | 'builtin' | 'tokenizer'
+  // 학습한 모델 · 학습 베이스 모델 · 토크나이저 (시스템 모델은 설정 › 시스템 모델에서 본다)
+  source: 'trained' | 'base' | 'tokenizer'
   // 데이터셋 이름 · 허깅페이스 저장소
   name: string
   module: string | null
@@ -481,13 +528,13 @@ export interface ModelEntryRead {
   used_score: number | null
   best_number: number | null
   running: boolean
-  // 내장 모델 · 토크나이저: ready(받아 둠) · folder(이 PC 폴더) · missing(없음)
+  // 베이스 모델 · 토크나이저: ready(받아 둠)
   state: string
   repo: string | null
   revision: string | null
   folder: string | null
   file_count: number
-  // 받을 크기(내장 모델)
+  // 베이스 모델의 크기
   total_bytes: number
 }
 
@@ -501,11 +548,11 @@ export interface ModelCatalogRead {
 }
 
 // 학습한 모델의 판 하나
-// 학습 베이스 모델 하나(내장 bge-m3 · 허깅페이스에서 받은 모델). GET /api/v1/base-models
+// 학습 베이스 모델 하나(기본 kcbert-large · 허깅페이스에서 받은 모델). GET /api/v1/base-models
 export interface BaseModelRead {
   name: string
-  // builtin · hub
-  source: string
+  // default(기본, 받지 않았으면 ready false) · hub
+  source: 'default' | 'hub'
   // 이 PC에 파일이 있는지 · 받은 판(커밋)
   ready: boolean
   revision: string
@@ -691,7 +738,7 @@ export interface ModelRemovedRead {
   freed_bytes: number
 }
 
-/** 이 PC의 장치 하나(판을 올릴 곳). */
+/** 이 PC의 장치 하나(판을 로드할 곳). */
 export interface DeviceRead {
   // 장치 글자(cuda:0 · mps · cpu) · 사람이 읽는 이름 · 자세한 이름
   key: string
@@ -703,10 +750,10 @@ export interface DeviceRead {
   free_bytes: number | null
 }
 
-// 올린 판의 단계: 띄우는 중 · 불러오는 중 · 올라감 · 실패 · 멈춤 · 관리 프로세스 없음
+// 로드한 판의 단계: 띄우는 중 · 불러오는 중 · 로드됨 · 실패 · 멈춤 · 관리 프로세스 없음
 export type LoadPhase = 'starting' | 'loading' | 'ok' | 'failed' | 'stopped' | 'no_supervisor'
 
-/** 올린 판 하나와 지금 단계. */
+/** 로드한 판 하나와 지금 단계. */
 export interface LoadedRead {
   // 판 기록 번호(모든 데이터셋에서 하나) · 데이터셋 · 판 번호 · 모듈 · 베이스 모델 · 점수
   model_id: number
@@ -728,7 +775,7 @@ export interface LoadedRead {
   load_seconds: number | null
 }
 
-/** 올린 판 목록(올린 순서). */
+/** 로드한 판 목록(로드한 순서). */
 export interface LoadedListRead {
   items: LoadedRead[]
   max_loaded: number
@@ -768,7 +815,8 @@ export interface GraphVersionRead extends TrainedVersionRead {
 /** 베이스 모델(나무) 하나: 판들의 바탕 모델. */
 export interface GraphRootRead {
   name: string
-  source: 'builtin' | 'other'
+  // 기본 kcbert-large · 허깅페이스에서 받은 모델
+  source: 'default' | 'other'
 }
 
 /** 판 그래프. */

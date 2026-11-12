@@ -14,7 +14,7 @@ from sqlalchemy import select
 from dent.system import training
 from dent.system.config import get_settings
 from dent.system.devices import Device
-from dent.system.exceptions import ExternalServiceError
+from dent.system.exceptions import ExternalServiceError, InvalidInputError
 from dent.system.models import Dataset
 from tests.system.helpers import make_trained_line
 
@@ -87,9 +87,14 @@ def test_fit_of_apple_gpu_is_tight_beyond_free_memory_within_the_metal_limit():
     assert training.fit_of(apple, 19 * GIB) == "no"
 
 
-def test_base_model_folder_is_none_when_files_are_missing():
-    # 실행 · 확인 (테스트 storage에는 bge-m3가 없다)
-    assert training.base_model_folder(get_settings()) is None
+def test_missing_packages_checks_only_training_packages(monkeypatch):
+    # 준비: transformers만 없다
+    monkeypatch.setattr(
+        training.embedded_models, "_has_package", lambda name: name != "transformers"
+    )
+
+    # 실행 · 확인
+    assert training.missing_packages() == ["transformers"]
 
 
 # ---------- 학습 프로세스 ----------
@@ -269,3 +274,35 @@ def test_data_key_changes_when_a_label_or_the_split_changes():
 
     # 확인
     assert len({training.data_key(rows), relabeled, moved}) == 3
+
+
+async def test_files_to_keep_keeps_the_used_version_then_the_highest_scores(db_session):
+    # 준비: #1 0.95 · #2 0.90(쓰는 판) · #3 0.97 · #4 0.99(파일 없음) · #5 0.93
+    dataset = await make_trained_line(
+        db_session,
+        "고객 문의",
+        [
+            (1, 0.95, False, True),
+            (2, 0.90, True, True),
+            (3, 0.97, False, True),
+            (4, 0.99, False, False),
+            (5, 0.93, False, True),
+        ],
+    )
+    models = await training.list_models(db_session, dataset_id=dataset.id)
+
+    # 실행
+    kept = training.files_to_keep(models, count=3)
+
+    # 확인: 쓰는 판이 먼저, 그다음 파일 있는 판의 점수 순으로 셋까지
+    assert [model.number for model in kept] == [2, 3, 1]
+    training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_keep_files_setting_defaults_to_three_and_rejects_out_of_range(db_session):
+    # 실행 · 확인
+    assert await training.get_keep_files(db_session) == training.DEFAULT_KEEP_FILES
+    assert await training.set_keep_files(db_session, count=1) == 1
+    assert await training.get_keep_files(db_session) == 1
+    with pytest.raises(InvalidInputError):
+        await training.set_keep_files(db_session, count=0)

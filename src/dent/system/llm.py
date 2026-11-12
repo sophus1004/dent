@@ -207,7 +207,7 @@ async def chat(
     """
     if connection.model is None:
         raise ExternalServiceError(
-            "LLM 모델이 정해지지 않았습니다. 연결 설정에서 모델을 골라 주세요."
+            "LLM 모델이 정해지지 않았습니다. 설정 › 시스템 모델에서 모델을 골라 주세요."
         )
     provider = provider_of(connection)
     timeout = httpx.Timeout(COMPLETE_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)

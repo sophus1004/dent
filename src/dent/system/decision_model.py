@@ -1,4 +1,4 @@
-"""판정 모델 서버와 이야기하는 곳. 로컬 laya와 TypeSafe의 Jev가 같은 모양(/v1/systemone)을 쓴다.
+"""판정 모델 서버와 이야기하는 곳. 내장 d1-2B · laya 서버 · TypeSafe의 Jev가 같은 모양(/v1/systemone)을 쓴다.
 
   POST {주소}/v1/systemone
     {"model"?, "state": {...}, "questions": {"q": {"type": "choice", "instructions", "criteria"}}}

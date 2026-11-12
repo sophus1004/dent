@@ -1,6 +1,6 @@
 <!--
-  왼쪽 사이드바: 로고 줄(DENT · [스튜디오 ↗]) · 작업 공간 · 검색 · 홈 · 모델(올린 판 수, 초록) · 작업 기록(확인 안 한 실패 수) · 모듈 ·
-  아래쪽 상태 줄과 테마 버튼.
+  왼쪽 사이드바: 로고 줄(DENT · [스튜디오 ↗]) · 작업 공간 · 검색 · 홈 · 모델(로드한 판 수, 초록) · 작업 기록(확인 안 한 실패 수) · 모듈 ·
+  아래쪽 설정 줄(톱니 + 상태 점 · 문제가 있으면 짧은 상태 낱말, 누르면 #/settings)과 테마 버튼.
   스튜디오는 DENT와 따로 된 서비스라 메뉴 줄이 아니라 로고 줄의 버튼이고, 누르면 새 탭으로 스튜디오 페이지(/studio/)를 연다.
   접힌 사이드바(rail)에서는 로고 줄에 자리가 없어 아래쪽 줄의 표식 버튼으로 연다.
   모듈 칸은 각 모듈이 내놓은 SidebarSection을 그린다. system은 모듈의 속을 모른다.
@@ -15,13 +15,13 @@ import {
   House,
   Monitor,
   Moon,
-  Plug,
   Search,
+  Settings,
   Sun,
   type LucideIcon,
 } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 
 import { STUDIO_URL } from '@/system/apps'
 import { unseenFailures } from '@/system/jobFeed'
@@ -32,6 +32,7 @@ import StudioLogo from '@/system/layout/StudioLogo.vue'
 import { loadedCount, startLoadedPolling } from '@/system/models/loaded'
 import { useModules } from '@/system/module'
 import { checkedOnce, overallGrade, readiness } from '@/system/readiness'
+import { settingsPath } from '@/system/settings'
 import { systemRows } from '@/system/status'
 import { cycleTheme, theme, THEME_NAMES, type Theme } from '@/system/theme'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/system/ui/tooltip'
@@ -43,7 +44,7 @@ const emit = defineEmits<{
 
 const modules = useModules()
 
-// 사이드바 '모델'의 올린 판 수를 늘 보이게 묻기를 시작한다.
+// 사이드바 '모델'의 로드한 판 수를 늘 보이게 묻기를 시작한다.
 onMounted(startLoadedPolling)
 
 // 테마 버튼의 아이콘
@@ -57,22 +58,42 @@ const DOT_CLASS = {
   unknown: 'bg-subtle-foreground',
 }
 
+// 설정 줄의 짧은 상태 낱말 색
+const STATUS_WORD_CLASS = {
+  good: 'text-muted-foreground',
+  warn: 'text-warning-ink',
+  bad: 'text-danger-ink',
+  unknown: 'text-muted-foreground',
+}
+
+// 설정 화면을 보고 있는지 (줄을 고른 모양으로)
+const route = useRoute()
+const isSettings = computed(() => route.name === 'settings')
+
 // 줄 이름 → 상태 낱말. 예: { db: '정상', worker: '실행 중', embedding: '연결됨' }
 const words = computed<Record<string, string>>(() =>
   readiness.value ? Object.fromEntries(systemRows(readiness.value).map((row) => [row.key, row.word])) : {},
 )
 
-// 상태 줄 글자. 예: 'DB 정상 · 작업 실행기 실행 중'
+// 상태 글자. 예: 'DB 정상 · 작업 실행기 실행 중'
 const statusText = computed(() => {
   if (!checkedOnce.value) return '확인 중'
   if (!readiness.value) return 'API 서버 응답 없음'
   return `DB ${words.value.db} · 작업 실행기 ${words.value.worker}`
 })
 
-// 상태 줄 툴팁. 좁아서 잘리는 글자와 외부 모델 연결까지. 예: '… · 임베딩 연결됨 · 판정 모델 연결됨'
+// 설정 줄 오른쪽의 짧은 상태 낱말. 모두 되면 비운다(점만 초록).
+const statusWord = computed(() => {
+  if (!checkedOnce.value) return '확인 중'
+  if (!readiness.value) return '응답 없음'
+  if (!readiness.value.ready) return '준비 안 됨'
+  return overallGrade.value === 'warn' ? '실행기 종료됨' : ''
+})
+
+// 설정 줄 툴팁: 상태와 외부 모델 연결까지. 예: '설정 · DB 정상 · … · 임베딩 연결됨 · 판정 모델 연결됨'
 const statusTooltip = computed(() => {
-  if (!readiness.value) return statusText.value
-  return `${statusText.value} · 임베딩 ${words.value.embedding} · 판정 모델 ${words.value.decision_model}`
+  if (!readiness.value) return `설정 · ${statusText.value}`
+  return `설정 · ${statusText.value} · 임베딩 ${words.value.embedding} · 판정 모델 ${words.value.decision_model}`
 })
 </script>
 
@@ -128,7 +149,7 @@ const statusTooltip = computed(() => {
 
     <nav class="mt-3 flex-1 space-y-0.5 overflow-y-auto px-3 rail:px-2.5">
       <SidebarItem :icon="House" label="홈" to="/" />
-      <SidebarItem :icon="Box" label="모델" to="/models" :live="loadedCount" live-label="올라감" />
+      <SidebarItem :icon="Box" label="모델" to="/models" :live="loadedCount" live-label="로드됨" />
       <SidebarItem :icon="History" label="작업 기록" to="/jobs" :badge="unseenFailures" />
 
       <div class="caps px-2.5 pt-5 pb-1.5 rail:hidden">모듈</div>
@@ -155,19 +176,23 @@ const statusTooltip = computed(() => {
       <Tooltip>
         <TooltipTrigger as-child>
           <RouterLink
-            to="/status"
+            :to="settingsPath('models')"
             class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-ui text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground rail:w-9 rail:flex-none rail:justify-center rail:px-0"
-            exact-active-class="bg-card text-foreground! shadow-[0_0_0_1px_var(--border)]"
-            aria-label="상태"
+            :class="{ 'bg-card text-foreground! shadow-[0_0_0_1px_var(--border)]': isSettings }"
+            aria-label="설정"
+            data-action="settings"
           >
             <span class="relative grid size-4 shrink-0 place-items-center">
-              <Plug class="size-4" />
+              <Settings class="size-4" />
               <span
                 class="absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-2 ring-sidebar"
                 :class="DOT_CLASS[overallGrade]"
               />
             </span>
-            <span class="truncate rail:hidden">{{ statusText }}</span>
+            <span class="rail:hidden">설정</span>
+            <span v-if="statusWord" class="ml-auto truncate text-meta rail:hidden" :class="STATUS_WORD_CLASS[overallGrade]">
+              {{ statusWord }}
+            </span>
           </RouterLink>
         </TooltipTrigger>
         <TooltipContent side="right">{{ statusTooltip }}</TooltipContent>

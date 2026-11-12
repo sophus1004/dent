@@ -17,7 +17,7 @@ export const FIT_WORDS: Record<string, { name: string; tone: string }> = {
   slow: { name: '느림', tone: 'text-warning-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]' },
 }
 
-// 설정 칸마다 이름 · 값 글 (학습 준비 카드 · 모델 탭의 설정 카드). 학습하는 층은 늘 전체라 칸이 아니다.
+// 설정 칸마다 이름 · 값 글 (학습 준비 카드 · 판 자세히의 설정). 학습하는 층은 늘 전체라 칸이 아니다.
 export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
   { key: 'lr', name: '학습률' },
   { key: 'epochs', name: '최대 에폭' },

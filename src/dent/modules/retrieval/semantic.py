@@ -117,7 +117,7 @@ FLAG_NAMES = (*QUERY_FLAGS, *DOCUMENT_FLAGS)
 # 멈추라고 했는지 보는 함수 (멈췄으면 뒷정리까지 하고 True)
 type CancelCheck = Callable[[], Awaitable[bool]]
 
-EMBEDDING_NOT_CONNECTED_MESSAGE = "임베딩 미연결: 연결 설정에서 임베딩 서버를 연결하세요."
+EMBEDDING_NOT_CONNECTED_MESSAGE = "임베딩 미연결: 설정 › 시스템 모델에서 임베딩을 등록하세요."
 ALREADY_BUILDING_MESSAGE = "뜻 분석을 이미 만드는 중입니다."
 NOT_BUILDING_MESSAGE = "만드는 중인 뜻 분석이 없습니다."
 NOTHING_TO_ANALYZE_MESSAGE = "분석할 질의 · 문서가 없습니다."

@@ -1,4 +1,4 @@
-"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기 · 그래프(판 기록은 끝 판만 · 리더보드 지표 · 데이터 지문),
+"""모델 목록 API 테스트: 목록 · 판 줄 · 정리 계획 · 정리 · 쓰는 모델로 · 하나씩 지우기 · 모델째 지우기 · 그래프(판 기록은 끝 판만 · 리더보드 지표 · 데이터 지문),
 규칙 위반(404 · 409 · 422)."""
 
 from fastapi import status
@@ -20,7 +20,8 @@ API = "/api/v1/models"
 
 
 async def test_get_catalog_returns_trained_rows_and_totals(client, db_session):
-    # 준비
+    # 준비: 판 파일은 쓰는 판 하나만 남김(#1은 정리할 수 있음)
+    await client.put(f"{API}/settings", json={"keep_files": 1})
     dataset = await make_trained_line(
         db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
     )
@@ -67,7 +68,8 @@ async def test_get_trained_line_returns_404_when_dataset_is_missing(client, db_s
 
 
 async def test_cleanup_removes_chosen_files(client, db_session):
-    # 준비
+    # 준비: 판 파일은 쓰는 판 하나만 남김
+    await client.put(f"{API}/settings", json={"keep_files": 1})
     dataset = await make_trained_line(
         db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
     )
@@ -82,6 +84,22 @@ async def test_cleanup_removes_chosen_files(client, db_session):
     assert response.json() == {"removed": 1, "freed_bytes": FILE_BYTES, "skipped": 0}
     assert (await client.get(f"{API}/cleanup")).json()["groups"] == []
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+async def test_model_settings_keeps_three_files_by_default_and_rejects_out_of_range(
+    client, db_session
+):
+    # 실행
+    first = await client.get(f"{API}/settings")
+    saved = await client.put(f"{API}/settings", json={"keep_files": 5})
+    too_many = await client.put(f"{API}/settings", json={"keep_files": 21})
+
+    # 확인
+    assert first.json() == {"keep_files": 3, "min_keep_files": 1, "max_keep_files": 20}
+    assert saved.json()["keep_files"] == 5
+    assert too_many.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert too_many.json() == {"detail": "남길 판 파일 수는 1~20입니다."}
+    assert (await client.get(f"{API}/settings")).json()["keep_files"] == 5
 
 
 async def test_cleanup_returns_422_when_no_keys_are_given(client, db_session):
@@ -167,7 +185,7 @@ async def test_get_graph_returns_roots_and_versions_with_parents(client, db_sess
     # 확인
     assert response.status_code == status.HTTP_200_OK
     body = response.json()
-    assert body["roots"] == [{"name": "BAAI/bge-m3", "source": "builtin"}]
+    assert body["roots"] == [{"name": training.BASE_MODEL_NAME, "source": "default"}]
     by_name = {(v["dataset_name"], v["number"]): v for v in body["versions"]}
     parent = by_name[("고객 문의", 2)]
     assert by_name[("상담 문의", 1)]["parent_id"] == parent["id"]
@@ -253,6 +271,39 @@ async def test_delete_version_returns_409_when_the_version_is_used(client, db_se
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
+async def test_delete_model_files_then_records_returns_freed_bytes(client, db_session):
+    # 준비
+    dataset = await make_trained_line(
+        db_session, "고객 문의", [(1, 0.90, False, True), (2, 0.95, True, True)]
+    )
+
+    # 실행: 파일만 → 기록까지
+    files = await client.delete(f"{API}/trained/{dataset.id}/files")
+    line = await client.get(f"{API}/trained/{dataset.id}")
+    records = await client.delete(f"{API}/trained/{dataset.id}")
+    catalog = await client.get(API)
+
+    # 확인
+    assert files.status_code == status.HTTP_200_OK
+    assert files.json() == {"freed_bytes": 2 * FILE_BYTES}
+    assert [v["has_files"] for v in line.json()["versions"]] == [False, False]
+    assert records.json() == {"freed_bytes": 0}
+    assert all(entry["dataset_id"] != dataset.id for entry in catalog.json()["entries"])
+
+
+async def test_delete_model_returns_404_without_versions(client, db_session):
+    # 준비: 판이 없는 데이터셋(판을 모두 지움)
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, False)])
+    await client.delete(f"{API}/trained/{dataset.id}")
+
+    # 실행
+    response = await client.delete(f"{API}/trained/{dataset.id}/files")
+
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json() == {"detail": "이 데이터셋에는 학습한 판이 없습니다."}
+
+
 async def test_delete_version_files_returns_404_when_the_number_is_missing(client, db_session):
     # 준비
     dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, True, True)])
@@ -265,14 +316,88 @@ async def test_delete_version_files_returns_404_when_the_number_is_missing(clien
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
 
 
-async def test_delete_builtin_returns_409_when_chosen_in_this_run(
-    client, db_session, choose_embedded_models
-):
+async def test_delete_builtin_returns_409_when_loaded(client, db_session, choose_embedded_models):
     # 준비
-    choose_embedded_models(decision_model="laya")
+    choose_embedded_models(decision_model="d1-2b")
 
     # 실행
-    response = await client.delete(f"{API}/builtin/laya")
+    response = await client.delete(f"{API}/builtin/d1-2b")
+
+    # 확인
+    assert response.status_code == status.HTTP_409_CONFLICT
+
+
+async def test_list_builtin_shows_every_embedded_model(client, db_session):
+    # 실행
+    response = await client.get(f"{API}/builtin")
+
+    # 확인: 처음부터 줄이 있고, d1-2B의 라이선스 제한이 함께 온다
+    assert response.status_code == status.HTTP_200_OK
+    rows = {row["key"]: row for row in response.json()}
+    assert list(rows) == ["bge-m3", "d1-2b"]
+    assert rows["bge-m3"]["state"] == "none"
+    assert rows["d1-2b"]["license_tag"] == "LFM 제한"
+
+
+async def test_download_builtin_returns_202_then_409_while_downloading(client, db_session):
+    # 실행
+    first = await client.post(f"{API}/builtin/bge-m3/download")
+    second = await client.post(f"{API}/builtin/bge-m3/download")
+    rows = (await client.get(f"{API}/builtin")).json()
+
+    # 확인
+    assert first.status_code == status.HTTP_202_ACCEPTED
+    assert first.json()["key"] == "bge-m3"
+    assert second.status_code == status.HTTP_409_CONFLICT
+    assert rows[0]["state"] == "downloading"
+
+
+async def test_stop_download_returns_204_then_409(client, db_session):
+    # 준비
+    await client.post(f"{API}/builtin/bge-m3/download")
+
+    # 실행
+    first = await client.delete(f"{API}/builtin/bge-m3/download")
+    second = await client.delete(f"{API}/builtin/bge-m3/download")
+
+    # 확인
+    assert first.status_code == status.HTTP_204_NO_CONTENT
+    assert second.status_code == status.HTTP_409_CONFLICT
+
+
+async def test_download_builtin_returns_404_for_an_unknown_model(client, db_session):
+    # 실행
+    response = await client.post(f"{API}/builtin/없음/download")
+
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_load_builtin_returns_422_before_download(client, db_session):
+    # 실행
+    response = await client.post(f"{API}/builtin/bge-m3/load", json={"device": "cpu"})
+
+    # 확인
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": "먼저 모델을 받으세요."}
+
+
+async def test_unload_builtin_returns_204_when_loaded(client, db_session, choose_embedded_models):
+    # 준비
+    choose_embedded_models(embedding="bge-m3")
+
+    # 실행
+    response = await client.delete(f"{API}/builtin/bge-m3/load")
+    connections = (await client.get("/api/v1/connections")).json()
+
+    # 확인: 언로드하면 연결 목록에서도 빠진다
+    assert response.status_code == status.HTTP_204_NO_CONTENT
+    assert connections == []
+
+
+async def test_unload_builtin_returns_409_when_not_loaded(client, db_session):
+    # 실행
+    response = await client.delete(f"{API}/builtin/d1-2b/load")
 
     # 확인
     assert response.status_code == status.HTTP_409_CONFLICT
@@ -295,7 +420,7 @@ async def test_delete_tokenizer_returns_404_when_missing(client, db_session):
 
 
 async def test_load_list_predict_and_unload_a_version(client, db_session, monkeypatch):
-    # 준비: 올릴 수 있는 판과 가짜 판 모델 서버
+    # 준비: 로드할 수 있는 판과 가짜 판 모델 서버
     monkeypatch.setattr(
         devices, "list_devices", lambda: [Device(key="cpu", label="CPU", name="10코어")]
     )
@@ -320,7 +445,7 @@ async def test_load_list_predict_and_unload_a_version(client, db_session, monkey
     # 확인
     assert [device["key"] for device in found.json()] == ["cpu"]
     assert loaded.status_code == status.HTTP_202_ACCEPTED
-    assert (loaded.json()["phase"], loaded.json()["phase_text"]) == ("ok", "올라감")
+    assert (loaded.json()["phase"], loaded.json()["phase_text"]) == ("ok", "로드됨")
     assert [item["number"] for item in listed.json()["items"]] == [1]
     assert servers.json()[0]["max_len"] == 24
     assert predicted.json()["rows"][0]["labels"][0] == {"name": "환불", "logit": 3.2, "prob": 0.95}

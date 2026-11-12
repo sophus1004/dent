@@ -103,7 +103,7 @@ FLAG_EXCLUDED = 16
 FLAG_NEAR_DUPLICATE = 32
 FLAG_SUSPECT = 64
 
-EMBEDDING_NOT_CONNECTED_MESSAGE = "임베딩 미연결: 연결 설정에서 임베딩 서버를 연결하세요."
+EMBEDDING_NOT_CONNECTED_MESSAGE = "임베딩 미연결: 설정 › 시스템 모델에서 임베딩을 등록하세요."
 ALREADY_BUILDING_MESSAGE = "뜻 분석을 이미 만드는 중입니다."
 NOT_BUILDING_MESSAGE = "만드는 중인 뜻 분석이 없습니다."
 NO_RECORDS_MESSAGE = "지도에 놓을 문장이 없습니다."

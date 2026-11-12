@@ -1,7 +1,7 @@
 <!--
   스튜디오 · 모델(/studio/#/models): DENT에서 학습한 판을 DENT와 같은 정보로 본다(모델 정보는 공유).
     결론  판 n · 파일 있음 n
-    표    판(데이터셋 #번호) · 모듈 · 베이스 모델 · 점수 · 파일 · 쓰는 판 · 올라감([올리기] · [내리기], DENT와 같은 상태) ·
+    표    판(데이터셋 #번호) · 모듈 · 베이스 모델 · 점수 · 파일 · 쓰는 판 · 로드됨([로드] · [언로드], DENT와 같은 상태) ·
           [DENT ↗](DENT 모델 화면의 그 데이터셋, 새 탭)
   워크플로우에는 파일이 있는 판만 쓸 수 있다. 학습 · 지우기 · 쓰는 판 바꾸기는 DENT에서 한다.
 -->
@@ -39,7 +39,7 @@ const count = computed(() => versions.value?.length ?? 0)
         class="border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] py-2 text-meta font-semibold text-muted-foreground"
         :class="ROW_GRID"
       >
-        <span>판</span><span>모듈</span><span>베이스 모델</span><span class="text-right">점수</span><span>파일</span><span>쓰는 판</span><span>올라감</span><span></span>
+        <span>판</span><span>모듈</span><span>베이스 모델</span><span class="text-right">점수</span><span>파일</span><span>쓰는 판</span><span>로드됨</span><span></span>
       </div>
       <div v-if="versions.length === 0" class="px-6 py-10 text-center text-ui text-muted-foreground">없음 · DENT에서 학습</div>
       <div

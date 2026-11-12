@@ -443,11 +443,14 @@ async def test_pair_step_makes_judged_pairs_for_preference_goal(client, db_sessi
 async def test_pair_step_asks_target_model_with_plain_conversation_when_connected(
     client, db_session
 ):
-    # 준비: 학습할 모델도 연결했다
+    # 준비: 학습할 모델도 LLM으로 등록하고 이 데이터셋의 비교 응답 모델로 골랐다
     rows = [conversation("감자 레시피를 알려줘", "감자를 삶아 으깹니다.")]
     dataset_id = await _dataset(db_session, rows)
-    await connect_models(db_session, llm=True, target=True)
-    await client.patch(f"{API}/datasets/{dataset_id}/settings", json={"goal": "preference"})
+    target_id = await connect_models(db_session, llm=True, target=True)
+    await client.patch(
+        f"{API}/datasets/{dataset_id}/settings",
+        json={"goal": "preference", "pair_connection_id": target_id},
+    )
     llm = fake_llm()
 
     # 실행
@@ -465,7 +468,7 @@ async def test_pair_step_asks_target_model_with_plain_conversation_when_connecte
 
     # 확인: 비교 응답은 학습할 모델이 지침 없이 대화 그대로 받아 썼고(시험 · 본 만들기), 쌍이 들어갔다
     facts = dict(asking["permission"]["facts"])
-    assert facts["만들기"].startswith("학습할 모델의 응답 하나")
+    assert facts["만들기"].startswith("비교 응답 모델의 응답 하나")
     assert TARGET_MODEL in facts["비용"]
     assert asked
     assert all(

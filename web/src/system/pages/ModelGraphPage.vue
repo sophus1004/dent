@@ -1,7 +1,7 @@
 <!--
   모델 그래프 (#/models/graph?tree=…&pick=…): 베이스 모델(나무) 하나에서 가중치를 이어받은 판들을 깃 그래프처럼 넓게 본다.
   깃에서 저장소를 고르듯 나무를 하나 골라 본다(모든 나무를 한꺼번에 보지 않는다). 곁 패널의 [그래프 보기]로 들어온다.
-  같은 데이터로 학습한 판들의 순위(리더보드)는 데이터셋 화면이 보인다(분류: 학습 모드의 모델 탭).
+  같은 데이터로 학습한 판들의 순위(리더보드)는 데이터셋 화면이 보인다(분류: 모델 모드의 판 탭).
     틀      열려 있는 동안 사이드바는 아이콘 줄로 접힌다(넓게 쓰는 화면, layout/rail.ts의 useWideScreen)
     위      [← 모델] 그래프 · [베이스 모델 ▾](저장소 고르기처럼: 나무마다 판 · 데이터셋 · 이어 학습) · 판 n · 이어 학습 n · 데이터셋 n · 쓰는 판 n
     거르기  데이터셋 · 찾기 · [초점](고른 판의 조상 · 자손만) · [접기](처음부터 학습한 끝 판을 데이터셋마다 한 줄로) · [견주기]
@@ -179,7 +179,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
               <span class="grid min-w-0 gap-0.5">
                 <span class="flex items-center gap-1.5">
                   <b class="truncate font-mono text-[12.5px] font-semibold">{{ item.name }}</b>
-                  <span v-if="item.source === 'builtin'" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">내장</span>
+                  <span v-if="item.source === 'default'" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">기본</span>
                 </span>
                 <span class="text-meta text-muted-foreground">{{ treeText(item) }}</span>
               </span>

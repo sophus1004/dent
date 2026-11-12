@@ -40,6 +40,7 @@ from dent.system import (
     base_models,
     connections,
     embedded_models,
+    embedded_serving,
     embedding,
     examples,
     exports,
@@ -80,8 +81,9 @@ JobHandler = Callable[[Job], Awaitable[None]]
 # (모듈, 작업 종류)별 처리 함수. 모듈을 더하면 그 모듈의 jobs.HANDLERS를 여기에 한 줄씩 더한다
 # (모듈을 붙이는 세 곳 가운데 하나).
 HANDLERS: dict[tuple[str, str], JobHandler] = {
-    # 시스템: 학습 베이스 모델 받기(데이터셋 없음)
+    # 시스템: 학습 베이스 모델 받기 · 내장 모델 받기(데이터셋 없음)
     (jobs.SYSTEM_MODULE, base_models.DOWNLOAD_JOB_KIND): base_models.run_download_job,
+    (jobs.SYSTEM_MODULE, embedded_serving.DOWNLOAD_JOB_KIND): embedded_serving.run_download_job,
     **classification_jobs.HANDLERS,  # 분류: 가져오기 · 의미 지도 · 도우미
     **retrieval_jobs.HANDLERS,  # 검색: 가져오기 · 뜻 분석 · 도우미 · 질의 만들기 · 오답 찾기 · 내보내기
     **generation_jobs.HANDLERS,  # 생성: 가져오기 · 뜻 분석 · 도우미 · 내보내기
@@ -129,18 +131,23 @@ class EmbeddingState:
 
 
 def _listen_for_stop(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
-    """종료하라는 신호를 받으면 stop을 켠다.
+    """종료하라는 신호를 받으면 stop을 켜고, 종료하는 중이라고 적는다(모델 받기가 보고 바로 멈춘다).
 
     Mac · Linux: SIGINT · SIGTERM(런처가 보낸다). Windows는 이벤트 루프가 신호를 받지 못해 signal.signal로 받고,
     런처는 Ctrl+Break(SIGBREAK)로 종료하라고 알린다.
     """
+
+    def on_stop() -> None:
+        jobs.mark_stopping()
+        stop.set()
+
     if sys.platform != "win32":
         for signum in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(signum, stop.set)
+            loop.add_signal_handler(signum, on_stop)
         return
 
     def on_signal(_signum: int, _frame: object) -> None:
-        loop.call_soon_threadsafe(stop.set)
+        loop.call_soon_threadsafe(on_stop)
 
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         signal.signal(getattr(signal, name), on_signal)
@@ -233,7 +240,7 @@ async def _check_embedding(
         connection = await connections.get_connection(session, role=ConnectionRole.EMBEDDING)
         if connection is None:
             if not quiet:
-                logger.info("임베딩: 미연결. 화면의 연결 설정에서 연결하면 이어서 합니다.")
+                logger.info("임베딩: 미연결. 화면의 설정 › 시스템 모델에서 등록하면 이어서 합니다.")
             return EmbeddingState(target=None, check=NOT_CONNECTED, checked_at=time.monotonic())
 
         target = (connection.base_url, connection.model)
@@ -248,7 +255,7 @@ async def _check_embedding(
 
 
 def _log_embedding_failure(base_url: str, detail: str) -> None:
-    """임베딩 확인이 실패한 것을 남긴다. 내장 모델이면 실행하는 동안(모델을 받거나 불러오는 중)이라 경고로 두지 않는다."""
+    """임베딩 확인이 실패한 것을 남긴다. 내장 모델이면 로드하는 동안(불러오는 중)이라 경고로 두지 않는다."""
     is_embedded = embedded_models.chosen_model(ConnectionRole.EMBEDDING) is not None
     if is_embedded:
         logger.info("임베딩: 내장 모델을 준비하는 중입니다(%s). 준비되면 이어서 합니다.", detail)

@@ -1,6 +1,6 @@
 """스튜디오 워크플로우: LLM이 요청을 읽고 짜고(가짜 LLM), 규칙이 판 · 문턱 · 물을 것 · 시험 길을 정하는지.
 
-만들기 → 묻는 중(웹훅 주소 · 짐작한 표) → 답하기 → 다 짬(바뀐 단계 · 올린 판으로 시험), 모양이 틀린 답은 한 번 더 묻고
+만들기 → 묻는 중(웹훅 주소 · 짐작한 표) → 답하기 → 다 짬(바뀐 단계 · 로드한 판으로 시험), 모양이 틀린 답은 한 번 더 묻고
 그래도 틀리면 실패, 규칙 위반(LLM 없음 422 · 짜는 중 409 · 묻지 않는데 답 409 · 없는 워크플로우 404).
 """
 
@@ -112,7 +112,7 @@ async def _connect_llm(db_session) -> None:
 
 
 async def _version_line(db_session) -> tuple[int, int]:
-    """올릴 수 있는 판(문턱 표 · 평가셋 100)이 있는 데이터셋 번호와 판 기록 번호."""
+    """로드할 수 있는 판(문턱 표 · 평가셋 100)이 있는 데이터셋 번호와 판 기록 번호."""
     dataset = await make_loadable_line(db_session)
     model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
     model.metrics = {"thresholds": THRESHOLDS}
@@ -150,7 +150,7 @@ async def test_build_asks_for_the_webhook_then_finishes_with_the_answer(client, 
     await _connect_llm(db_session)
     llm = fake_llm(model_id)
 
-    # 실행: 만들기 → 짜기 → 답하기 → 짜기(판을 올린 뒤)
+    # 실행: 만들기 → 짜기 → 답하기 → 짜기(판을 로드한 뒤)
     created = await client.post(f"{API}/flows", json={"request": REQUEST})
     await _run_latest(db_session, created.json(), llm_transport=llm)
     asking = (await client.get(f"{API}/flows/{created.json()['id']}")).json()
@@ -171,7 +171,7 @@ async def test_build_asks_for_the_webhook_then_finishes_with_the_answer(client, 
     ready = (await client.get(f"{API}/flows/{created.json()['id']}")).json()
     listed = (await client.get(f"{API}/flows")).json()
 
-    # 확인: 첫 판은 묻는 중(웹훅 주소 · 짐작한 표), 문턱은 규칙(0.99를 맞는 가장 낮은 0.8), 판이 내려 있어 시험은 건너뜀
+    # 확인: 첫 판은 묻는 중(웹훅 주소 · 짐작한 표), 문턱은 규칙(0.99를 맞는 가장 낮은 0.8), 판이 언로드되어 있어 시험은 건너뜀
     assert created.status_code == status.HTTP_201_CREATED
     first = asking["versions"][0]
     assert first["status"] == "asking"
@@ -198,7 +198,7 @@ async def test_build_asks_for_the_webhook_then_finishes_with_the_answer(client, 
         "ask",
         "report",
     ]
-    # 확인: 답한 판은 다 짬, 바뀐 단계(출구 · 표) · 올린 판으로 시험(환불 0.95 ≥ 0.8 → 정산팀)
+    # 확인: 답한 판은 다 짬, 바뀐 단계(출구 · 표) · 로드한 판으로 시험(환불 0.95 ≥ 0.8 → 정산팀)
     second = ready["versions"][0]
     assert (second["number"], second["kind"], second["status"]) == (2, "answer", "ready")
     assert set(second["report"]["changed"]) >= {"out", "map"}

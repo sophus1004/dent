@@ -1,9 +1,9 @@
 <!--
   스튜디오의 틀: DENT와 따로 된 서비스(/studio/, 자기 탭). DENT 사이드바 · ⌘K 없이 자기 머리만 둔다.
     머리  어두운 띠(DENT와 다른 서비스로 보이게): 스튜디오 표식 · DENT 스튜디오 · 길잡이(워크플로우 · 실행 기록 · 사람 확인 · 모델 · 키)
-          · 올라간 판(DENT와 같은 값) · LLM 연결 상태 · DENT ↗(새 탭)
+          · 로드된 판(DENT와 같은 값) · LLM 연결 상태(누르면 DENT의 설정 › 시스템 모델을 새 탭으로) · DENT ↗(새 탭)
     본문  고른 화면(RouterView)
-  모델 정보(판 · 점수 · 파일 · 올라감)는 DENT와 같은 API에서 읽는다.
+  모델 정보(판 · 점수 · 파일 · 로드됨)는 DENT와 같은 API에서 읽는다.
 -->
 <script setup lang="ts">
 import { ArrowUpRight } from '@lucide/vue'
@@ -69,7 +69,7 @@ onMounted(startLoadedPolling)
           data-studio-loaded
         >
           <span class="size-1.5 rounded-full" :class="loadedCount ? 'bg-success' : 'ring-[1.5px] ring-(--studio-bar-muted) ring-inset'" />
-          올라간 판 {{ loadedCount }}<template v-if="loadedMemory"> · {{ fileSize(loadedMemory) }}</template>
+          로드된 판 {{ loadedCount }}<template v-if="loadedMemory"> · {{ fileSize(loadedMemory) }}</template>
         </RouterLink>
         <button
           v-if="checkedOnce"
@@ -79,7 +79,7 @@ onMounted(startLoadedPolling)
           @click="openConnectionSettings()"
         >
           <span class="size-1.5 rounded-full" :class="isLlmOn ? 'bg-success' : 'ring-[1.5px] ring-(--studio-bar-muted) ring-inset'" />
-          LLM {{ isLlmOn ? '연결됨' : '미연결' }}
+          LLM {{ isLlmOn ? '연결됨' : '미연결' }}<ArrowUpRight class="size-3" />
         </button>
         <a
           :href="DENT_URL"

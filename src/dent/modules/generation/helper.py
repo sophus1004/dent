@@ -88,7 +88,7 @@ from dent.system.models import (
 
 HELPER_JOB_KIND = "helper"
 
-LLM_NOT_CONNECTED_MESSAGE = "LLM이 연결되지 않았습니다. 연결 설정에서 LLM을 저장해 주세요."
+LLM_NOT_CONNECTED_MESSAGE = "LLM이 연결되지 않았습니다. 설정 › 시스템 모델에서 LLM을 등록해 주세요."
 ALREADY_RUNNING_MESSAGE = "도우미가 이미 일하는 중입니다."
 NOT_FIXABLE_MESSAGE = "AI로 고칠 수 없는 것을 골랐습니다. 남은 것을 다시 읽어 주세요."
 UNDO_WHILE_RUNNING_MESSAGE = "도우미가 일하는 중에는 되돌릴 수 없습니다. 멈춘 뒤 되돌려 주세요."
@@ -641,7 +641,8 @@ class Helper(Agent):
         )
         # 휴지통 밖 대화 수 (단계 결과 등급의 분모, 실행을 시작할 때 잰다)
         self.total = total
-        # 학습할 모델 연결 (있으면 비교 만들기의 응답을 그 모델이 쓴다). 가짜 서버는 LLM과 같은 transport를 쓴다.
+        # 비교 응답 모델(데이터셋 설정에서 고른 LLM, 예: 학습할 모델). 있으면 비교 만들기의 응답을 그 모델이 쓴다.
+        # 가짜 서버는 LLM과 같은 transport를 쓴다.
         self.target_connection = target_connection
         # 이 실행의 작업 번호 (만들기의 진행률을 적는다)
         self.job_id = run.job_id
@@ -1088,7 +1089,7 @@ class Helper(Agent):
             by_target = self.target_connection is not None
             await self.say(
                 f"쌍이 없는 지시에 비교를 만들까?\n지시 {count:,}개. "
-                + ("학습할 모델이 대화에 그대로 답한 응답" if by_target else "LLM이 다른 응답")
+                + ("비교 응답 모델이 대화에 그대로 답한 응답" if by_target else "LLM이 다른 응답")
                 + "을 하나 더 쓰고, 판정 모델이 두 응답을 따로 본 점수로 고른 응답을 정한다."
             )
             facts = [
@@ -1096,7 +1097,7 @@ class Helper(Agent):
                 [
                     "만들기",
                     (
-                        "학습할 모델의 응답 하나 · 지침 없이 대화 그대로 · 출처 합성"
+                        "비교 응답 모델의 응답 하나 · 지침 없이 대화 그대로 · 출처 합성"
                         if by_target
                         else "다른 구성의 응답 하나 · 출처 합성"
                     ),
@@ -1197,13 +1198,13 @@ class Helper(Agent):
         )
 
     def _pair_writer(self) -> Connection:
-        """비교 만들기의 응답을 쓰는 연결: 학습할 모델이 있으면 그것, 없으면 LLM."""
+        """비교 만들기의 응답을 쓰는 연결: 비교 응답 모델을 골랐으면 그것, 없으면 LLM."""
         return self.target_connection or self.llm_connection
 
     async def _compare(self, ids: list[int]) -> list[making.Made]:
         """지시들에 견줄 응답을 쓰고 판정 모델이 두 응답을 따로 본 점수를 붙인다(넣지 않는다).
 
-        학습할 모델이 있으면 그 모델이 대화에 그대로 답한 응답, 없으면 LLM이 주 응답과 다르게 쓴 응답이다.
+        비교 응답 모델을 골랐으면 그 모델이 대화에 그대로 답한 응답, 없으면 LLM이 주 응답과 다르게 쓴 응답이다.
         """
         if self.decision_model_connection is None:
             return []
@@ -1780,7 +1781,7 @@ async def run_helper(
         decision_model_connection: Connection | None = await connections.get_connection(
             db, role=ConnectionRole.DECISION_MODEL
         )
-        target_connection = await connections.get_connection(db, role=ConnectionRole.TARGET)
+        target_connection = await generation_service.pair_connection(db, dataset_id=run.dataset_id)
         helper = Helper(
             db,
             run=run,
@@ -1789,11 +1790,7 @@ async def run_helper(
             transport=transport,
             decision_model_transport=decision_model_transport,
             total=await _active_count(db, dataset_id=run.dataset_id),
-            target_connection=(
-                target_connection
-                if target_connection is not None and target_connection.model
-                else None
-            ),
+            target_connection=target_connection,
         )
         await helper.run(
             resume=resume,

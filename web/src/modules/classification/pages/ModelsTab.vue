@@ -1,5 +1,5 @@
 <!--
-  학습 모드 · 모델 탭 (#/classification/<id>/training/models): 이 데이터셋으로 학습한 판들의 리더보드.
+  모델 모드 · 판 탭 (#/classification/<id>/models): 이 데이터셋으로 학습한 판들의 리더보드.
   같은 데이터(지문)로 학습한 판끼리 지표 순서대로 한 줄씩 세운다(판정 · 베이스 모델로 묶지 않는다).
     위      데이터 n · 베이스 모델 n · [판 | 문장] · [그림] (판 수는 데이터셋 머리 · 탭 이름 옆에 있다)
     판      결론(BoardSummary: 1위 · 권함) → 그림(BoardChart: 점수 × 시간 · 에폭마다, [그림]을 켰을 때) → 리더보드 표(BoardTable:
@@ -11,10 +11,10 @@
   판은 모델 그래프(GET /api/v1/models/graph)에서, 곡선 · 라벨별 · 설정은 학습 상태(useTraining)에서 읽는다.
 -->
 <script setup lang="ts">
-import { ChartScatter } from '@lucide/vue'
+import { ChartScatter, GraduationCap } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { fmt } from '@/system/format'
 import { type BoardSort, boardColumns, defaultSort, topOf, valueOf } from '@/system/models/board'
@@ -156,6 +156,12 @@ function chooseGroup(key: string): void {
   void router.replace({ query: { ...route.query, data: key, model: undefined, compare: undefined } })
 }
 
+// 판 자세히에서 지웠다: 학습 상태를 다시 읽고(판 표도 따라 바뀜), 기록까지 지웠으면 패널을 닫는다.
+function onVersionDeleted(records: boolean): void {
+  if (records) closePanel()
+  void refresh()
+}
+
 function closePanel(): void {
   pickedItem.value = null
   void router.replace({ query: { ...route.query, model: undefined, compare: undefined } })
@@ -207,10 +213,15 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 </script>
 
 <template>
-  <div class="max-w-[1320px] space-y-3 px-6 py-6 xl:px-8" data-training-models>
+  <div class="max-w-[1320px] space-y-3 px-6 py-6 xl:px-8" data-models-versions>
     <div v-if="error" class="card p-4 text-ui text-danger-ink">{{ error }}</div>
     <Skeleton v-else-if="!graph" class="h-72 w-full rounded-xl" />
-    <section v-else-if="!versions.length" class="card px-6 py-10 text-center text-ui text-muted-foreground">모델 없음 · 진행 탭에서 학습</section>
+    <section v-else-if="!versions.length" class="card flex flex-col items-center gap-3 px-6 py-10 text-center text-ui text-muted-foreground" data-models-empty>
+      판 없음
+      <Button variant="outline" size="sm" as-child>
+        <RouterLink :to="{ name: 'classification-training', params: { datasetId: dataset.id } }"><GraduationCap />학습 모드에서 학습</RouterLink>
+      </Button>
+    </section>
     <template v-else>
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2" data-board-head>
         <span class="text-ui text-muted-foreground">{{ headText }}</span>
@@ -303,8 +314,10 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       :models="models"
       :by-id="byId"
       :compare-with="compareWith"
+      :busy="busy"
       @close="closePanel"
       @used="refresh"
+      @deleted="onVersionDeleted"
       @compare="compareWith && openCompare(compareWith.id, picked.id)"
     />
   </Teleport>

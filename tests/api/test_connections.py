@@ -1,5 +1,5 @@
-"""외부 모델 연결 API 테스트: 목록, 확인만 하기, 저장 · 확인, 연결 끊기, /readyz가 다시 켜지 않고 바뀌는지,
-LLM의 공급자 · API 키(응답에 싣지 않기, 비우면 저장된 키 쓰기)."""
+"""시스템 모델 API 테스트: 역할마다 여러 개 등록 · 고치기 · 지우기 · 기본 고르기, 확인만 하기, /readyz가 다시 실행하지 않고 바뀌는지,
+LLM의 공급자 · API 키(응답에 싣지 않기, 비우면 그 줄의 키 쓰기), 로드해 둔 내장 모델(번호 없음 · 기본)."""
 
 from collections.abc import Iterator
 
@@ -47,46 +47,42 @@ def fake_servers() -> Iterator[None]:
     app.dependency_overrides.clear()
 
 
-async def test_list_connections_returns_every_role_when_nothing_is_saved(client, db_session):
+LLM = {"role": "llm", "base_url": LLM_URL, "provider": "openai", "model": "test-chat"}
+EMBEDDING = {"role": "embedding", "base_url": EMBEDDING_URL, "model": EMBEDDING_MODEL}
+DECISION_MODEL = {"role": "decision_model", "base_url": DECISION_MODEL_URL}
+
+
+async def _register(client, data: dict) -> dict:
+    response = await client.post(API, json=data)
+    assert response.status_code == status.HTTP_201_CREATED, response.text
+    return response.json()
+
+
+async def test_list_connections_is_empty_when_nothing_is_registered(client, db_session):
     # 실행
     response = await client.get(API)
 
     # 확인
     assert response.status_code == status.HTTP_200_OK
-    assert response.json() == [
-        {
-            "role": role,
-            "embedded": None,
-            "base_url": None,
-            "model": None,
-            "provider": None,
-            "api_key_hint": None,
-            "updated_at": None,
-            "check": None,
-        }
-        for role in ("embedding", "decision_model", "llm", "target")
-    ]
+    assert response.json() == []
 
 
 async def test_check_connection_tests_without_saving(client, db_session):
     # 실행
-    response = await client.post(
-        f"{API}/embedding/check", json={"base_url": EMBEDDING_URL, "model": EMBEDDING_MODEL}
-    )
+    response = await client.post(f"{API}/check", json=EMBEDDING)
 
     # 확인
     body = response.json()
     assert response.status_code == status.HTTP_200_OK
     assert body["ok"] is True
     assert body["facts"]["dim"] == 8
-    listed = (await client.get(API)).json()
-    assert listed[0]["base_url"] is None
+    assert (await client.get(API)).json() == []
 
 
 async def test_check_connection_reports_refused_connection(client, db_session):
     # 실행
     response = await client.post(
-        f"{API}/decision_model/check", json={"base_url": "http://127.0.0.1:8099"}
+        f"{API}/check", json={**DECISION_MODEL, "base_url": "http://127.0.0.1:8099"}
     )
 
     # 확인
@@ -94,63 +90,97 @@ async def test_check_connection_reports_refused_connection(client, db_session):
     assert response.json() == {"ok": False, "detail": "연결 거부", "facts": {}}
 
 
-async def test_save_connection_saves_checks_and_lists(client, db_session):
+async def test_create_connection_registers_checks_and_lists_as_default(client, db_session):
     # 실행
-    response = await client.put(
-        f"{API}/decision_model", json={"base_url": f"{DECISION_MODEL_URL}/", "model": ""}
-    )
+    body = await _register(client, {**DECISION_MODEL, "base_url": f"{DECISION_MODEL_URL}/"})
 
-    # 확인
-    body = response.json()
-    assert response.status_code == status.HTTP_200_OK
-    assert (body["role"], body["base_url"], body["model"]) == (
+    # 확인: 처음 등록한 모델이 그 역할의 기본이고, 이름을 비우면 역할 이름이다
+    assert (body["role"], body["name"], body["base_url"], body["model"]) == (
         "decision_model",
+        "판정 모델",
         DECISION_MODEL_URL,
         None,
     )
+    assert body["is_default"] is True
     assert body["check"]["ok"] is True
     assert body["check"]["facts"]["device"] == "mps"
     listed = (await client.get(API)).json()
-    assert listed[1]["base_url"] == DECISION_MODEL_URL
-    assert listed[1]["check"]["ok"] is True
+    assert [(row["id"], row["is_default"]) for row in listed] == [(body["id"], True)]
 
 
-async def test_save_connection_returns_422_when_address_is_not_http(client, db_session):
+async def test_create_connection_keeps_first_as_default_and_star_moves_it(client, db_session):
+    # 준비: LLM을 둘 등록했다
+    first = await _register(client, {**LLM, "name": "작은 모델", "api_key": LLM_KEY})
+    second = await _register(
+        client, {**LLM, "name": "큰 모델", "model": "test-chat-mini", "api_key": LLM_KEY}
+    )
+
     # 실행
-    response = await client.put(f"{API}/decision_model", json={"base_url": "127.0.0.1:8010"})
+    starred = await client.put(f"{API}/defaults/llm", json={"connection_id": second["id"]})
+    listed = (await client.get(API)).json()
+    readyz = (await client.get("/readyz")).json()
+
+    # 확인: 기본이 둘째로 옮겨 가고 /readyz도 그 모델을 보인다
+    assert second["is_default"] is False
+    assert starred.status_code == status.HTTP_204_NO_CONTENT
+    assert [(row["name"], row["is_default"]) for row in listed] == [
+        ("작은 모델", False),
+        ("큰 모델", True),
+    ]
+    llm_row = next(row for row in readyz["models"] if row["role"] == "llm")
+    assert (llm_row["name"], llm_row["model"], llm_row["count"]) == ("큰 모델", "test-chat-mini", 2)
+    assert first["id"] != second["id"]
+
+
+async def test_set_default_returns_422_for_other_role_and_404_for_missing(client, db_session):
+    # 준비
+    embedding_row = await _register(client, EMBEDDING)
+
+    # 실행
+    wrong_role = await client.put(
+        f"{API}/defaults/llm", json={"connection_id": embedding_row["id"]}
+    )
+    missing = await client.put(f"{API}/defaults/llm", json={"connection_id": 999})
+    no_embedded = await client.put(f"{API}/defaults/llm", json={"connection_id": None})
+
+    # 확인
+    assert wrong_role.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert wrong_role.json() == {"detail": "그 모델은 이 역할의 모델이 아닙니다."}
+    assert missing.status_code == status.HTTP_404_NOT_FOUND
+    assert no_embedded.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_create_connection_returns_422_when_address_is_not_http(client, db_session):
+    # 실행
+    response = await client.post(API, json={**DECISION_MODEL, "base_url": "127.0.0.1:8010"})
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert "http:// 또는 https://" in response.json()["detail"]
 
 
-async def test_save_connection_returns_422_when_embedding_model_is_missing(client, db_session):
+async def test_create_connection_returns_422_when_embedding_model_is_missing(client, db_session):
     # 실행
-    response = await client.put(f"{API}/embedding", json={"base_url": EMBEDDING_URL})
+    response = await client.post(API, json={"role": "embedding", "base_url": EMBEDDING_URL})
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert "모델 이름" in response.json()["detail"]
 
 
-async def test_save_connection_returns_422_for_unknown_role(client, db_session):
+async def test_create_connection_returns_422_for_unknown_role(client, db_session):
     # 실행
-    response = await client.put(f"{API}/search", json={"base_url": DECISION_MODEL_URL})
+    response = await client.post(API, json={**DECISION_MODEL, "role": "target"})
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
-LLM = {"base_url": LLM_URL, "provider": "openai", "model": "test-chat"}
-
-
-async def test_save_llm_connection_checks_and_hides_key(client, db_session):
+async def test_create_llm_connection_checks_and_hides_key(client, db_session):
     # 실행
-    response = await client.put(f"{API}/llm", json={**LLM, "api_key": LLM_KEY})
+    body = await _register(client, {**LLM, "api_key": LLM_KEY})
 
     # 확인
-    body = response.json()
-    assert response.status_code == status.HTTP_200_OK
     assert (body["provider"], body["model"], body["api_key_hint"]) == (
         "openai",
         "test-chat",
@@ -158,50 +188,35 @@ async def test_save_llm_connection_checks_and_hides_key(client, db_session):
     )
     assert body["check"]["ok"] is True
     assert body["check"]["facts"]["models"] == ["test-chat", "test-chat-mini"]
-    assert LLM_KEY not in response.text
+    assert LLM_KEY not in str(body)
     assert LLM_KEY not in (await client.get(API)).text
 
 
-async def test_save_target_connection_works_like_llm_and_needs_a_model(client, db_session):
-    # 실행: 학습할 모델은 LLM과 같은 방식(공급자 · 주소 · 모델)으로 붙는다
-    saved = await client.put(
-        f"{API}/target", json={**LLM, "model": "test-chat-mini", "api_key": LLM_KEY}
-    )
-    missing = await client.put(f"{API}/target", json={**LLM, "model": ""})
-    listed = {row["role"]: row for row in (await client.get(API)).json()}
-
-    # 확인
-    assert saved.status_code == status.HTTP_200_OK
-    assert saved.json()["check"]["ok"] is True
-    assert missing.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert missing.json() == {
-        "detail": "학습할 모델은 모델 이름이 필요합니다. [연결 확인]으로 목록을 받아 고르세요."
-    }
-    assert listed["target"]["model"] == "test-chat-mini"
-
-
-async def test_save_llm_connection_keeps_saved_key_when_key_is_left_blank(client, db_session):
+async def test_update_llm_connection_keeps_saved_key_when_key_is_left_blank(client, db_session):
     # 준비
-    await client.put(f"{API}/llm", json={**LLM, "api_key": LLM_KEY})
+    saved = await _register(client, {**LLM, "api_key": LLM_KEY})
 
     # 실행
     response = await client.put(
-        f"{API}/llm", json={**LLM, "model": "test-chat-mini", "api_key": ""}
+        f"{API}/{saved['id']}", json={**LLM, "model": "test-chat-mini", "api_key": ""}
     )
 
     # 확인
     body = response.json()
+    assert response.status_code == status.HTTP_200_OK
     assert body["api_key_hint"] == "sk-t…cdef"
     assert body["check"]["ok"] is True
     assert body["check"]["detail"].startswith("test-chat-mini · ")
 
 
-async def test_save_llm_connection_drops_saved_key_when_server_changes(client, db_session):
+async def test_update_llm_connection_drops_saved_key_when_server_changes(client, db_session):
     # 준비
-    await client.put(f"{API}/llm", json={**LLM, "api_key": LLM_KEY})
+    saved = await _register(client, {**LLM, "api_key": LLM_KEY})
 
     # 실행: 다른 서버로 바꾸면서 키를 비운다(앞 서버의 키를 새 서버에 보내지 않는다).
-    response = await client.put(f"{API}/llm", json={**LLM, "base_url": "http://other.test/v1"})
+    response = await client.put(
+        f"{API}/{saved['id']}", json={**LLM, "base_url": "http://other.test/v1"}
+    )
 
     # 확인
     body = response.json()
@@ -209,32 +224,47 @@ async def test_save_llm_connection_drops_saved_key_when_server_changes(client, d
     assert body["check"] == {"ok": False, "detail": "API 키 필요", "facts": {}}
 
 
-async def test_check_llm_connection_uses_saved_key_and_lists_models(client, db_session):
-    # 준비
-    await client.put(f"{API}/llm", json={**LLM, "api_key": LLM_KEY})
+async def test_update_connection_returns_404_when_missing(client, db_session):
+    # 실행
+    response = await client.put(f"{API}/999", json=DECISION_MODEL)
 
-    # 실행: 모델을 비우고 확인하면 모델 목록을 받는다.
-    response = await client.post(f"{API}/llm/check", json={**LLM, "model": ""})
+    # 확인
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json() == {"detail": "등록한 모델이 없습니다."}
+
+
+async def test_check_llm_connection_uses_that_rows_key_and_lists_models(client, db_session):
+    # 준비
+    saved = await _register(client, {**LLM, "api_key": LLM_KEY})
+
+    # 실행: 모델을 비우고 그 줄로 확인하면 저장된 키로 모델 목록을 받는다.
+    response = await client.post(
+        f"{API}/check", json={**LLM, "model": "", "connection_id": saved["id"]}
+    )
+    without_row = await client.post(f"{API}/check", json={**LLM, "model": ""})
 
     # 확인
     body = response.json()
     assert body["ok"] is True
     assert body["detail"].startswith("모델 2개 · ")
     assert body["facts"]["models"] == ["test-chat", "test-chat-mini"]
+    assert without_row.json() == {"ok": False, "detail": "API 키 필요", "facts": {}}
 
 
 async def test_check_llm_connection_reports_rejected_key(client, db_session):
     # 실행
-    response = await client.post(f"{API}/llm/check", json={**LLM, "api_key": "sk-wrong-key-000000"})
+    response = await client.post(f"{API}/check", json={**LLM, "api_key": "sk-wrong-key-000000"})
 
     # 확인
     assert response.json() == {"ok": False, "detail": "API 키 거부", "facts": {}}
 
 
-async def test_save_llm_connection_returns_422_without_provider_or_model(client, db_session):
+async def test_create_llm_connection_returns_422_without_provider_or_model(client, db_session):
     # 실행
-    no_provider = await client.put(f"{API}/llm", json={"base_url": LLM_URL, "model": "test-chat"})
-    no_model = await client.put(f"{API}/llm", json={**LLM, "model": "", "api_key": LLM_KEY})
+    no_provider = await client.post(
+        API, json={"role": "llm", "base_url": LLM_URL, "model": "test-chat"}
+    )
+    no_model = await client.post(API, json={**LLM, "model": "", "api_key": LLM_KEY})
 
     # 확인
     assert no_provider.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -243,40 +273,36 @@ async def test_save_llm_connection_returns_422_without_provider_or_model(client,
     assert "모델 이름" in no_model.json()["detail"]
 
 
-async def test_save_connection_ignores_provider_for_other_roles(client, db_session):
+async def test_create_connection_ignores_provider_for_other_roles(client, db_session):
     # 실행
-    response = await client.put(
-        f"{API}/decision_model", json={"base_url": DECISION_MODEL_URL, "provider": "openai"}
-    )
+    body = await _register(client, {**DECISION_MODEL, "provider": "openai"})
 
     # 확인
-    assert response.json()["provider"] is None
+    assert body["provider"] is None
 
 
-async def test_save_embedding_connection_reports_dimension_mismatch(client, db_session):
+async def test_create_embedding_connection_reports_dimension_mismatch(client, db_session):
     # 준비
     await embedding.register_model(db_session, name=EMBEDDING_MODEL, dim=1024)
 
     # 실행
-    response = await client.put(
-        f"{API}/embedding", json={"base_url": EMBEDDING_URL, "model": EMBEDDING_MODEL}
-    )
+    body = await _register(client, EMBEDDING)
 
     # 확인
-    assert response.json()["check"]["ok"] is False
-    assert response.json()["check"]["detail"] == "차원 불일치 · 등록 1024 · 지금 8"
+    assert body["check"]["ok"] is False
+    assert body["check"]["detail"] == "차원 불일치 · 등록 1024 · 지금 8"
 
 
-async def test_readyz_changes_right_after_saving_and_deleting(client, db_session):
+async def test_readyz_changes_right_after_registering_and_deleting(client, db_session):
     # 준비
     before = (await client.get("/readyz")).json()["info"]
 
     # 실행
-    await client.put(f"{API}/embedding", json={"base_url": EMBEDDING_URL, "model": EMBEDDING_MODEL})
-    await client.put(f"{API}/decision_model", json={"base_url": DECISION_MODEL_URL})
-    await client.put(f"{API}/llm", json={**LLM, "api_key": LLM_KEY})
+    await _register(client, EMBEDDING)
+    decision_model = await _register(client, DECISION_MODEL)
+    await _register(client, {**LLM, "api_key": LLM_KEY})
     saved = (await client.get("/readyz")).json()["info"]
-    await client.delete(f"{API}/decision_model")
+    await client.delete(f"{API}/{decision_model['id']}")
     deleted = (await client.get("/readyz")).json()["info"]
 
     # 확인
@@ -292,9 +318,9 @@ async def test_readyz_changes_right_after_saving_and_deleting(client, db_session
     assert deleted["embedding"]["ok"] is True
 
 
-async def test_readyz_reports_failed_saved_connection(client, db_session):
+async def test_readyz_reports_failed_registered_connection(client, db_session):
     # 준비
-    await client.put(f"{API}/decision_model", json={"base_url": "http://127.0.0.1:8099"})
+    await _register(client, {**DECISION_MODEL, "base_url": "http://127.0.0.1:8099"})
 
     # 실행
     response = await client.get("/readyz")
@@ -303,68 +329,63 @@ async def test_readyz_reports_failed_saved_connection(client, db_session):
     assert response.json()["info"]["decision_model"] == {"ok": False, "detail": "실패 · 연결 거부"}
 
 
-async def test_delete_connection_returns_404_when_nothing_is_saved(client, db_session):
+async def test_delete_connection_returns_404_when_missing(client, db_session):
     # 실행
-    response = await client.delete(f"{API}/decision_model")
+    response = await client.delete(f"{API}/999")
 
     # 확인
     assert response.status_code == status.HTTP_404_NOT_FOUND
-    assert response.json() == {"detail": "저장된 연결이 없습니다."}
+    assert response.json() == {"detail": "등록한 모델이 없습니다."}
 
 
-async def test_delete_connection_returns_204_and_clears_saved_connection(client, db_session):
-    # 준비
-    await client.put(f"{API}/decision_model", json={"base_url": DECISION_MODEL_URL})
+async def test_delete_default_connection_makes_next_registered_the_default(client, db_session):
+    # 준비: 둘을 등록하고 둘째를 기본으로 골랐다
+    first = await _register(client, {**DECISION_MODEL, "name": "가"})
+    second = await _register(client, {**DECISION_MODEL, "name": "나"})
+    await client.put(f"{API}/defaults/decision_model", json={"connection_id": second["id"]})
 
     # 실행
-    response = await client.delete(f"{API}/decision_model")
+    response = await client.delete(f"{API}/{second['id']}")
 
-    # 확인
+    # 확인: 기본으로 고른 줄이 없어지면 가장 먼저 등록한 줄이 기본이다
     assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert (await client.get(API)).json()[1]["base_url"] is None
+    listed = (await client.get(API)).json()
+    assert [(row["id"], row["is_default"]) for row in listed] == [(first["id"], True)]
 
 
-async def test_list_connections_marks_embedded_role(client, db_session, choose_embedded_models):
-    # 준비
+async def test_list_connections_shows_embedded_model_as_default_without_id(
+    client, db_session, choose_embedded_models
+):
+    # 준비: 임베딩을 하나 등록해 두었고, bge-m3를 로드해 두었다
+    registered = await _register(client, EMBEDDING)
     choose_embedded_models(embedding="bge-m3")
 
     # 실행
     response = await client.get(API)
 
-    # 확인
-    embedding_row = response.json()[0]
-    assert (embedding_row["role"], embedding_row["embedded"]) == ("embedding", "bge-m3")
-    assert embedding_row["base_url"] == "http://127.0.0.1:8001/v1"
-    assert response.json()[1]["embedded"] is None
+    # 확인: 내장 모델은 번호 없이 맨 앞에 서고, 고르기 전에는 내장 모델이 기본이다
+    rows = response.json()
+    assert [(row["id"], row["embedded"], row["is_default"]) for row in rows] == [
+        (None, "bge-m3", True),
+        (registered["id"], None, False),
+    ]
+    assert rows[0]["base_url"] == "http://127.0.0.1:8001/v1"
 
 
-async def test_save_connection_returns_409_when_role_uses_embedded_model(
+async def test_registered_model_can_be_default_while_embedded_model_runs(
     client, db_session, choose_embedded_models
 ):
     # 준비
     choose_embedded_models(embedding="bge-m3")
+    registered = await _register(client, EMBEDDING)
 
-    # 실행
-    response = await client.put(
-        f"{API}/embedding", json={"base_url": EMBEDDING_URL, "model": EMBEDDING_MODEL}
-    )
-
-    # 확인
-    assert response.status_code == status.HTTP_409_CONFLICT
-    assert response.json() == {
-        "detail": "내장 모델을 쓰는 역할이라 여기서 바꿀 수 없습니다. "
-        "다시 실행할 때 '올리지 않음'을 고르세요."
-    }
-
-
-async def test_delete_connection_returns_409_when_role_uses_embedded_model(
-    client, db_session, choose_embedded_models
-):
-    # 준비
-    choose_embedded_models(decision_model="laya")
-
-    # 실행
-    response = await client.delete(f"{API}/decision_model")
+    # 실행: 등록한 모델을 기본으로 고른 뒤 다시 내장 모델로 돌린다
+    await client.put(f"{API}/defaults/embedding", json={"connection_id": registered["id"]})
+    picked = (await client.get(API)).json()
+    back = await client.put(f"{API}/defaults/embedding", json={"connection_id": None})
+    after = (await client.get(API)).json()
 
     # 확인
-    assert response.status_code == status.HTTP_409_CONFLICT
+    assert [row["is_default"] for row in picked] == [False, True]
+    assert back.status_code == status.HTTP_204_NO_CONTENT
+    assert [row["is_default"] for row in after] == [True, False]

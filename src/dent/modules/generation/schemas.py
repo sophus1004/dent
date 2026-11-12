@@ -100,6 +100,9 @@ class SettingsRead(BaseModel):
     measured_model: str | None
     measured_max_tokens: int | None
 
+    # 비교 만들기의 둘째 응답을 쓸 LLM(등록한 시스템 모델 번호). 비어 있으면 기본 LLM이 다른 구성으로 쓴다.
+    pair_connection_id: int | None
+
 
 class SettingsUpdate(BaseModel):
     """생성 데이터셋 설정 고치기. 준 값만 바꾼다. 학습할 모델을 빈 글로 주면 지운다(글자 수 어림)."""
@@ -117,6 +120,9 @@ class SettingsUpdate(BaseModel):
 
     # 학습할 최대 길이(토큰)
     max_tokens: int | None = Field(default=None, ge=MAX_TOKENS_RANGE[0], le=MAX_TOKENS_RANGE[1])
+
+    # 비교 만들기의 둘째 응답을 쓸 LLM(등록한 시스템 모델 번호). null을 주면 지운다(기본 LLM이 씀).
+    pair_connection_id: int | None = None
 
 
 class DatasetRead(DatasetSummaryRead):

@@ -1,9 +1,11 @@
 <!--
   베이스 모델 받기 창: 허깅페이스 저장소 이름을 적어 살피고(판 · 모양 · 크기), 확인하면 받는다.
     1 이름   '소유자/이름' → [살피기](POST /base-models/inspect: 인코더가 아니거나 파일이 모자라면 까닭)
+             name을 주고 열면(학습 준비 카드의 [모델 받기]: 기본 베이스 모델) 이름을 채우고 바로 살핀다
     2 확인   판(커밋) · 종류 · 층 · 숨은 크기 · 최대 길이 · 파일 n · 크기 → [받기 n GB]
-    3 받기   작업(POST /base-models)의 진행률을 1초마다 묻는다. 끝나면 done(이름)을 알리고 닫는다, 실패하면 까닭
-  받기는 작업 실행기가 하므로 창을 닫아도 계속 받는다(작업 기록에 보인다).
+    3 받기   작업(POST /base-models)의 진행률을 1초마다 묻는다(학습 패키지가 없으면 먼저 '패키지 설치').
+             끝나면 done(이름)을 알리고 닫는다, 실패 · 멈춤이면 까닭
+  받기는 작업 실행기가 하므로 창을 닫아도 계속 받는다(작업 기록에 보인다). DENT를 종료하면 멈추고 다음에 이어 받지 않는다.
 -->
 <script setup lang="ts">
 import { Download, LoaderCircle, Package, Search, TriangleAlert } from '@lucide/vue'
@@ -12,6 +14,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { downloadBaseModel, getJob, inspectBaseModel } from '@/system/api'
 import { fileSize, fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
+import { currentPhase } from '@/system/jobKinds'
 import type { RepoPlanRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/system/ui/dialog'
@@ -19,6 +22,11 @@ import { Input } from '@/system/ui/input'
 import { Progress } from '@/system/ui/progress'
 
 const open = defineModel<boolean>('open', { required: true })
+
+const props = defineProps<{
+  // 채워 둘 저장소 이름(기본 베이스 모델). 없으면 사람이 적는다
+  name?: string | null
+}>()
 
 const emit = defineEmits<{
   done: [name: string]
@@ -33,12 +41,16 @@ const busy = ref(false)
 const error = ref<string | null>(null)
 const jobId = ref<number | null>(null)
 const done = ref(0)
+// 받기 작업의 지금 단계: 패키지 설치(packages) · 파일 받기(downloading)
+const phase = ref<string | null>(null)
 let timer: number | null = null
 
 watch(open, (isOpen) => {
   if (!isOpen || jobId.value !== null) return
   plan.value = null
   error.value = null
+  name.value = props.name ?? ''
+  if (props.name) void inspect()
 })
 
 async function inspect(): Promise<void> {
@@ -76,6 +88,7 @@ function poll(): void {
     try {
       const job = await getJob(jobId.value)
       done.value = job.progress_done
+      phase.value = currentPhase(job)
       if (job.status === 'done') {
         const finished = plan.value?.name ?? name.value
         reset()
@@ -84,7 +97,7 @@ function poll(): void {
         return
       }
       if (job.status === 'failed' || job.status === 'canceled') {
-        error.value = job.error ?? '받지 못함'
+        error.value = job.error ?? (job.status === 'canceled' ? '멈춤' : '받지 못함')
         jobId.value = null
         busy.value = false
         return
@@ -100,6 +113,7 @@ function reset(): void {
   jobId.value = null
   busy.value = false
   plan.value = null
+  phase.value = null
   name.value = ''
 }
 
@@ -144,7 +158,11 @@ onBeforeUnmount(() => {
           <dd class="m-0 text-muted-foreground">storage/models/base · 판 고정 · 해시 확인</dd>
         </dl>
 
-        <div v-if="jobId !== null && plan" class="grid gap-1.5" data-base-progress>
+        <div v-if="jobId !== null && plan && phase === 'packages'" class="grid gap-1.5" data-base-progress>
+          <Progress :value="null" label="패키지 설치" />
+          <span class="text-meta text-muted-foreground">패키지 설치 중 · torch · transformers · 창을 닫아도 계속</span>
+        </div>
+        <div v-else-if="jobId !== null && plan" class="grid gap-1.5" data-base-progress>
           <Progress :value="plan.total_bytes ? done / plan.total_bytes : null" label="받기" />
           <span class="text-meta tabular-nums text-muted-foreground">{{ fileSize(done) }} / {{ fileSize(plan.total_bytes) }} · 창을 닫아도 계속 받음</span>
         </div>

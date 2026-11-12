@@ -689,6 +689,7 @@ async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> Helpe
         minutes=data.minutes,
         manual=data.settings.model_dump(exclude_none=True) if data.settings else None,
         base=data.base,
+        keep_files=data.keep_files,
     )
     return HelperRunRead.model_validate(run)
 
@@ -821,6 +822,7 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         base_model=plan.base_model,
         base_ready=plan.base_ready,
         bases=[_base_read(model) for model in plan.bases],
+        missing_packages=plan.missing_packages,
         rows=plan.rows,
         labels=plan.labels,
         eval_rows=plan.eval_rows,
@@ -840,6 +842,8 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         max_models=training_service.MAX_MODELS,
         devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
         blocked=plan.blocked,
+        keep_files=plan.keep_files,
+        keep_files_range=list(system_training.KEEP_FILES_RANGE),
     )
 
 

@@ -11,7 +11,7 @@ const props = defineProps<{
   status: JobStatus
 }>()
 
-// 태그 모양 (연결 설정 대화상자의 태그와 같은 크기)
+// 태그 모양 (설정 화면의 태그와 같은 크기)
 const BASE_CLASS = 'inline-flex h-5 shrink-0 items-center rounded-md px-[7px] text-meta font-semibold whitespace-nowrap'
 
 const TONE_CLASS: Record<JobStatus, string> = {

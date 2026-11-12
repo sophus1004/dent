@@ -9,13 +9,15 @@ import ModelGraphPage from '@/system/pages/ModelGraphPage.vue'
 import ModelCleanupPage from '@/system/pages/ModelCleanupPage.vue'
 import ModelsPage from '@/system/pages/ModelsPage.vue'
 import NotFoundPage from '@/system/pages/NotFoundPage.vue'
-import StatusPage from '@/system/pages/StatusPage.vue'
+import SettingsPage from '@/system/pages/SettingsPage.vue'
 
-/** 공통 화면(홈, 상태, 모델, 작업 기록, 없는 화면)과 모듈 화면을 합친 라우터를 만든다. */
+/** 공통 화면(홈, 설정, 모델, 작업 기록, 없는 화면)과 모듈 화면을 합친 라우터를 만든다. */
 export function createAppRouter(modules: DentModule[]): Router {
   const routes: RouteRecordRaw[] = [
     { path: '/', name: 'home', component: HomePage },
-    { path: '/status', name: 'status', component: StatusPage },
+    { path: '/settings/:section?', name: 'settings', component: SettingsPage },
+    // 옛 상태 화면 주소는 설정 › 상태로
+    { path: '/status', redirect: '/settings/status' },
     { path: '/models', name: 'models', component: ModelsPage },
     { path: '/models/cleanup', name: 'models-cleanup', component: ModelCleanupPage },
     { path: '/models/graph', name: 'models-graph', component: ModelGraphPage },

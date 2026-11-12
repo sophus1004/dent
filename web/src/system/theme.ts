@@ -1,4 +1,4 @@
-// 테마: 시스템 → 밝게 → 어둡게 순서로 돈다. 고른 것은 이 브라우저에 기억한다.
+// 테마: 사이드바 버튼은 시스템 → 밝게 → 어둡게 순서로 돌고, 설정 › 화면에서는 바로 고른다. 고른 것은 이 브라우저에 기억한다.
 // 화면에는 늘 밝게·어둡게 중 하나를 <html data-theme>에 넣는다. 시스템이면 운영체제 설정을 따라 넣는다.
 // 첫 화면을 그리기 전의 적용은 index.html의 짧은 스크립트가 같은 방법으로 한다.
 import { ref } from 'vue'
@@ -27,7 +27,11 @@ export function nextTheme(): Theme {
 
 /** 다음 테마로 바꾸고 기억한다. */
 export function cycleTheme(): void {
-  const next = nextTheme()
+  setTheme(nextTheme())
+}
+
+/** 그 테마로 바꾸고 기억한다(설정 › 화면). */
+export function setTheme(next: Theme): void {
   theme.value = next
   applyTheme()
   try {

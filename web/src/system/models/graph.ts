@@ -3,7 +3,7 @@
 // 나무는 베이스 모델마다 하나이고, 화면은 깃에서 저장소를 고르듯 나무 하나를 골라 본다.
 // 판이 든 나무는 부모를 따라 올라간 맨 위 판의 베이스 모델이다.
 // 처음부터 학습한 끝 판이 한 데이터셋에 여럿이면 한 줄로 접는다(쓰는 판 · 가장 좋은 판 · 고른 판 · 학습 중인 판은 접지 않는다).
-import type { GraphRead, GraphVersionRead } from '@/system/types'
+import type { GraphRead, GraphRootRead, GraphVersionRead } from '@/system/types'
 
 export type RowKind = 'root' | 'version' | 'group'
 
@@ -51,9 +51,9 @@ function timeOf(version: GraphVersionRead): number {
 }
 
 export interface TreeSummary {
-  // 베이스 모델 이름 · 출처(builtin · other)
+  // 베이스 모델 이름 · 출처(default 기본 베이스 모델 · other)
   name: string
-  source: string
+  source: GraphRootRead['source']
   // 이 나무의 판 · 이어 학습한 판 · 데이터셋 · 쓰는 판 수
   versions: number
   continued: number

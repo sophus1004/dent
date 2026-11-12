@@ -560,6 +560,13 @@ class DatasetSettings(Base):
     # 학습할 최대 길이(토큰). 넘는 대화는 '긴 대화'다(트레이너가 뒤를 자른다).
     max_tokens: Mapped[int] = mapped_column(Integer, server_default=str(DEFAULT_MAX_TOKENS))
 
+    # 비교 만들기의 둘째 응답을 쓸 LLM(등록한 시스템 모델 번호). 고르면 그 모델에 지침 없이 대화를 그대로 보내
+    # 평소처럼 답하게 한다(학습할 모델로 고르면 on-policy 쌍). 비우면 기본 LLM이 주 응답과 다른 구성으로 쓴다.
+    # 그 모델을 지우면 비운다.
+    pair_connection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("system_connections.id", ondelete="SET NULL")
+    )
+
     # 지금 긴 대화 표시를 잰 토크나이저(모델 이름)와 최대 길이. 설정과 다르면 다시 잰다. 비어 있으면 글자 수 어림이다.
     measured_model: Mapped[str | None] = mapped_column(String(MODEL_NAME_MAX_LENGTH))
     measured_max_tokens: Mapped[int | None] = mapped_column(Integer)

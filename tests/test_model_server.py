@@ -1,5 +1,5 @@
 """내장 모델 서버 테스트: 준비 전 /health · 503, 준비 뒤 넘기기, 실패 까닭, 파일 받기 · 이 PC 폴더 확인 → 장치 확인 →
-불러오기 순서, 없는 장치는 실패, 임베딩 앱, laya 체크포인트 자리.
+불러오기 순서, 없는 장치는 실패, 임베딩 앱.
 
 torch 없이 돈다: 모델을 불러오는 함수(loader)와 장치 확인을 가짜로 넘긴다(장치 확인 자체는 torch가 있을 때만 잰다).
 """
@@ -141,40 +141,27 @@ def _cpu(requested: str) -> tuple[str, str]:
     return requested, requested
 
 
-def test_prepare_model_downloads_into_own_folder_then_loads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    # 준비: storage/models에 파일이 없어 받는다(가짜 받기)
+def test_prepare_model_fails_when_files_are_missing(tmp_path: Path):
+    # 준비: 받지 않은 모델 (모델 서버는 파일을 받지 않는다)
     settings = Settings(_env_file=None, storage_dir=tmp_path)
     state = ModelState(MODEL)
     phases: list[Any] = []
     calls: list[tuple[Path, Layout, str]] = []
-
-    def fake_download(
-        _settings: Settings, folder: Path, _model: EmbeddedModel, *, on_progress: Any
-    ) -> None:
-        phases.append(state.phase)
-        folder.mkdir(parents=True)
-        (folder / "w.bin").write_bytes(CONTENT)
-        on_progress(len(CONTENT))
-
-    monkeypatch.setattr(embedded_models, "download_files", fake_download)
     choice = ModelChoice(ConnectionRole.EMBEDDING, device="cpu")
 
     # 실행
-    model_server.prepare_model(
-        state,
-        settings=settings,
-        choice=choice,
-        loader=_fake_loader(calls, state, phases),
-        resolve_device=_cpu,
-    )
+    with pytest.raises(ExternalServiceError) as caught:
+        model_server.prepare_model(
+            state,
+            settings=settings,
+            choice=choice,
+            loader=_fake_loader(calls, state, phases),
+            resolve_device=_cpu,
+        )
 
     # 확인
-    assert phases == [ServerPhase.DOWNLOADING, ServerPhase.LOADING]
-    assert calls == [(tmp_path / "models" / "bge-m3", Layout.FILES, "cpu")]
-    assert state.phase is ServerPhase.READY
-    assert state.health()["device"] == "cpu"
+    assert caught.value.message == "모델 파일이 없거나 크기가 다릅니다 · w.bin"
+    assert calls == []
 
 
 def test_prepare_model_verifies_folder_of_this_pc_once(tmp_path: Path):
@@ -256,7 +243,7 @@ def test_prepare_model_fails_when_device_is_missing(tmp_path: Path):
             resolve_device=one_gpu,
         )
 
-    # 확인: 말없이 다른 장치로 올리지 않는다
+    # 확인: 말없이 다른 장치로 로드하지 않는다
     assert caught.value.message == "GPU 2번이 없습니다 · 이 PC의 GPU 1개"
     assert state.phase is not ServerPhase.READY
 
@@ -301,23 +288,10 @@ def test_resolve_torch_device_accepts_cpu_and_refuses_missing_gpu():
     assert caught.value.message == "모르는 장치입니다 · tpu"
 
 
-def test_decision_model_checkpoints_follow_folder_layout(tmp_path: Path):
-    # 실행
-    own = model_server.decision_model_checkpoints(tmp_path, Layout.FILES)
-    repo = model_server.decision_model_checkpoints(tmp_path, Layout.REPO)
-
-    # 확인: 저장소 모양은 english가 맨 위에 있다
-    assert own == {
-        name: str(tmp_path / name) for name in ("english", "multilingual", "typed-decisions")
-    }
-    assert repo["english"] == str(tmp_path)
-    assert repo["multilingual"] == str(tmp_path / "multilingual")
-
-
-def test_model_state_has_no_eta_right_after_download_starts():
+def test_model_state_has_no_eta_right_after_verify_starts():
     # 준비
     state = ModelState(MODEL)
-    state.downloading()
+    state.verifying()
     state.progress(3)
 
     # 확인: 처음 몇 초는 속도가 흔들려 남은 시간을 싣지 않는다
@@ -360,7 +334,7 @@ async def test_decision_app_wraps_system_one_in_the_shared_shape():
             "/v1/systemone", json={"model": "laya", "state": "x", "questions": {"q": question}}
         )
 
-    # 확인: laya · TypeSafe Jev와 같은 모양으로 돌려준다
+    # 확인: TypeSafe Jev 같은 판정 모델 서버와 같은 모양으로 돌려준다
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {
         "model": "d1-2B",

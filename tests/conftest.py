@@ -47,9 +47,6 @@ if not _test_database_url:
     atexit.register(_remove_embedded_test_db)
 os.environ["DATABASE_URL"] = _test_database_url
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="dent-test-storage-")
-# 런처가 넘긴 내장 모델 선택이 남아 있어도 테스트는 쓰지 않는다(쓰는 테스트는 choose_embedded_models로 고른다).
-os.environ.pop("DENT_EMBEDDED_MODELS", None)
-
 import httpx
 import pytest
 from alembic import command
@@ -61,8 +58,9 @@ import dent.models  # noqa: F401  모든 테이블을 Base.metadata에 올린다
 from dent.main import app
 from dent.system import status as status_service
 from dent.system.checks import ALEMBIC_INI
+from dent.system.config import get_settings
 from dent.system.db import Base, dispose_engine, get_engine, get_sessionmaker
-from dent.system.embedded_models import RUN_ENV, ModelChoice, encode_choices
+from dent.system.embedded_models import CHOICES_NAME, ModelChoice, save_choice
 from dent.system.models import ConnectionRole
 
 # 테스트가 끝날 때 비우는 테이블들. 모듈이 늘어도 dent.models 목록을 따라간다.
@@ -109,15 +107,17 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 @pytest.fixture
-def choose_embedded_models(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """실행할 때 내장 모델을 고른 것처럼 한다(런처가 넘기는 환경 변수). 비운 역할은 올리지 않은 것이다."""
+def choose_embedded_models() -> Iterator[Callable[..., None]]:
+    """내장 모델을 올려 둔 것처럼 한다(choices.json). 비운 역할은 올리지 않은 것이다. 끝나면 지운다."""
+    settings = get_settings()
 
     def choose(*, embedding: str = "", decision_model: str = "", device: str = "cpu") -> None:
         picked = {
             ConnectionRole.EMBEDDING: embedding,
             ConnectionRole.DECISION_MODEL: decision_model,
         }
-        choices = [ModelChoice(role=role, device=device) for role, key in picked.items() if key]
-        monkeypatch.setenv(RUN_ENV, encode_choices(choices))
+        for role, key in picked.items():
+            save_choice(settings, role, ModelChoice(role, device, key=key) if key else None)
 
-    return choose
+    yield choose
+    (settings.embedded_models_path / CHOICES_NAME).unlink(missing_ok=True)

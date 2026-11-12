@@ -1,5 +1,5 @@
 <!--
-  학습 모드 · 틀린 것 탭 (#/classification/<id>/training/wrong) · 평가셋 탭 (…/training/eval):
+  모델 모드 · 틀린 것 탭 (#/classification/<id>/models/wrong) · 학습 모드 · 평가셋 탭 (…/training/eval):
     틀린 것  판(?model=, 없으면 쓰는 모델)이 평가셋 밖에서 틀린 문장. 칸(?bucket=: 데이터 탓 · 모델 탓 · 애매)으로 거르고,
              확신이 큰 것부터. 줄마다 지금 라벨 · 모델 · 확률 · 판정 모델 · 누가 고칠지. [데이터에서 열기]는 쓰는 모델이면
              데이터 모드의 '모델' 거르기로 간다(문장을 고치는 곳).

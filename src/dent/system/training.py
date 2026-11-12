@@ -7,6 +7,10 @@
 학습 · 평가 분할은 데이터 쪽이 정해 항목마다 저장한다(규칙은 system/splits.py). 학습은 그 분할의 평가셋을 잠그고
 학습 쪽을 폴드로 나눠 폴드마다 다른 폴드로 학습한 모델의 예측(교차 검증 예측, OOF)을 얻는다. 모델이 틀린 것을 찾는 데 쓴다.
 
+판 파일 남기기: 학습을 시작할 때 모델 파일을 남길 판 수를 적고(지난번 값을 system_settings에 기억), 학습이 끝나면 쓰는 판과
+평가셋 점수가 높은 판부터 그 수만큼만 파일을 남긴다(files_to_keep). 판 기록 · 점수 · 예측(평가 데이터)은 자동으로 지우지 않는다.
+판마다 마지막 모델 하나만 저장한다(에폭마다 체크포인트는 두지 않는다).
+
 무엇을 학습하고 무엇을 재는지(문장 분류 · 지표 · 틀린 것)는 모듈이 정한다.
 """
 
@@ -17,23 +21,24 @@ import logging
 import os
 import shutil
 import sys
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.system import datasets as datasets_service
 from dent.system import devices as devices_service
 from dent.system import embedded_models
 from dent.system.config import Settings
-from dent.system.exceptions import ExternalServiceError, NotFoundError
+from dent.system.exceptions import ExternalServiceError, InvalidInputError, NotFoundError
 from dent.system.models import (
     DATA_KEY_LENGTH,
-    ConnectionRole,
     Dataset,
+    Setting,
     TrainedModel,
     TrainingStatus,
 )
@@ -42,6 +47,13 @@ logger = logging.getLogger("dent.training")
 
 # 학습한 모델을 두는 폴더 이름 (storage/models/trained/<데이터셋>/<번호>)
 TRAINED_DIR_NAME = "trained"
+
+# system_settings에서 데이터셋마다 모델 파일을 남길 판 수를 두는 열쇠
+KEEP_FILES_KEY = "kept_model_files"
+# 남길 판 수의 기본 · 범위. 기본 3: 쓰는 판과 점수가 높은 판 둘(fp16 판 하나 약 0.6~1.1GB)
+DEFAULT_KEEP_FILES = 3
+KEEP_FILES_RANGE = (1, 20)
+KEEP_FILES_MESSAGE = f"남길 판 파일 수는 {KEEP_FILES_RANGE[0]}~{KEEP_FILES_RANGE[1]}입니다."
 
 # 학습 프로세스에 넘기는 설정 파일 · 프로세스가 남기는 결과 파일 이름
 SPEC_FILE_NAME = "spec.json"
@@ -67,17 +79,26 @@ TRAINER_TERMINATE_GRACE_S = 10.0
 # 학습 프로세스가 오류를 낼 때 앞에 붙이는 표시 (그 줄의 나머지가 사용자에게 보일 까닭이다)
 TRAINER_ERROR_PREFIX = "error:"
 
-BASE_MODEL_MISSING_MESSAGE = "학습할 바탕 모델(bge-m3) 파일이 이 PC에 없습니다. 실행할 때 내장 모델에서 bge-m3를 받아 두세요."
-PACKAGES_MISSING_MESSAGE = "학습에 필요한 패키지가 없습니다({packages}). 다시 실행해서 임베딩(bge-m3)을 올릴 곳으로 고르면 설치를 묻습니다."
+BASE_MODEL_MISSING_MESSAGE = (
+    "베이스 모델 파일이 이 PC에 없습니다. 베이스 모델의 [모델 받기]를 누르세요."
+)
+PACKAGES_MISSING_MESSAGE = (
+    "학습에 필요한 패키지가 없습니다({packages}). 베이스 모델의 [모델 받기]를 누르세요."
+)
 TRAINER_FAILED_MESSAGE = "학습이 실패했습니다 · {reason}"
 TRAINER_SILENT_MESSAGE = "학습 프로세스가 {minutes}분 동안 답이 없어 끝냈습니다."
 MODEL_NOT_FOUND_MESSAGE = "학습한 모델을 찾을 수 없습니다."
 
-# 바탕 모델: 내장 임베딩 모델(bge-m3)의 이 PC 파일을 학습에 쓴다(따로 받지 않는다).
-BASE_MODEL_KEY = "bge-m3"
-BASE_MODEL_NAME = "BAAI/bge-m3"
+# 기본 베이스 모델과 고정한 판(커밋): 한국어 BERT large(kcbert-large, main 판 2023-03-30). 다른 모델(bge-m3 등)은
+# 허깅페이스 이름을 적어 받는다. 시스템 모델(임베딩 bge-m3)과 파일을 같이 쓰지 않고 따로 받는다
+# (storage/models/base/beomi--kcbert-large, system/base_models.py).
+BASE_MODEL_NAME = "beomi/kcbert-large"
+BASE_MODEL_REVISION = "48bfae4ee5ffa1c144b105ee7906d802e55e558d"
 
-# 바탕 모델(bge-m3 = XLM-R large)의 층 수. 학습하는 층을 이만큼 고르면 전체 층을 학습한다(임베딩은 얼린 채).
+# 학습 프로세스에 필요한 패키지(모델 서버와 같은 판을 같은 길로 설치한다)
+TRAINING_PACKAGES = ("torch", "transformers")
+
+# 바탕 모델(kcbert-large = BERT large, bge-m3 = XLM-R large도 같음)의 층 수. 학습하는 층을 이만큼 고르면 전체 층을 학습한다(임베딩은 얼린 채).
 BASE_MODEL_LAYERS = 24
 
 # 사람이 직접 정하는 학습 설정의 범위 (화면은 이 안의 몇 값을 보인다). 넘으면 422.
@@ -130,36 +151,14 @@ class DeviceFit:
 # ---------- 바탕 모델 · 장치 ----------
 
 
-def base_model_folder(settings: Settings) -> Path | None:
-    """학습에 쓸 바탕 모델(bge-m3) 폴더: 실행할 때 고른 이 PC의 폴더, 아니면 storage/models/bge-m3.
-
-    파일이 모두 제 크기로 있는 첫 폴더. 없으면 None.
-    """
-    model = embedded_models.CATALOG[BASE_MODEL_KEY]
-    candidates: list[Path] = []
-    choice = embedded_models.load_last_choices(settings).get(ConnectionRole.EMBEDDING)
-    if choice is not None:
-        candidates.append(embedded_models.model_folder(settings, choice))
-    candidates.append(settings.embedded_models_path / model.key)
-    for folder in candidates:
-        if folder.is_dir() and embedded_models.layout_of(folder, model) is not None:
-            return folder
-    return None
-
-
 def missing_packages() -> list[str]:
-    """학습 프로세스에 필요한데 설치되지 않은 패키지 (바탕 모델을 올릴 때와 같은 torch · transformers)."""
-    return embedded_models.missing_packages([embedded_models.CATALOG[BASE_MODEL_KEY]])
+    """학습 프로세스에 필요한데 설치되지 않았거나 고정한 판과 다른 패키지(torch · transformers)."""
+    return embedded_models.missing_package_names(TRAINING_PACKAGES)
 
 
 def packages_missing_message(missing: list[str]) -> str:
     """패키지가 없을 때 사람이 할 일까지 담은 한 문장."""
     return PACKAGES_MISSING_MESSAGE.format(packages=", ".join(missing))
-
-
-def base_model_bytes() -> int:
-    """바탕 모델 파일의 크기(바이트)."""
-    return sum(item.size for item in embedded_models.CATALOG[BASE_MODEL_KEY].files)
 
 
 def fit_of(device: devices_service.Device, need_bytes: int) -> str:
@@ -330,6 +329,51 @@ async def set_used(db: AsyncSession, *, model: TrainedModel) -> None:
     )
     await db.flush()
     await db.execute(update(TrainedModel).where(TrainedModel.id == model.id).values(is_used=True))
+
+
+async def get_keep_files(db: AsyncSession) -> int:
+    """데이터셋마다 모델 파일을 남길 판 수. 저장한 적 없거나 범위 밖이면 기본값."""
+    value = await db.scalar(select(Setting.value).where(Setting.key == KEEP_FILES_KEY))
+    low, high = KEEP_FILES_RANGE
+    is_valid = isinstance(value, int) and low <= value <= high
+    return value if is_valid else DEFAULT_KEEP_FILES
+
+
+async def set_keep_files(db: AsyncSession, *, count: int) -> int:
+    """남길 판 파일 수를 저장한다. 범위 밖이면 InvalidInputError. 다음에 학습이 끝날 때부터 따른다."""
+    low, high = KEEP_FILES_RANGE
+    if not low <= count <= high:
+        raise InvalidInputError(KEEP_FILES_MESSAGE)
+    await remember_keep_files(db, count=count)
+    await db.commit()
+    return count
+
+
+async def remember_keep_files(db: AsyncSession, *, count: int) -> None:
+    """남길 판 파일 수를 적어 둔다(범위는 부른 쪽이 본다). 커밋은 부른 쪽이 한다."""
+    await db.execute(
+        insert(Setting)
+        .values(key=KEEP_FILES_KEY, value=count)
+        .on_conflict_do_update(index_elements=[Setting.key], set_={"value": count})
+    )
+
+
+def files_to_keep(models: Sequence[TrainedModel], *, count: int) -> list[TrainedModel]:
+    """모델 파일을 남길 판(남기는 차례대로): 쓰는 판, 그다음 평가셋 점수가 높은 판부터 모두 count개까지.
+
+    파일이 있고 다 학습한 판만 센다. 점수가 같으면 새 판을 먼저 남긴다.
+    """
+    with_files = [
+        model
+        for model in models
+        if model.folder is not None and model.status == TrainingStatus.DONE
+    ]
+    used = [model for model in with_files if model.is_used]
+    others = sorted(
+        (model for model in with_files if not model.is_used),
+        key=lambda model: (model.score is None, -(model.score or 0.0), -model.number),
+    )
+    return [*used, *others][:count]
 
 
 async def stop_unfinished(db: AsyncSession, *, dataset_id: int) -> None:

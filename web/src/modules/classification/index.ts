@@ -45,10 +45,10 @@ const classification: DentModule = {
     if (job.kind === 'import') void loadDatasets()
     if (job.kind === 'map') notifyAnalysisFinished(job)
   },
-  // 모델 화면의 [데이터셋]은 학습 모드의 모델 탭(이 데이터로 학습한 판들의 리더보드)으로 간다.
-  modelsPath: (datasetId) => `/classification/${datasetId}/training/models`,
-  // 판 올리기 한 줄의 [써 보기]: 학습 모드의 써 보기 탭에서 그 판으로
-  tryPath: (datasetId, number) => `/classification/${datasetId}/training/try?model=${number}`,
+  // 모델 화면의 [데이터셋]은 모델 모드의 판 탭(이 데이터로 학습한 판들의 리더보드)으로 간다.
+  modelsPath: (datasetId) => `/classification/${datasetId}/models`,
+  // 판 로드 한 줄의 [써 보기]: 모델 모드의 써 보기 탭에서 그 판으로
+  tryPath: (datasetId, number) => `/classification/${datasetId}/models/try?model=${number}`,
 }
 
 export default classification

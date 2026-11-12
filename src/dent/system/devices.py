@@ -1,6 +1,6 @@
 """이 PC에서 내장 모델을 올릴 수 있는 장치: NVIDIA GPU(번호마다) · Apple GPU · AMD GPU · CPU.
 
-런처가 실행할 때 목록을 보이고 고르게 한다. PyTorch를 불러오지 않고 가볍게 읽는다(실행 시간이 늘지 않게):
+화면이 목록을 보이고 고르게 한다. PyTorch를 불러오지 않고 가볍게 읽는다(실행 시간이 늘지 않게):
 - NVIDIA: nvidia-smi가 GPU 번호 · 이름 · 전체 · 여유 메모리를 준다(Windows · Linux).
 - Apple GPU: Apple Silicon Mac이면 있다. 메모리는 CPU와 같이 쓴다.
 - AMD(Linux ROCm): 드라이버(/dev/kfd)가 있을 때만 설치된 PyTorch에 물어본다(ROCm판 PyTorch는 cuda 장치로 보인다).

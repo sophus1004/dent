@@ -6,7 +6,7 @@
 - system_files: 올린 파일 목록
 - system_datasets: 데이터셋 목록 (모든 모듈)
 - system_imports: 가져오기 기록 (모든 모듈)
-- system_connections: 외부 모델 서버 연결 (임베딩 · 판정 모델 · LLM). 화면의 연결 설정에서 저장한다
+- system_connections: 외부 모델 서버 연결 (임베딩 · 판정 모델 · LLM, 역할마다 여럿). 화면의 설정 › 시스템 모델에서 등록한다
 - system_helper_runs: LLM 도우미 실행 한 번 (단계 · 쓴 토큰 · 바꾼 수 · 허락을 묻는 계획)
 - system_helper_events: 도우미 실행의 사건 기록 (에이전트의 말 · 도구 카드 · 결과). 화면이 이어 읽는다
 - system_exports: 내보낸 파일 (모듈이 모양을 정해 쓰고, 시스템이 보관 · 내려받기 · 정리를 한다)
@@ -58,6 +58,9 @@ MODEL_NAME_MAX_LENGTH = 200
 
 # 외부 서버 API 키의 최대 길이 (OpenAI 프로젝트 키가 160자 안팎이라 넉넉히)
 API_KEY_MAX_LENGTH = 1_000
+
+# 등록한 시스템 모델 이름의 최대 길이
+CONNECTION_NAME_MAX_LENGTH = 100
 
 # 데이터셋 이름의 최대 길이
 DATASET_NAME_MAX_LENGTH = 200
@@ -117,14 +120,11 @@ IMPORTING_STATUSES = (ImportStatus.QUEUED, ImportStatus.RUNNING)
 
 
 class ConnectionRole(StrEnum):
-    """외부 모델 서버의 역할. 역할마다 연결은 하나다."""
+    """시스템 모델(DENT가 일할 때 부르는 외부 모델 서버)의 역할. 역할마다 여러 개를 등록하고 하나를 기본으로 쓴다."""
 
     EMBEDDING = "embedding"
     DECISION_MODEL = "decision_model"
     LLM = "llm"
-    # 학습할 모델 (선택): LLM과 같은 방식(공급자 · 주소 · 키 · 모델)으로 붙고, 비교 만들기의 응답을 쓴다
-    # (학습할 모델이 직접 쓴 응답으로 선호 쌍을 만들게, on-policy).
-    TARGET = "target"
 
 
 class HelperRunStatus(StrEnum):
@@ -476,9 +476,11 @@ class Import(Base):
 
 
 class Connection(Base):
-    """외부 모델 서버 연결 하나. 화면의 연결 설정에서 저장하고, 다시 실행하지 않아도 바로 쓴다.
+    """등록한 시스템 모델 하나(외부 모델 서버 연결). 설정 › 시스템 모델에서 등록하고, 다시 실행하지 않아도 바로 쓴다.
 
-    연결 값은 이 테이블에만 둔다(.env에 두지 않는다). 줄이 없으면 그 역할은 미연결이다.
+    연결 값은 이 테이블에만 둔다(.env에 두지 않는다). 역할마다 여러 줄을 두고, 쓰는 곳이 따로 고르지 않으면
+    역할의 기본(system_settings의 default_models, 없으면 로드해 둔 내장 모델 · 가장 먼저 등록한 줄)을 쓴다.
+    로드해 둔 내장 모델은 이 테이블에 적지 않는다(storage/models/choices.json에 있다).
     """
 
     __tablename__ = "system_connections"
@@ -487,8 +489,14 @@ class Connection(Base):
         CheckConstraint(check_in("provider", LlmProvider), name="provider"),
     )
 
-    # 역할: embedding · decision_model · llm. 역할마다 하나라서 이것이 번호다.
-    role: Mapped[str] = mapped_column(Text, primary_key=True)
+    # 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+
+    # 역할: embedding · decision_model · llm. 역할마다 목록을 읽는 일이 잦다.
+    role: Mapped[str] = mapped_column(Text, index=True)
+
+    # 화면에 보일 이름(예: '사내 GPU · bge-m3'). 비우면 모델 이름으로 채운다.
+    name: Mapped[str] = mapped_column(Text)
 
     # 서버 주소. http:// 또는 https://로 시작하고 끝에 /가 없다. 예: http://127.0.0.1:8010
     base_url: Mapped[str] = mapped_column(Text)
@@ -740,7 +748,7 @@ class TrainedModel(Base):
         String(STATUS_MAX_LENGTH), server_default=TrainingStatus.QUEUED.value
     )
 
-    # 바탕 모델 이름 (예: BAAI/bge-m3). 그래프에서 베이스 모델(나무의 뿌리)이 된다.
+    # 바탕 모델 이름 (예: beomi/kcbert-large). 그래프에서 베이스 모델(나무의 뿌리)이 된다.
     base_model: Mapped[str] = mapped_column(Text)
 
     # 가중치를 이어받은 판(이어 학습). 처음부터 학습했으면 None. 부모 판 기록이 지워지면 비운다.
@@ -793,27 +801,27 @@ class TrainedModel(Base):
 
 
 class LoadedModel(Base):
-    """메모리에 올린 학습한 모델 판 하나(원하는 상태).
+    """메모리에 로드한 학습한 모델 판 하나(원하는 상태).
 
-    관리 프로세스가 몇 초마다 이 표를 읽어 판마다 모델 서버를 띄우고, 줄이 없어지면(내리기 · 판이나 데이터셋을 지움)
-    그 서버를 종료한다. 같은 판은 한 번만 올려 DENT와 스튜디오가 함께 쓴다.
+    관리 프로세스가 몇 초마다 이 표를 읽어 판마다 모델 서버를 띄우고, 줄이 없어지면(언로드 · 판이나 데이터셋을 지움)
+    그 서버를 종료한다. 같은 판은 한 번만 로드해 DENT와 스튜디오가 함께 쓴다.
     """
 
     __tablename__ = "system_loaded_models"
 
-    # 올린 번호
+    # 로드한 번호
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
 
-    # 올린 판. 판 기록을 지우면 이 줄도 지워져 관리 프로세스가 서버를 종료한다. 같은 판은 한 번만 올린다.
+    # 로드한 판. 판 기록을 지우면 이 줄도 지워져 관리 프로세스가 서버를 종료한다. 같은 판은 한 번만 로드한다.
     trained_model_id: Mapped[int] = mapped_column(
         ForeignKey("system_trained_models.id", ondelete="CASCADE"), unique=True
     )
 
-    # 올린 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
+    # 로드한 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
     device: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
 
-    # 그 판의 모델 서버 포트(이 PC 안에서만 연다). 올린 판끼리 겹치지 않는다.
+    # 그 판의 모델 서버 포트(이 PC 안에서만 연다). 로드한 판끼리 겹치지 않는다.
     port: Mapped[int] = mapped_column(Integer, unique=True)
 
-    # 올린 시각
+    # 로드한 시각
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

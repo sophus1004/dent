@@ -43,7 +43,7 @@ from dent.system.models import (
     TrainingStatus,
 )
 from tests.modules.classification.helpers import Row
-from tests.system.helpers import DECISION_MODEL_URL
+from tests.system.helpers import DECISION_MODEL_URL, place_default_base
 
 API = "/api/v1/classification"
 
@@ -144,10 +144,9 @@ def fake_decision_model() -> httpx.MockTransport:
 
 @pytest.fixture
 def fake_base(monkeypatch, tmp_path) -> Path:
-    """바탕 모델 폴더와 학습 패키지가 있는 것처럼 둔다(가짜 학습 프로세스는 읽지 않는다)."""
-    monkeypatch.setattr(system_training, "base_model_folder", lambda _settings: tmp_path)
+    """기본 베이스 모델과 학습 패키지가 있는 것처럼 둔다(가짜 학습 프로세스는 파일을 읽지 않는다)."""
     monkeypatch.setattr(system_training, "missing_packages", list)
-    return tmp_path
+    return place_default_base(monkeypatch, tmp_path)
 
 
 def schedule(monkeypatch, tmp_path, eval_wrong: str) -> None:
@@ -237,6 +236,47 @@ async def test_auto_training_fixes_data_rolls_back_a_worse_round_and_uses_the_be
     assert HelperEventKind.HOLD.value in kinds
     job = await jobs.get_job(db_session, job_id=run.job_id)
     assert job.status == JobStatus.DONE
+
+
+async def test_auto_training_keeps_model_files_only_up_to_the_setting(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 시작할 때 판 파일은 2개까지 남기기로 적음 · 평가셋 틀림 2 → 1 → 6 → 6(판 넷, #2가 가장 좋아 쓰는 판)
+    made = await make_dataset("학습", ROWS)
+    await _connect_decision_model(db_session)
+    schedule(monkeypatch, tmp_path, "2,1,6,6")
+    run_id = await _start(client, made.dataset.id, keep_files=2)
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 쓰는 판(#2)과 그다음 점수가 높은 판(#1)만 파일이 남고, 판 기록 · 점수는 모두 남는다
+    models = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    with_files = sorted(model.number for model in models if model.folder is not None)
+    assert with_files == [1, 2]
+    assert len(models) == 4
+    assert all(model.score is not None for model in models)
+    # 확인: 다음 학습 준비 카드의 처음 값으로 기억한다
+    plan = (await client.get(f"{API}/datasets/{made.dataset.id}/training/plan")).json()
+    assert (plan["keep_files"], plan["keep_files_range"]) == (2, [1, 20])
+    system_training.remove_dataset_models(get_settings(), dataset_id=made.dataset.id)
+
+
+async def test_start_training_returns_422_when_keep_files_is_out_of_range(
+    client, db_session, make_dataset, fake_base
+):
+    # 준비
+    made = await make_dataset("학습", ROWS)
+
+    # 실행
+    response = await client.post(
+        f"{API}/datasets/{made.dataset.id}/training",
+        json={"device": "cpu", "mode": "once", "keep_files": 0},
+    )
+
+    # 확인
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": "남길 판 파일 수는 1~20입니다."}
 
 
 async def test_auto_training_keeps_the_fixes_when_the_drop_is_within_chance(
@@ -355,7 +395,7 @@ async def test_migration_fills_label_names_and_thresholds_of_versions_trained_be
         module="classification",
         number=1,
         status=TrainingStatus.DONE,
-        base_model="BAAI/bge-m3",
+        base_model=system_training.BASE_MODEL_NAME,
         device="cpu",
         score=0.5,
         metrics={"accuracy": 0.5},
@@ -448,7 +488,7 @@ async def test_migration_fills_the_board_and_data_key_of_versions_trained_before
         module="classification",
         number=1,
         status=TrainingStatus.DONE,
-        base_model="BAAI/bge-m3",
+        base_model=system_training.BASE_MODEL_NAME,
         device="cpu",
         score=0.6667,
         metrics={"accuracy": 0.75, "macro_f1": 0.6667, "per_label": per_label},
@@ -527,7 +567,10 @@ async def test_a_downloaded_base_model_sets_layers_length_limit_and_reaches_the_
         # 확인: 층 · 최대 길이는 그 모델의 것, 판의 베이스 모델 · 학습 프로세스의 폴더도 그 모델
         body = plan.json()
         assert body["base_model"] == "owner/tiny-bert"
-        assert [item["name"] for item in body["bases"]] == ["BAAI/bge-m3", "owner/tiny-bert"]
+        assert [item["name"] for item in body["bases"]] == [
+            system_training.BASE_MODEL_NAME,
+            "owner/tiny-bert",
+        ]
         assert (body["settings"]["unfreeze"], body["settings"]["max_len"]) == (2, 16)
         assert body["tokens_by"] == "tokenizer"
         [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
@@ -869,8 +912,8 @@ def test_max_len_comes_from_the_longest_sentence_in_tokens(monkeypatch, tmp_path
         WordLevel({word: index for index, word in enumerate(words)}, unk_token="w0")
     )
     tokenizer.pre_tokenizer = Whitespace()
+    place_default_base(monkeypatch, tmp_path)
     tokenizer.save(str(tmp_path / "tokenizer.json"))
-    monkeypatch.setattr(system_training, "base_model_folder", lambda _settings: tmp_path)
     rows = [
         training.TrainingRow(record_id=1, text=" ".join(words[:5]), label_id=1, split=0),
         training.TrainingRow(record_id=2, text=" ".join(words[:20]), label_id=1, split=0),

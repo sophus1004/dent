@@ -156,8 +156,11 @@ async def connect_models(
     decision_model: bool = True,
     llm: bool = False,
     target: bool = False,
-) -> None:
-    """가짜 임베딩(· 판정 모델 · LLM · 학습할 모델) 서버를 연결한 것처럼 저장한다."""
+) -> int | None:
+    """가짜 임베딩(· 판정 모델 · LLM) 서버를 연결한 것처럼 저장한다.
+
+    target이면 학습할 모델을 LLM 하나로 더 등록하고 그 번호를 돌려준다(데이터셋 설정의 비교 응답 모델로 고를 때 쓴다).
+    """
     await connections_service.save_connection(
         db_session, role=ConnectionRole.EMBEDDING, base_url=EMBEDDING_URL, model=EMBEDDING_MODEL
     )
@@ -174,14 +177,17 @@ async def connect_models(
             provider=LlmProvider.OPENAI,
             api_key=LLM_KEY,
         )
-    if target:
-        await connections_service.save_connection(
-            db_session,
-            role=ConnectionRole.TARGET,
-            base_url=LLM_URL,
-            model=TARGET_MODEL,
-            provider=LlmProvider.VLLM,
-        )
+    if not target:
+        return None
+    registered = await connections_service.create_connection(
+        db_session,
+        role=ConnectionRole.LLM,
+        name="학습할 모델",
+        base_url=LLM_URL,
+        model=TARGET_MODEL,
+        provider=LlmProvider.VLLM,
+    )
+    return registered.id
 
 
 async def build_analysis(
