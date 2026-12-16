@@ -4,7 +4,7 @@
 
 파일 모양
 - train_jsonl: 한 줄에 {"text", "label", "label_text", "split", "source", "label_source", "group"}. label은 라벨 목록의
-  번호(0부터), label_text는 라벨 이름이다(SetFit · 허깅페이스 datasets가 쓰는 칸 이름). split은 train · eval.
+  번호(0부터), label_text는 라벨 이름이다(SetFit · 허깅페이스 datasets가 쓰는 칸 이름). split은 분할 이름(train · test …, 분할 없음은 빈 글).
 - train_table: csv text · label · label_text · split (+ source · label_source · group, 고를 수 있다).
 - labels: json {"id2label": {"0": 이름}, "label2id": {이름: 0}} (transformers 모델 설정에 그대로 넣는다).
 라벨 번호는 학습에 쓰는 문장이 있는 라벨에 라벨 번호(만든 순)대로 0부터 매긴다. 넣을 출처를 골라도 번호는
@@ -47,7 +47,7 @@ from dent.system import exports as exports_service
 from dent.system import jobs
 from dent.system.exceptions import InvalidInputError
 from dent.system.groups import Groups
-from dent.system.models import Export
+from dent.system.models import Export, Split
 
 # 파일 모양별 파일 이름 끝
 FILE_SUFFIX = {
@@ -176,6 +176,7 @@ async def build_export(db: AsyncSession, *, export_id: int, job_id: int) -> None
     exports_service.start_export(export)
     await jobs.start_phase(db, job_id=job_id, phase=PHASE_WRITING, total=None)
     await db.commit()
+    await exports_service.begin_snapshot(db)
     data = ExportCreate.model_validate(export.options)
     labels = await _label_numbers(db, dataset_id=export.dataset_id)
     if not labels:
@@ -242,8 +243,9 @@ def _rows_query(dataset_id: int, sources: list[str]) -> Any:
             Record.label_id,
             SOURCE_OF_RECORD,
             LABEL_SOURCE_OF_RECORD,
-            Record.split,
+            func.coalesce(Split.name, ""),
         )
+        .outerjoin(Split, Split.id == Record.split_id)
         .where(Record.dataset_id == dataset_id, IS_EXPORTABLE, _source_filter(sources))
         .order_by(Record.id)
     )

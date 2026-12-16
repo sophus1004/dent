@@ -1,9 +1,9 @@
 <!--
-  문장(항목)으로 보기의 오른쪽 패널: 항목 하나를 판마다 어떻게 골랐는지.
-    위      항목 글 · 정답(학습 때 · 지금) · 판 N이 고른 답 · 칸
-    조치    [<판들이 모두 고른 다른 답>으로 바꾸기](라벨 의심일 때만: 갈림 · 애매는 판끼리 의견이 달라 권할 답이 없다) · [데이터에서 열기]
-    아래    판마다(리더보드 차례): #판 · 베이스 모델 · 고른 답 · 확률
-  정답을 바꾸면 데이터가 바뀌므로 다음에 학습한 판부터 새 데이터 묶음이 된다(지금 판들의 예측은 그대로).
+  문장(항목)으로 보기의 오른쪽 패널: 항목 하나를 버전마다 어떻게 골랐는지.
+    위      항목 글 · 정답(학습 때 · 지금) · 버전 N이 고른 답 · 칸
+    조치    [<버전들이 모두 고른 다른 답>으로 바꾸기](라벨 의심일 때만: 갈림 · 애매는 버전끼리 의견이 달라 권할 답이 없다) · [데이터에서 열기]
+    아래    버전마다(리더보드 차례): #버전 · 베이스 모델 · 고른 답 · 확률
+  정답을 바꾸면 데이터가 바뀌므로 다음에 학습한 버전부터 새 데이터 묶음이 된다(지금 버전들의 예측은 그대로).
 -->
 <script setup lang="ts">
 import { ArrowUpRight, FileText, LoaderCircle, PanelRightClose, Tag } from '@lucide/vue'
@@ -21,7 +21,7 @@ import { Button } from '@/system/ui/button'
 const props = defineProps<{
   item: VersionItemRead
   labels: VersionItemsRead['labels']
-  // 칸이 된 판들(리더보드 차례, item.picks와 같은 차례)
+  // 칸이 된 버전들(리더보드 차례, item.picks와 같은 차례)
   versions: GraphVersionRead[]
   tools: ModuleVersionTools
   datasetId: number
@@ -35,18 +35,27 @@ const emit = defineEmits<{
 
 const saving = ref(false)
 
-const KIND_NAMES: Record<string, string> = { suspect: '라벨 의심', mixed: '애매', split: '갈림', all_right: '모두 맞음' }
+const KIND_NAMES = computed<Record<string, string>>(() => ({
+  suspect: props.tools.suspectName ?? '라벨 의심',
+  mixed: '애매',
+  split: '갈림',
+  all_right: '모두 맞음',
+}))
+// 고치는 단추 글: 모듈이 정함(검색: 정답으로 붙이기), 기본 '<답>으로 바꾸기'
+const relabelText = computed(() =>
+  suggestion.value === null ? '' : (props.tools.relabelText?.(suggestion.value) ?? `${jo(suggestion.value, '으로', '로')} 바꾸기`),
+)
 
-const kindName = computed(() => (props.item.kind === 'split' && props.item.shaky ? '흔들림' : KIND_NAMES[props.item.kind] ?? props.item.kind))
+const kindName = computed(() => (props.item.kind === 'split' && props.item.shaky ? '흔들림' : KIND_NAMES.value[props.item.kind] ?? props.item.kind))
 const current = computed(() => props.item.current_label)
-// 판들이 고른 답: 많은 것부터
+// 버전들이 고른 답: 많은 것부터
 const tally = computed(() => {
   const counts = new Map<string, number>()
   for (const pick of props.item.picks) if (pick) counts.set(pick, (counts.get(pick) ?? 0) + 1)
   return [...counts].sort((a, b) => b[1] - a[1])
 })
-// 바꿀 답: 라벨 의심(모든 판이 같은 다른 답)일 때 그 답. 갈림 · 애매는 판끼리 달라 권하지 않는다
-// (점수가 높은 판이 맞혔는데 낮은 판들의 답을 권하게 된다).
+// 바꿀 답: 라벨 의심(모든 버전이 같은 다른 답)일 때 그 답. 갈림 · 애매는 버전끼리 달라 권하지 않는다
+// (점수가 높은 버전이 맞혔는데 낮은 버전들의 답을 권하게 된다).
 const suggestion = computed(() => (props.item.kind === 'suspect' ? (tally.value.find(([name]) => name !== current.value)?.[0] ?? null) : null))
 const suggestionId = computed(() => props.labels.find((label) => label.name === suggestion.value)?.id ?? null)
 const tallyText = computed(() => {
@@ -64,7 +73,7 @@ async function relabel(): Promise<void> {
   saving.value = true
   try {
     await props.tools.relabel(props.item.record_id, suggestionId.value)
-    pushToast({ tone: 'done', title: `정답 바꿈 · ${current.value ?? '—'} → ${target}`, detail: props.item.text, actions: [] })
+    pushToast({ tone: 'done', title: `${relabelText.value} · ${current.value ?? '—'} → ${target}`, detail: props.item.text, actions: [] })
     emit('changed', target)
   } catch (failure) {
     pushToast({ tone: 'fail', title: '정답을 바꾸지 못함', detail: errorMessage(failure), actions: [] })
@@ -84,7 +93,7 @@ async function relabel(): Promise<void> {
       <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground"><FileText class="size-4" /></span>
       <span class="grid min-w-0 flex-1">
         <b class="truncate text-body font-semibold">{{ tools.itemName }} · {{ kindName }}</b>
-        <span class="truncate text-meta text-muted-foreground">{{ isEval ? '평가셋' : '학습 쪽' }} · 판 {{ fmt(versions.length) }}</span>
+        <span class="truncate text-meta text-muted-foreground">{{ isEval ? '평가셋' : '학습 쪽' }} · 버전 {{ fmt(versions.length) }}</span>
       </span>
       <Button variant="quiet" size="icon-sm" aria-label="닫기" @click="emit('close')"><PanelRightClose /></Button>
     </div>
@@ -97,7 +106,7 @@ async function relabel(): Promise<void> {
           <b class="font-semibold">{{ current ?? '—' }}</b>
           <span v-if="current !== item.label" class="text-muted-foreground"> · 학습 때 {{ item.label ?? '—' }}</span>
         </dd>
-        <dt class="text-muted-foreground">판 {{ fmt(versions.length) }}</dt>
+        <dt class="text-muted-foreground">버전 {{ fmt(versions.length) }}</dt>
         <dd class="m-0"><b class="font-semibold">{{ tallyText.strong }}</b><span class="text-muted-foreground tabular-nums">{{ tallyText.rest }}</span></dd>
         <dt class="text-muted-foreground">칸</dt>
         <dd class="m-0">
@@ -108,7 +117,7 @@ async function relabel(): Promise<void> {
         </dd>
         <template v-if="isEval && suggestion">
           <dt class="text-muted-foreground">바꾸면</dt>
-          <dd class="m-0 text-muted-foreground">평가셋 바뀜 · 다음 판부터 새 데이터 묶음</dd>
+          <dd class="m-0 text-muted-foreground">평가셋 바뀜 · 다음 버전부터 새 데이터 묶음</dd>
         </template>
       </dl>
 
@@ -121,7 +130,7 @@ async function relabel(): Promise<void> {
           data-action="item-relabel"
           @click="relabel"
         >
-          <LoaderCircle v-if="saving" class="animate-spin" /><Tag v-else />{{ jo(suggestion, '으로', '로') }} 바꾸기
+          <LoaderCircle v-if="saving" class="animate-spin" /><Tag v-else />{{ relabelText }}
         </Button>
         <Button variant="outline" size="sm" as-child>
           <RouterLink :to="tools.itemPath(datasetId, item.record_id)" data-action="item-open"><ArrowUpRight />데이터에서 열기</RouterLink>
@@ -129,7 +138,7 @@ async function relabel(): Promise<void> {
       </div>
 
       <section class="mx-4 mb-3 overflow-hidden rounded-[10px] border" data-item-versions>
-        <div class="flex min-h-9 items-center border-b px-3 text-meta font-semibold text-muted-foreground">판마다 · 리더보드 차례</div>
+        <div class="flex min-h-9 items-center border-b px-3 text-meta font-semibold text-muted-foreground">버전마다 · 리더보드 차례</div>
         <div v-for="(version, index) in versions" :key="version.id" class="flex items-center gap-2 border-b px-3 py-1.5 text-ui last:border-b-0">
           <span class="w-5 shrink-0 text-right text-meta tabular-nums text-muted-foreground">{{ index + 1 }}</span>
           <b class="w-9 shrink-0 font-semibold tabular-nums">#{{ version.number }}</b>

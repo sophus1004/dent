@@ -1,4 +1,4 @@
-"""스튜디오 API (/api/v1/studio): 판 후보 · 워크플로우 목록 · 하나 읽기 · 새로 요청 · 고치기 요청 · 물음에 답하기.
+"""스튜디오 API (/api/v1/studio): 버전 후보 · 워크플로우 목록 · 하나 읽기 · 새로 요청 · 고치기 요청 · 물음에 답하기.
 
 받고, 넘기고, 돌려주기만 한다. 업무 규칙은 service, LLM이 짜는 일은 작업 실행기(builder)가 한다.
 """
@@ -28,7 +28,7 @@ Db = Annotated[AsyncSession, Depends(get_db)]
 
 @router.get("/candidates")
 async def list_candidates(db: Db) -> list[CandidateRead]:
-    """LLM이 고르는 판 후보(점수가 높은 것부터, 계획을 물을 때와 같은 목록)."""
+    """LLM이 고르는 버전 후보(점수가 높은 것부터, 계획을 물을 때와 같은 목록)."""
     candidates = await builder.list_candidates(db)
     return [
         CandidateRead(
@@ -71,7 +71,7 @@ async def create_flow(data: FlowCreate, db: Db) -> FlowDetailRead:
 
 @router.get("/flows/{flow_id}")
 async def get_flow(flow_id: int, db: Db) -> FlowDetailRead:
-    """워크플로우 하나와 판들(새것부터). 없으면 404."""
+    """워크플로우 하나와 버전들(새것부터). 없으면 404."""
     return await _detail(db, flow_id)
 
 

@@ -1,12 +1,12 @@
-"""워크플로우 만들기(작업 ("studio", "build") 하나 = 판 하나): 요청을 LLM이 읽고 짜고, 규칙이 검사 · 계산한다.
+"""워크플로우 만들기(작업 ("studio", "build") 하나 = 버전 하나): 요청을 LLM이 읽고 짜고, 규칙이 검사 · 계산한다.
 
-단계: 0 계획 · 1 판 고르기 · 2 단계 짜기(모양 검사) — LLM 한 번(계획 JSON, 모양이 틀리면 까닭을 주고 한 번 더)
-     3 문턱(규칙: 판의 평가셋 문턱 표로 목표 정확도를 맞는 가장 낮은 문턱)
-     4 시험(판이 로드되어 있으면 LLM이 쓴 예시 입력을 로드한 판으로 예측해 길을 그린다, 언로드되어 있으면 건너뜀)
-     5 물어볼 것(규칙: 웹훅 주소 없음 · 값 없는 라벨 · 짐작한 표 + LLM의 물음) — 있으면 판은 '묻는 중'
+단계: 0 계획 · 1 버전 고르기 · 2 단계 짜기(모양 검사) — LLM 한 번(계획 JSON, 모양이 틀리면 까닭을 주고 한 번 더)
+     3 문턱(규칙: 버전의 평가셋 문턱 표로 목표 정확도를 맞는 가장 낮은 문턱)
+     4 시험(버전이 로드되어 있으면 LLM이 쓴 예시 입력을 로드한 버전으로 예측해 길을 그린다, 언로드되어 있으면 건너뜀)
+     5 물어볼 것(규칙: 웹훅 주소 없음 · 값 없는 라벨 · 짐작한 표 + LLM의 물음) — 있으면 버전은 '묻는 중'
      6 보고(LLM 한 번: 배포해도 되나 · 무엇을 하면 나아지나, 두 줄)
-고치기 · 답하기는 앞 판의 워크플로우와 요청 기록을 함께 주고 같은 길을 다시 돈다(바뀐 단계를 보고에 적는다).
-단계마다 커밋해 화면이 1초마다 읽는다. 실패하면 판을 같은 문장으로 실패로 두고 작업도 실패로 끝낸다.
+고치기 · 답하기는 앞 버전의 워크플로우와 요청 기록을 함께 주고 같은 길을 다시 돈다(바뀐 단계를 보고에 적는다).
+단계마다 커밋해 화면이 1초마다 읽는다. 실패하면 버전을 같은 문장으로 실패로 두고 작업도 실패로 끝낸다.
 """
 
 import json
@@ -30,20 +30,20 @@ from dent.system.models import ConnectionRole, Dataset, TrainedModel, TrainingSt
 PLAN_MAX_TOKENS = 2_000
 REPORT_MAX_TOKENS = 400
 
-# 판 후보를 이만큼만 LLM에 보인다(점수가 높은 것부터)
+# 버전 후보를 이만큼만 LLM에 보인다(점수가 높은 것부터)
 CANDIDATES_MAX = 20
 
 NO_LLM_MESSAGE = "LLM 연결이 없습니다. DENT의 설정 › 시스템 모델에서 LLM을 등록하세요."
 NO_CANDIDATE_MESSAGE = (
-    "쓸 수 있는 판이 없습니다 · DENT에서 학습한 판(파일 · 라벨 이름이 있는 판)이 필요합니다."
+    "쓸 수 있는 버전이 없습니다 · DENT에서 학습한 버전(파일 · 라벨 이름이 있는 버전)이 필요합니다."
 )
 BAD_PLAN_MESSAGE = "LLM이 정해진 모양의 워크플로우를 내지 못했습니다 · {detail}"
 
-PLAN_SYSTEM = """너는 DENT 스튜디오의 워크플로우 설계자다. 사람의 요청을 읽고, 판 후보 가운데 하나와 정해진 단계로 워크플로우를 JSON 하나로 짠다.
+PLAN_SYSTEM = """너는 DENT 스튜디오의 워크플로우 설계자다. 사람의 요청을 읽고, 버전 후보 가운데 하나와 정해진 단계로 워크플로우를 JSON 하나로 짠다.
 규칙:
-- 판은 후보 목록의 id만 고른다. 라벨이 요청의 분류 대상과 맞는 판을, 여럿이면 점수가 높은 판을 고른다.
+- 버전은 후보 목록의 id만 고른다. 라벨이 요청의 분류 대상과 맞는 버전을, 여럿이면 점수가 높은 버전을 고른다.
 - 단계는 입구(entry: api · file · schedule) · 다듬기(max_chars) · 분류 · 사람 확인(review, review_labels) · 바꾸기(map: 라벨 → 값 표) · 출구(outputs: response · webhook · file)뿐이다.
-- map.table의 열쇠는 고른 판의 라벨 이름 그대로 쓴다. 요청에 값이 없으면 라벨에 맞게 짐작하고 guessed를 true로 둔다.
+- map.table의 열쇠는 고른 버전의 라벨 이름 그대로 쓴다. 요청에 값이 없으면 라벨에 맞게 짐작하고 guessed를 true로 둔다.
 - 웹훅 주소 · 키처럼 요청과 답에 없는 값은 지어내지 않는다. url을 null로 두고 questions에 짧게 묻는다.
 - target_accuracy: 요청이 자동 처리의 정확도를 말하면 그 값(0.5~0.999), '거의 틀리지 않게'처럼 말하면 0.99, 말이 없으면 null.
 - examples: 이 워크플로우가 받을 법한 입력 문장 3개(서로 다른 라벨, 하나는 둘 사이에서 헷갈리는 것).
@@ -62,7 +62,7 @@ improve: '무엇을 하면 나아지나?'에 대한 답 한 문장(문턱으로 
 
 
 class Builder:
-    """판 하나를 만드는 한 번. 단계마다 판에 적고 커밋한다."""
+    """버전 하나를 만드는 한 번. 단계마다 버전에 적고 커밋한다."""
 
     def __init__(
         self,
@@ -136,19 +136,19 @@ class Builder:
         plan_row["say"].append({"q": "무엇을 만드나?", "a": plan.summary or plan.name})
         await self.done(plan_row)
 
-        pick_row = await self.step("model", "판 고르기")
+        pick_row = await self.step("model", "버전 고르기")
         candidate = next((item for item in candidates if item.id == plan.model_id), None)
         if candidate is None:
             candidate = candidates[0]
             pick_row["say"].append(
                 {
-                    "q": "어떤 판을 쓰나?",
-                    "a": f"{candidate.name} · LLM이 고른 판이 후보에 없어 점수가 가장 높은 판",
+                    "q": "어떤 버전을 쓰나?",
+                    "a": f"{candidate.name} · LLM이 고른 버전이 후보에 없어 점수가 가장 높은 버전",
                 }
             )
         else:
             pick_row["say"].append(
-                {"q": "어떤 판을 쓰나?", "a": f"{candidate.name} · {plan.model_why}".rstrip(" ·")}
+                {"q": "어떤 버전을 쓰나?", "a": f"{candidate.name} · {plan.model_why}".rstrip(" ·")}
             )
         await self.done(
             pick_row, facts=f"{candidate.base_model.split('/')[-1]} · F1 {candidate.score or 0:.3f}"
@@ -246,11 +246,11 @@ class Builder:
     async def test(
         self, built: dict[str, Any], candidate: spec_rules.Candidate, *, examples: list[str]
     ) -> dict[str, Any]:
-        """판이 로드되어 있으면 예시 입력을 로드한 판으로 예측해 길을 그린다. 언로드되어 있거나 예시가 없으면 건너뛴다."""
+        """버전이 로드되어 있으면 예시 입력을 로드한 버전으로 예측해 길을 그린다. 언로드되어 있거나 예시가 없으면 건너뛴다."""
         texts = [text.strip() for text in examples if text.strip()][: spec_rules.EXAMPLES_MAX]
         row = await self.step("test", "시험")
         if not candidate.loaded or not texts:
-            why = "판이 언로드됨 · 로드하면 시험" if not candidate.loaded else "예시 없음"
+            why = "버전이 언로드됨 · 로드하면 시험" if not candidate.loaded else "예시 없음"
             await self.done(row, facts=why, status="skipped")
             return {"skipped": why, "rows": []}
         try:
@@ -283,7 +283,7 @@ class Builder:
 
 
 async def list_candidates(db: AsyncSession) -> list[spec_rules.Candidate]:
-    """쓸 수 있는 판: 다 학습했고 파일과 라벨 이름이 있는 판(점수가 높은 것부터, 상한까지)."""
+    """쓸 수 있는 버전: 다 학습했고 파일과 라벨 이름이 있는 버전(점수가 높은 것부터, 상한까지)."""
     settings = get_settings()
     loaded = await serving.loaded_model_ids(db)
     rows = await db.execute(
@@ -317,7 +317,7 @@ async def list_candidates(db: AsyncSession) -> list[spec_rules.Candidate]:
 
 
 async def previous_version(db: AsyncSession, *, version: FlowVersion) -> FlowVersion | None:
-    """같은 워크플로우의 바로 앞 판 가운데 워크플로우가 있는 것(고치기 · 답하기의 바탕). 없으면 None."""
+    """같은 워크플로우의 바로 앞 버전 가운데 워크플로우가 있는 것(고치기 · 답하기의 바탕). 없으면 None."""
     return await db.scalar(
         select(FlowVersion)
         .where(
@@ -331,7 +331,7 @@ async def previous_version(db: AsyncSession, *, version: FlowVersion) -> FlowVer
 
 
 async def request_history(db: AsyncSession, *, version: FlowVersion) -> list[FlowVersion]:
-    """이 판 앞의 요청들(오래된 것부터)."""
+    """이 버전 앞의 요청들(오래된 것부터)."""
     return list(
         await db.scalars(
             select(FlowVersion)
@@ -348,8 +348,8 @@ def plan_prompt(
     previous: FlowVersion | None,
     history: list[FlowVersion],
 ) -> str:
-    """계획을 묻는 글: 요청 · 판 후보(라벨 · 점수 · 로드됨) · 지금 워크플로우 · 요청 기록 · 물었던 것."""
-    lines = ["판 후보:"]
+    """계획을 묻는 글: 요청 · 버전 후보(라벨 · 점수 · 로드됨) · 지금 워크플로우 · 요청 기록 · 물었던 것."""
+    lines = ["버전 후보:"]
     for item in candidates:
         state = "로드됨" if item.loaded else "언로드됨"
         score = f"{item.score:.3f}" if item.score is not None else "—"
@@ -375,13 +375,13 @@ def plan_prompt(
 
 
 def checks_of(built: dict[str, Any], candidate: spec_rules.Candidate) -> list[dict[str, Any]]:
-    """규칙 검사: 모양 · 판 파일 · 로드됨 · 표에 모든 라벨 · 웹훅 주소."""
+    """규칙 검사: 모양 · 체크포인트 · 로드됨 · 표에 모든 라벨 · 웹훅 주소."""
     steps = {step["key"]: step for step in built["steps"]}
     checks = [
         {"name": f"모양 · 단계 {len(built['steps'])}", "ok": True},
-        {"name": "판 파일 있음", "ok": True},
+        {"name": "체크포인트 있음", "ok": True},
         {
-            "name": "판 로드됨" if candidate.loaded else "판 언로드됨 · 시험 못 함",
+            "name": "버전 로드됨" if candidate.loaded else "버전 언로드됨 · 시험 못 함",
             "ok": candidate.loaded,
         },
     ]
@@ -406,7 +406,7 @@ def report_facts(built: dict[str, Any], report: dict[str, Any]) -> dict[str, Any
     chosen = next((row for row in report["thresholds"] if row["th"] == report["threshold"]), None)
     return {
         "워크플로우": built["name"],
-        "판": built["model"]["name"],
+        "버전": built["model"]["name"],
         "목표 자동 정확도": report["target"],
         "문턱": report["threshold"],
         "평가셋에서 문턱의 자동 몫 · 자동 정확도": chosen,

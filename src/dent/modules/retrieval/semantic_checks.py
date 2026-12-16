@@ -9,7 +9,7 @@
   질의가 하나도 없는 무리는 질의 만들기가 채울 곳이다.
 - 근접 중복: 이웃 NEAR_NEIGHBORS개 가운데 코사인 ≥ NEAR_DUPLICATE_SIMILARITY인 쌍. 질의 · 문서 모두 모든 쌍을 남긴다.
   문서 쌍은 거짓 오답의 원인이다.
-- 기준 검색 점수: 학습에 쓰는 질의 전부의 Recall@10 · MRR@10 (train · valid · test로 나누지 않는다).
+- 기준 검색 점수: 학습에 쓰는 질의 전부의 Recall@10 · MRR@10 (학습 · 평가 질의 모두).
 - 제안 후보: 거짓 오답(오답인데 정답 유사도의 margin배 넘게 가까움) · 빠진 정답(판정 없는 상위 문서) ·
   정답 의심(정답인데 SUSPECT_RANK_FROM위 밖). 판정 모델에 물을 순서대로 놓는다.
 """
@@ -28,7 +28,7 @@ RANKING_TOP_K = 10
 # 한 번에 유사도를 계산하는 질의 수. 256 × 문서 20만 × 4바이트 ≈ 200MB를 넘지 않게 한다.
 RANKING_BLOCK_ROWS = 256
 
-# 주제 무리 수와 씨앗 값 (같은 데이터면 같은 무리)
+# 주제 무리 수와 랜덤 시드 (같은 데이터면 같은 무리)
 TOPIC_CLUSTERS = 8
 TOPIC_RANDOM_STATE = 42
 TOPIC_N_INIT = 4

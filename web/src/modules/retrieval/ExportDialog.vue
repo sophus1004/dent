@@ -2,7 +2,8 @@
   내보내기 창 (R-09, 흐름의 끝). 상단 바 [내보내기]로 연다. 심각이 남았으면 서버가 409와 까닭을 준다.
     파일 모양    학습 · jsonl(bge-m3 FlagEmbedding: query · pos · neg, 오답 풀 전체) · 학습 · 표(sentence-transformers:
                  anchor · positive · negative_1…) · 평가 · BEIR(zip: corpus · queries · qrels) · 색인 · 코퍼스(zip: 학습 글 ·
-                 rules.json, 운영 색인이 같은 글을 쓰게). 여럿 고를 수 있다.
+                 세 층 칸 origin · order · same_body · attributes · origins.jsonl · rules.json, 운영 색인이 같은 글 · 원문을 쓰게).
+                 여럿 고를 수 있다.
                  나누지 않는다: 학습에 쓰는 질의(학습 제외 · 휴지통 뺌)를 모든 파일에 넣는다(BEIR은 qrels 하나).
     넣을 출처    원본 · 찾기 · 합성 · 도우미 · 사람 (판정 수)
     오답         표 칸 수 n · jsonl은 풀 전체 · 모자란 질의 · 평균
@@ -25,24 +26,43 @@ import { errorMessage } from '@/system/http'
 import { remainingText } from '@/system/jobs'
 import type { ExportRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
+import ExportPurpose from '@/system/exports/ExportPurpose.vue'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/system/ui/dialog'
 import { Input } from '@/system/ui/input'
 
 import { createExport, previewExport } from '@/modules/retrieval/api'
 import { checkWords } from '@/modules/retrieval/diagnosis/checks'
-import type { DatasetRead, ExportCreate, ExportFormat, ExportPreviewRead, JudgmentSource } from '@/modules/retrieval/types'
+import type {
+  DatasetRead,
+  ExportCreate,
+  ExportFormat,
+  ExportPreviewRead,
+  JudgmentSource,
+} from '@/modules/retrieval/types'
 
 const props = defineProps<{
   dataset: DatasetRead
+  preferredFormat?: 'corpus' | 'beir' | null
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
+
+const PURPOSES: { name: string; formats: ExportFormat[] }[] = [
+  { name: '검색 모델 학습', formats: ['train_jsonl'] },
+  { name: '검색 성능 평가', formats: ['beir'] },
+  { name: '문서 색인', formats: ['corpus'] },
+]
 
 const FORMATS: { key: ExportFormat; name: string; columns: string[]; note: string }[] = [
   { key: 'train_jsonl', name: '학습 · jsonl', columns: ['query', 'pos', 'neg'], note: 'bge-m3 · FlagEmbedding' },
   { key: 'train_table', name: '학습 · 표', columns: ['anchor', 'positive', 'negative'], note: 'sentence-transformers' },
   { key: 'beir', name: '평가 · BEIR', columns: ['corpus', 'queries', 'qrels'], note: 'zip · 질의 전부' },
-  { key: 'corpus', name: '색인 · 코퍼스', columns: ['text', 'rules'], note: 'zip · 운영 색인' },
+  {
+    key: 'corpus',
+    name: '색인 · 코퍼스',
+    columns: ['text', 'origin', 'same_body', 'rules'],
+    note: 'zip · 운영 색인 · 원문',
+  },
 ]
 
 const SOURCES: { key: JudgmentSource; name: string }[] = [
@@ -57,7 +77,7 @@ const SOURCES: { key: JudgmentSource; name: string }[] = [
 const PREVIEW_DELAY_MS = 300
 
 const choice = reactive<ExportCreate>({
-  formats: ['train_jsonl', 'beir'],
+  formats: ['train_jsonl'],
   sources: SOURCES.map((source) => source.key),
   negatives: 7,
   teacher_scores: true,
@@ -70,15 +90,27 @@ const creating = ref(false)
 const createError = ref<string | null>(null)
 // 만든(만드는 중인) 내보내기들. 비어 있으면 고르는 화면
 const made = ref<ExportRead[]>([])
+let previewVersion = 0
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 
 const blocked = computed(() => preview.value?.blocked ?? [])
 // 코퍼스만 고르면 남은 심각과 상관없이 만든다(학습 · 평가 파일이 아니다).
 const isCorpusOnly = computed(() => choice.formats.length > 0 && choice.formats.every((format) => format === 'corpus'))
+const hasTraining = computed(() =>
+  choice.formats.some((format) => format === 'train_jsonl' || format === 'train_table'),
+)
+// 문서만 내보내는 경우 판정 출처가 필요하지 않으며, 교사 점수는 학습 파일에만 사용한다.
+const requestOptions = computed(() => ({
+  ...choice,
+  sources: isCorpusOnly.value ? SOURCES.map(({ key }) => key) : choice.sources,
+  teacher_scores: hasTraining.value && choice.teacher_scores,
+  negatives: hasTraining.value ? choice.negatives : 7,
+}))
 const canCreate = computed(
   () =>
     choice.formats.length > 0 &&
-    choice.sources.length > 0 &&
+    requestOptions.value.sources.length > 0 &&
+    !!preview.value &&
     !creating.value &&
     (blocked.value.length === 0 || isCorpusOnly.value),
 )
@@ -89,6 +121,8 @@ watch(open, (isOpen) => {
   made.value = []
   void showActive()
   createError.value = null
+  if (props.preferredFormat) choice.formats = [props.preferredFormat]
+  else if (!props.dataset.query_count && props.dataset.document_count) choice.formats = ['corpus']
   choice.negatives = props.dataset.settings?.negatives ?? 7
   schedulePreview()
 })
@@ -103,17 +137,20 @@ function toggle<T>(list: T[], value: T): void {
 
 function schedulePreview(): void {
   if (!open.value) return
+  const version = ++previewVersion
+  preview.value = null
+  previewError.value = null
   clearTimeout(previewTimer)
-  previewTimer = setTimeout(loadPreview, PREVIEW_DELAY_MS)
+  previewTimer = setTimeout(() => void loadPreview(version), PREVIEW_DELAY_MS)
 }
 
-async function loadPreview(): Promise<void> {
-  if (!choice.formats.length || !choice.sources.length) return
+async function loadPreview(version: number): Promise<void> {
+  if (!choice.formats.length || !requestOptions.value.sources.length) return
   try {
-    preview.value = await previewExport(props.dataset.id, { ...choice })
-    previewError.value = null
+    const result = await previewExport(props.dataset.id, requestOptions.value)
+    if (version === previewVersion) preview.value = result
   } catch (error) {
-    previewError.value = errorMessage(error)
+    if (version === previewVersion) previewError.value = errorMessage(error)
   }
 }
 
@@ -127,7 +164,7 @@ async function create(): Promise<void> {
   creating.value = true
   createError.value = null
   try {
-    made.value = await createExport(props.dataset.id, { ...choice })
+    made.value = await createExport(props.dataset.id, requestOptions.value)
   } catch (error) {
     createError.value = errorMessage(error)
   } finally {
@@ -151,43 +188,66 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
     >
       <DialogHeader class="flex-row items-center gap-2 border-b px-[18px] py-3.5 pr-12 text-left">
         <Download class="size-4 text-muted-foreground" />
-        <DialogTitle class="text-title font-semibold">내보내기</DialogTitle>
+        <DialogTitle class="text-[19px] font-bold">내보내기</DialogTitle>
         <span class="truncate text-ui text-muted-foreground">{{ dataset.name }}</span>
         <DialogDescription class="sr-only">학습 · 평가 파일 만들기</DialogDescription>
       </DialogHeader>
 
       <template v-if="!made.length">
-        <div :class="ROW">
-          <span :class="LABEL">파일 모양</span>
-          <div class="grid gap-2 sm:grid-cols-4">
-            <button
-              v-for="format in FORMATS"
-              :key="format.key"
-              type="button"
-              class="grid gap-1.5 rounded-[10px] border p-2.5 text-left text-ui transition-shadow"
-              :class="choice.formats.includes(format.key) ? 'border-primary shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)]' : 'hover:border-border-strong'"
-              :aria-pressed="choice.formats.includes(format.key)"
-              :data-format="format.key"
-              @click="toggle(choice.formats, format.key)"
-            >
-              <span class="flex items-center gap-1.5 font-[650]">
-                <span
-                  class="grid size-[15px] place-items-center rounded-[4px]"
-                  :class="choice.formats.includes(format.key) ? 'bg-primary text-primary-foreground' : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'"
-                >
-                  <Check v-if="choice.formats.includes(format.key)" class="size-[11px]" :stroke-width="3" />
+        <ExportPurpose v-model="choice.formats" :presets="PURPOSES">
+          <div :class="ROW">
+            <span :class="LABEL">파일 모양</span>
+            <div class="grid gap-2 sm:grid-cols-4">
+              <button
+                v-for="format in FORMATS"
+                :key="format.key"
+                type="button"
+                class="grid gap-1.5 rounded-[10px] border p-2.5 text-left text-ui transition-shadow"
+                :class="
+                  choice.formats.includes(format.key)
+                    ? 'border-primary shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)]'
+                    : 'hover:border-border-strong'
+                "
+                :aria-pressed="choice.formats.includes(format.key)"
+                :data-format="format.key"
+                @click="toggle(choice.formats, format.key)"
+              >
+                <span class="flex items-center gap-1.5 font-[650]">
+                  <span
+                    class="grid size-[15px] place-items-center rounded-[4px]"
+                    :class="
+                      choice.formats.includes(format.key)
+                        ? 'bg-primary text-primary-foreground'
+                        : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'
+                    "
+                  >
+                    <Check v-if="choice.formats.includes(format.key)" class="size-[11px]" :stroke-width="3" />
+                  </span>
+                  {{ format.name }}
                 </span>
-                {{ format.name }}
-              </span>
-              <span class="flex flex-wrap gap-1">
-                <span v-for="column in format.columns" :key="column" class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">{{ column }}</span>
-              </span>
-              <span class="text-meta text-muted-foreground">{{ format.note }}</span>
-            </button>
+                <span class="flex flex-wrap gap-1">
+                  <span
+                    v-for="column in format.columns"
+                    :key="column"
+                    class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground"
+                    >{{ column }}</span
+                  >
+                </span>
+                <span class="text-meta text-muted-foreground">{{ format.note }}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        </ExportPurpose>
+        <p class="border-b px-5 py-3 text-ui text-muted-foreground" aria-live="polite">
+          선택한 파일
+          <b class="ml-2 font-semibold text-foreground">{{
+            FORMATS.filter((f) => choice.formats.includes(f.key))
+              .map((f) => f.name)
+              .join(' / ') || '없음'
+          }}</b>
+        </p>
 
-        <div :class="ROW">
+        <div v-if="!isCorpusOnly" :class="ROW">
           <span :class="LABEL">넣을 출처</span>
           <span class="flex flex-wrap items-center gap-1.5">
             <button
@@ -201,7 +261,11 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
             >
               <span
                 class="grid size-3.5 place-items-center rounded-[4px]"
-                :class="choice.sources.includes(source.key) ? 'bg-primary text-primary-foreground' : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'"
+                :class="
+                  choice.sources.includes(source.key)
+                    ? 'bg-primary text-primary-foreground'
+                    : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'
+                "
               >
                 <Check v-if="choice.sources.includes(source.key)" class="size-2.5" :stroke-width="3" />
               </span>
@@ -210,11 +274,18 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
           </span>
         </div>
 
-        <div :class="ROW">
+        <div v-if="hasTraining" :class="ROW">
           <span :class="LABEL">오답</span>
           <span class="flex flex-wrap items-center gap-2 text-ui">
             표 칸
-            <Input v-model.number="choice.negatives" type="number" min="1" max="50" class="h-7 w-16" data-field="export-negatives" />
+            <Input
+              v-model.number="choice.negatives"
+              type="number"
+              min="1"
+              max="50"
+              class="h-7 w-16"
+              data-field="export-negatives"
+            />
             <span class="text-muted-foreground">· jsonl 풀 전체</span>
             <span v-if="preview" class="text-muted-foreground">
               · 모자란 질의 {{ fmt(preview.lacking) }} · 평균 {{ preview.average_negatives.toFixed(1) }}
@@ -222,10 +293,15 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
           </span>
         </div>
 
-        <div :class="ROW">
+        <div v-if="hasTraining" :class="ROW">
           <span :class="LABEL">교사 점수</span>
           <label class="flex cursor-pointer items-center gap-2 pt-1 text-ui">
-            <input v-model="choice.teacher_scores" type="checkbox" class="size-4 accent-[var(--primary)]" data-field="teacher-scores" />
+            <input
+              v-model="choice.teacher_scores"
+              type="checkbox"
+              class="size-4 accent-[var(--primary)]"
+              data-field="teacher-scores"
+            />
             판정 모델 점수 넣기 · 로짓
             <span class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">pos_scores</span>
             <span class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">neg_scores</span>
@@ -241,7 +317,12 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
         <div v-if="choice.formats.includes('train_table')" :class="ROW">
           <span :class="LABEL">출처 · 묶음 칸</span>
           <label class="flex cursor-pointer flex-wrap items-center gap-2 pt-1 text-ui">
-            <input v-model="choice.source_column" type="checkbox" class="size-4 accent-[var(--primary)]" data-field="source-column" />
+            <input
+              v-model="choice.source_column"
+              type="checkbox"
+              class="size-4 accent-[var(--primary)]"
+              data-field="source-column"
+            />
             학습 표에 넣기
             <span class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">source</span>
             <span class="rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">group</span>
@@ -252,27 +333,37 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
         <div v-if="choice.formats.includes('beir')" :class="ROW">
           <span :class="LABEL">평가 정답</span>
           <label class="flex cursor-pointer items-center gap-2 pt-1 text-ui">
-            <input v-model="choice.qrels_groups" type="checkbox" class="size-4 accent-[var(--primary)]" data-field="qrels-groups" />
+            <input
+              v-model="choice.qrels_groups"
+              type="checkbox"
+              class="size-4 accent-[var(--primary)]"
+              data-field="qrels-groups"
+            />
             중복 묶음도 정답
             <span class="text-muted-foreground">· 같은 본문 · 근접 중복</span>
           </label>
         </div>
 
-        <div :class="ROW">
-          <span :class="LABEL">한 줄</span>
+        <div v-if="preview?.line" :class="ROW">
+          <span :class="LABEL">예시 한 줄</span>
           <pre
             class="max-h-40 overflow-auto rounded-lg bg-[color-mix(in_oklab,var(--muted)_70%,var(--card))] px-3 py-2 font-mono text-[11.5px] leading-[1.55] break-all whitespace-pre-wrap"
             data-export-line
-          >{{ preview?.line ?? '—' }}</pre>
+            >{{ preview?.line ?? '—' }}</pre
+          >
         </div>
 
         <div :class="ROW">
           <span :class="LABEL">파일</span>
           <div class="grid gap-2 sm:grid-cols-2">
-            <div v-for="file in preview?.files ?? []" :key="file.file_name" class="grid gap-0.5 rounded-[10px] border px-3 py-2">
+            <div
+              v-for="file in preview?.files ?? []"
+              :key="file.file_name"
+              class="grid gap-0.5 rounded-[10px] border px-3 py-2"
+            >
               <b class="truncate text-ui font-semibold">{{ file.file_name }}</b>
               <span class="text-meta text-muted-foreground">
-                <template v-if="file.format === 'corpus'">문서 {{ fmt(file.documents) }} · 규칙</template>
+                <template v-if="file.format === 'corpus'">문서 {{ fmt(file.documents) }} · 원문 · 규칙</template>
                 <template v-else>
                   질의 {{ fmt(file.queries) }} · 정답 {{ fmt(file.positives) }}
                   <template v-if="file.format === 'beir'"> · 문서 {{ fmt(file.documents) }}</template>
@@ -284,7 +375,7 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
           </div>
         </div>
 
-        <div v-if="blocked.length" :class="ROW" data-export-blocked>
+        <div v-if="blocked.length && !isCorpusOnly" :class="ROW" data-export-blocked>
           <span :class="LABEL">잠김</span>
           <span class="flex flex-wrap items-center gap-1.5 pt-0.5 text-ui">
             <span
@@ -298,7 +389,7 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
           </span>
         </div>
 
-        <div v-if="warnings.length" :class="ROW">
+        <div v-if="warnings.length && !isCorpusOnly" :class="ROW">
           <span :class="LABEL">남은 주의</span>
           <span class="flex flex-wrap items-center gap-1.5 pt-0.5 text-ui">
             <span
@@ -312,7 +403,11 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
           </span>
         </div>
 
-        <div v-if="previewError || createError" class="flex items-start gap-2 border-b px-[18px] py-3 text-ui" role="alert">
+        <div
+          v-if="previewError || createError"
+          class="flex items-start gap-2 border-b px-[18px] py-3 text-ui"
+          role="alert"
+        >
           <TriangleAlert class="mt-0.5 size-4 shrink-0 text-danger" />
           <span class="font-semibold text-danger-ink">실패</span>
           <span class="text-muted-foreground">{{ createError ?? previewError }}</span>
@@ -331,7 +426,9 @@ const LABEL = 'pt-1 text-ui font-semibold text-muted-foreground'
         <ExportFiles :items="made" />
         <div class="flex items-center gap-2 border-t px-[18px] py-3">
           <span class="text-meta text-muted-foreground">7일 보관</span>
-          <Button type="button" variant="quiet" class="ml-auto" data-action="export-again" @click="made = []">다른 파일 만들기</Button>
+          <Button type="button" variant="quiet" class="ml-auto" data-action="export-again" @click="made = []"
+            >다른 파일 만들기</Button
+          >
           <Button type="button" variant="outline" @click="open = false">닫기</Button>
         </div>
       </template>

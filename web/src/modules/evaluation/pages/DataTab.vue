@@ -235,7 +235,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   <div ref="tabRoot" class="px-6 py-5 xl:px-8">
     <DataToolbar ref="toolbar" :filters="current" :dataset="dataset" @change="changeFilters" />
 
-    <div ref="card" class="card mt-3 overflow-clip">
+    <div ref="card" class="card data-results mt-3 overflow-clip">
       <div class="flex h-11 items-center gap-2 border-b px-4">
         <Skeleton v-if="!result && !loadError" class="h-5 w-24" />
         <template v-else-if="result">

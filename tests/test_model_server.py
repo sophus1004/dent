@@ -457,11 +457,11 @@ async def test_embedding_app_pushes_back_with_retry_after_when_backlog_is_full(m
     assert second.headers["Retry-After"] == "1"
 
 
-# ---------- 학습한 판 ----------
+# ---------- 학습한 버전 ----------
 
 
 class _FakeClassifier:
-    """가짜 분류 판: 문장마다 같은 logit · 확률을 낸다(torch 없이)."""
+    """가짜 분류 버전: 문장마다 같은 logit · 확률을 낸다(torch 없이)."""
 
     def __init__(self, folder: Path, device: str, max_len: int) -> None:
         self.folder, self.device, self.max_len = folder, device, max_len
@@ -536,3 +536,65 @@ def test_prepare_trained_fails_when_packages_are_missing(
             resolve_device=_cpu,
             load=_FakeClassifier,
         )
+
+
+class _FakeEmbedder:
+    """가짜 검색 임베딩 버전: 질의마다 같은 위 문서들을 낸다(torch 없이)."""
+
+    def __init__(self, folder: Path, device: str, kind: dict[str, Any]) -> None:
+        self.folder, self.device, self.kind = folder, device, kind
+
+    def memory_bytes(self) -> int | None:
+        return 2_000
+
+    def search(self, texts: list[str], top: int) -> dict[str, Any]:
+        hits = [[101, 0.91], [102, 0.55], [103, 0.40]][:top]
+        rows = [{"tokens": 5, "cut": 0, "hits": hits} for _ in texts]
+        return {"rows": rows, "ms": 4.0, "max_len": 32, "documents": 3}
+
+
+def test_prepare_trained_serves_search_for_an_embedding_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 준비: 폴더의 모양 파일이 검색 임베딩이라고 말한다
+    monkeypatch.setattr(embedded_models, "missing_packages", lambda _models: [])
+    (tmp_path / model_server.VERSION_FILE).write_text(
+        '{"task": "embedding", "pooling": "cls", "query_max_len": 32}', encoding="utf-8"
+    )
+    state = ModelState(model_server.TrainedServed(key="질의와 오답 #1"))
+
+    def prepare(current: ModelState) -> Any:
+        return model_server.prepare_trained(
+            current,
+            folder=tmp_path,
+            device="cpu",
+            max_len=32,
+            resolve_device=_cpu,
+            load=_FakeClassifier,
+            load_embedder=_FakeEmbedder,
+        )
+
+    app = ModelApp(state, prepare=prepare)
+    _run_prepare(app)
+
+    # 실행
+    async def run() -> tuple[httpx.Response, httpx.Response, httpx.Response]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://model.test") as client:
+            health = await client.get("/health")
+            answer = await client.post("/v1/search", json={"texts": ["덕수궁"], "top": 2})
+            too_many = await client.post("/v1/search", json={"texts": ["가"], "top": 1000})
+            return health, answer, too_many
+
+    health, answer, too_many = asyncio.run(run())
+
+    # 확인: 분류 대신 검색 앱 · 위 top개 · 범위 밖은 422
+    assert health.json()["memory_bytes"] == 2_000
+    assert answer.json()["rows"][0]["hits"] == [[101, 0.91], [102, 0.55]]
+    assert answer.json()["documents"] == 3
+    assert too_many.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+def test_version_kind_is_empty_for_a_classification_folder(tmp_path: Path):
+    # 실행 · 확인: 모양 파일이 없으면 분류 버전
+    assert model_server.version_kind(tmp_path) == {}

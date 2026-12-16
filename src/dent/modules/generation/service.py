@@ -39,7 +39,7 @@ ANALYZING_MESSAGE = "뜻 분석을 만드는 중입니다. 끝나거나 멈춘 �
 # 흐름의 입구 단계: 지시만 → 1(지시, 응답 만들기 앞) · 지시 · 응답 → 2(응답) · 선호 쌍 → 3(선호)
 ENTRY_PROMPTS, ENTRY_ANSWERS, ENTRY_PAIRS = 1, 2, 3
 
-# 대화 상태 조건. 휴지통 밖이면 학습에 쓴다(첫 판에는 따로 '학습 제외'를 두지 않는다).
+# 대화 상태 조건. 휴지통 밖이면 학습에 쓴다(첫 버전에는 따로 '학습 제외'를 두지 않는다).
 IS_ACTIVE = Prompt.trashed_at.is_(None)
 IS_TRASHED = Prompt.trashed_at.is_not(None)
 

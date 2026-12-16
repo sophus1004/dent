@@ -1,6 +1,6 @@
 // 스튜디오 API(/api/v1/studio)의 모양. 이름은 백엔드(src/dent/studio/schemas.py)와 같다.
 
-// 판의 상태: 짜는 중 · 답 기다림 · 다 짬(초안) · 실패
+// 버전의 상태: 짜는 중 · 답 기다림 · 다 짬(초안) · 실패
 export type FlowStatus = 'building' | 'asking' | 'ready' | 'failed'
 
 // 요청 종류: 새로 · 고치기 · 답
@@ -19,7 +19,7 @@ export interface FlowStep {
   url?: string | null
 }
 
-// 워크플로우(spec): 이름 · 한 줄 계획 · 쓰는 판 · 단계
+// 워크플로우(spec): 이름 · 한 줄 계획 · 쓰는 버전 · 단계
 export interface FlowSpec {
   name?: string
   summary?: string
@@ -41,7 +41,7 @@ export interface FlowSay {
   a: string
 }
 
-// 만드는 단계 줄(계획 · 판 고르기 · 단계 짜기 · 문턱 · 시험 · 물어볼 것 · 보고)
+// 만드는 단계 줄(계획 · 버전 고르기 · 단계 짜기 · 문턱 · 시험 · 물어볼 것 · 보고)
 export interface FlowBuildStep {
   key: string
   title: string
@@ -97,7 +97,7 @@ export interface FlowVersionRead {
   finished_at: string | null
 }
 
-// LLM에 보이는 판 후보(파일 · 라벨 이름이 있는 다 학습한 판)
+// LLM에 보이는 버전 후보(파일 · 라벨 이름이 있는 다 학습한 버전)
 export interface CandidateRead {
   id: number
   dataset_id: number

@@ -173,19 +173,22 @@ const ROW = 'grid grid-cols-[120px_minmax(0,1fr)] items-center gap-x-4 gap-y-1'
 
         <div class="border-t pt-3.5" />
         <div :class="ROW">
-          <span class="font-[550]">오답 수</span>
+          <span class="font-[550]">오답 진단 기준</span>
           <span class="flex items-center gap-2">
             질의마다 <Input v-model.number="form.negatives" type="number" min="1" max="50" class="w-20" data-field="negatives" />
-            <span class="text-muted-foreground">group {{ form.negatives + 1 }}</span>
+            <span class="text-muted-foreground">개 미만이면 부족으로 표시</span>
           </span>
         </div>
         <div :class="ROW">
-          <span class="font-[550]">오답 풀</span>
+          <span class="font-[550]">오답 후보 수</span>
           <span class="flex items-center gap-2">
             질의마다 <Input v-model.number="form.negative_pool" type="number" min="1" max="100" class="w-20" data-field="negative-pool" />
-            <span class="text-muted-foreground">jsonl 전체 · 학습기가 {{ form.negatives }}개씩</span>
+            <span class="text-muted-foreground">개까지 수집 · 실제 사용량은 학습 계획에서 설정</span>
           </span>
         </div>
+        <p v-if="Number(form.negative_pool) < Number(form.negatives)" class="text-warning-ink">
+          후보 수가 진단 기준보다 적어 질문당 {{ form.negatives }}개까지 찾습니다.
+        </p>
         <div :class="ROW">
           <span class="font-[550]">찾을 순위</span>
           <span class="flex items-center gap-2">

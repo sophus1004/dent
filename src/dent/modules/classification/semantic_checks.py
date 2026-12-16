@@ -84,7 +84,7 @@ CROSS_VALIDATION_FOLDS = 5
 CLASSIFIER_C = 4.0
 CLASSIFIER_MAX_ITER = 1_000
 
-# 같은 데이터면 같은 결과가 나오게 고정하는 씨앗 값 (교차 검증 나누기 · KMeans)
+# 같은 데이터면 같은 결과가 나오게 고정하는 랜덤 시드 (교차 검증 나누기 · KMeans)
 RANDOM_STATE = 42
 
 # 오라벨 의심 등급: 대기 수 ÷ 분석한 문장 수가 1% 미만이면 통과, 3% 미만이면 주의, 그 위는 심각.
@@ -107,7 +107,6 @@ DECISION_MODEL_INSTRUCTIONS = "문장에 맞는 라벨"
 DECISION_MODEL_JUDGED = "judged"
 DECISION_MODEL_NOT_CONNECTED = "not_connected"
 DECISION_MODEL_FAILED = "failed"
-DECISION_MODEL_CANCELED = "canceled"
 
 NO_ANALYSIS_MESSAGE = "뜻 분석이 없습니다. 먼저 만들어 주세요."
 SUSPECT_NOT_FOUND_MESSAGE = "오라벨 의심을 찾을 수 없습니다."

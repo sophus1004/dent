@@ -1,7 +1,7 @@
 """질의 만들기 테스트: 질문형 몫에 맞춘 후보 설정 · 청크마다 N개 · 모자란 청크만 한 번 더 만들기 ·
 질의를 만들 문서(입구와 상관없이 더한 문서 · 나눈 지문의 답 없는 청크, 원본 오답은 빼기) · 못 만든 청크는 질의 안 만듦.
 
-LLM은 청크마다 '만들 것 k개'를 읽어 답하는 가짜다. 첫 판(k = 2N)에는 살아남는 질의를 good개만 주고
+LLM은 청크마다 '만들 것 k개'를 읽어 답하는 가짜다. 첫 버전(k = 2N)에는 살아남는 질의를 good개만 주고
 나머지는 모양 거르기에 걸리는 짧은 글을 준다. 한 번 더(k < 2N)에는 retry_good개를 준다.
 임베딩 · 판정 모델은 연결하지 않는다(거르기는 규칙만).
 """
@@ -34,7 +34,7 @@ DOCS = [
 
 
 def question_llm(*, good: int, retry_good: int) -> httpx.MockTransport:
-    """청크마다 '만들 것 k개'를 읽는 가짜 LLM. 첫 판은 good개만 살아남고, 한 번 더에는 retry_good개."""
+    """청크마다 '만들 것 k개'를 읽는 가짜 LLM. 첫 버전은 good개만 살아남고, 한 번 더에는 retry_good개."""
     asked: list[dict[int, int]] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
@@ -184,7 +184,7 @@ async def test_generate_asks_twice_as_many_candidates_as_queries_per_chunk(clien
 
 
 async def test_generate_retries_only_short_chunks_for_the_missing_count(client, db_session):
-    # 준비: 첫 판에는 청크마다 둘만 살아남는다(청크마다 3개를 남기고 싶다).
+    # 준비: 첫 버전에는 청크마다 둘만 살아남는다(청크마다 3개를 남기고 싶다).
     dataset_id = await _documents_dataset(db_session)
     await client.patch(f"{API}/datasets/{dataset_id}/settings", json={"queries_per_chunk": 3})
     transport = question_llm(good=2, retry_good=2)
@@ -269,7 +269,7 @@ async def test_unanswered_chunks_need_queries_after_splitting_passage(db_session
 
 
 async def test_generate_marks_chunks_without_any_query_as_skip(client, db_session):
-    # 준비: 두 판 모두 살아남는 질의가 없다.
+    # 준비: 두 버전 모두 살아남는 질의가 없다.
     dataset_id = await _documents_dataset(db_session)
     documents = await generation.target_documents(db_session, dataset_id=dataset_id)
 

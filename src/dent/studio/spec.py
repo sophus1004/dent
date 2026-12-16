@@ -1,7 +1,7 @@
 """워크플로우의 모양과 규칙: LLM이 낸 계획(JSON)을 검사해 워크플로우(spec)로 만들고, 문턱 · 물을 것 · 시험 길을 규칙으로 정한다.
 
 LLM은 정해진 단계 종류 안에서만 고른다(입구 · 다듬기 · 분류 · 갈림 · 바꾸기 · 사람 확인 · 출구).
-지어낼 수 없는 값(웹훅 주소)은 비우고 물을 것에 넣는다. 문턱은 LLM이 고르지 않고 판의 평가셋 문턱 표로 정한다
+지어낼 수 없는 값(웹훅 주소)은 비우고 물을 것에 넣는다. 문턱은 LLM이 고르지 않고 버전의 평가셋 문턱 표로 정한다
 (목표 자동 정확도를 맞는 가장 낮은 문턱). 그림은 단계 열쇠로 그린다: in → clean → cls → gate → (map → out | review → out2).
 """
 
@@ -36,8 +36,6 @@ OUTPUT_TITLES = {"response": "응답", "webhook": "웹훅", "file": "파일로"}
 ASK_WEBHOOK = "webhook_url"
 ASK_MAP_MISSING = "map_missing"
 ASK_MAP_CHECK = "map_check"
-
-PLAN_INVALID_MESSAGE = "LLM이 낸 워크플로우가 정해진 모양이 아닙니다 · {detail}"
 
 
 class PlanMap(BaseModel):
@@ -80,7 +78,7 @@ class Plan(BaseModel):
     name: str = Field(min_length=1, max_length=NAME_MAX_LENGTH)
     summary: str = Field(default="", max_length=SHORT_MAX_LENGTH)
 
-    # 쓸 판(후보의 id) · 고른 까닭
+    # 쓸 버전(후보의 id) · 고른 까닭
     model_id: int
     model_why: str = Field(default="", max_length=SHORT_MAX_LENGTH)
 
@@ -105,9 +103,9 @@ class Plan(BaseModel):
 
 @dataclass(frozen=True)
 class Candidate:
-    """쓸 수 있는 판 하나(파일이 있고 라벨 이름이 있는 다 학습한 판)."""
+    """쓸 수 있는 버전 하나(파일이 있고 라벨 이름이 있는 다 학습한 버전)."""
 
-    # 판 기록 번호 · 데이터셋 · 판 번호 · 화면 이름 · 베이스 모델 · 점수 · 라벨 이름 · 평가셋 문턱 표 · 평가셋 수 · 로드됐는지
+    # 버전 기록 번호 · 데이터셋 · 버전 번호 · 화면 이름 · 베이스 모델 · 점수 · 라벨 이름 · 평가셋 문턱 표 · 평가셋 수 · 로드됐는지
     id: int
     dataset_id: int
     number: int
@@ -159,7 +157,7 @@ def pick_threshold(rows: list[dict[str, Any]], target: float) -> float:
 def build_spec(
     plan: Plan, candidate: Candidate, *, threshold: float, target: float
 ) -> dict[str, Any]:
-    """계획 · 판 · 문턱으로 워크플로우를 만든다(단계 열쇠는 그림의 자리)."""
+    """계획 · 버전 · 문턱으로 워크플로우를 만든다(단계 열쇠는 그림의 자리)."""
     rows = threshold_rows(candidate)
     chosen = next((row for row in rows if row["th"] == threshold), None)
     labels = set(candidate.labels)
@@ -187,7 +185,7 @@ def build_spec(
             "key": "cls",
             "kind": "classify",
             "title": candidate.name,
-            "facts": f"{candidate.base_model.split('/')[-1]} · F1 {candidate.score or 0:.3f} · 판 고정",
+            "facts": f"{candidate.base_model.split('/')[-1]} · F1 {candidate.score or 0:.3f} · 버전 고정",
             "model_id": candidate.id,
         },
     ]

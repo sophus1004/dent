@@ -13,8 +13,8 @@ defineProps<{
 </script>
 
 <template>
-  <header class="sticky top-0 z-30 flex h-[52px] shrink-0 items-center gap-3 border-b bg-background px-6">
-    <nav class="flex min-w-0 items-center gap-1.5 text-ui text-muted-foreground" aria-label="현재 위치">
+  <header class="sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b bg-background px-4 py-2 md:px-6">
+    <nav class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto max-sm:basis-full text-ui text-muted-foreground" aria-label="현재 위치">
       <template v-for="(crumb, index) in crumbs" :key="index">
         <ChevronRight v-if="index > 0" class="size-3.5 shrink-0 text-subtle-foreground" />
         <RouterLink
@@ -33,7 +33,7 @@ defineProps<{
         </span>
       </template>
     </nav>
-    <div class="ml-auto flex items-center gap-1.5">
+    <div class="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
       <slot />
     </div>
   </header>

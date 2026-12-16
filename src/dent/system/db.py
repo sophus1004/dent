@@ -5,10 +5,11 @@
 시스템과 모듈의 테이블이 함께 쓰는 도구(제약 이름 규칙, CHECK 식, 이름 겹침 잡기)도 여기에 둔다.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from enum import StrEnum
 
-from sqlalchemy import MetaData
+from sqlalchemy import BigInteger, MetaData, any_, cast
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -97,6 +98,11 @@ async def dispose_engine() -> None:
         await _engine.dispose()
     _engine = None
     _sessionmaker = None
+
+
+def any_id(ids: Iterable[int]):
+    """PostgreSQL의 단일 배열 인자로 번호를 대조한다. 긴 IN 목록의 매개변수 상한을 피한다."""
+    return any_(cast(list(ids), ARRAY(BigInteger)))
 
 
 def check_in(column: str, values: type[StrEnum]) -> str:

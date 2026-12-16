@@ -1,15 +1,15 @@
 <!--
-  모델 모드 · 써 보기 탭(#/classification/<id>/models/try?model=<판>): 판을 메모리에 로드해 문장 하나를 넣고 어떻게 추론하는지 본다.
-    왼쪽  판(파일 있는 다 학습한 판, 처음엔 주소의 판 → 로드된 판 → 쓰는 판) · 판 로드 한 줄(LoadBar) ·
+  모델 모드 · 써 보기 탭(#/classification/<id>/models/try?model=<버전>): 버전을 메모리에 로드해 문장 하나를 넣고 어떻게 추론하는지 본다.
+    왼쪽  버전(파일 있는 다 학습한 버전, 처음엔 주소의 버전 → 로드된 버전 → 가장 좋은 버전) · 버전 로드 한 줄(LoadBar) ·
           문장(말로 적거나 [평가셋에서] 하나 꺼냄 → 정답을 안다) · [추론] · 최근(이 창에서 넣은 문장, 저장 안 함)
     오른쪽 결과: 예측 · 확률 · 정답(평가셋에서 꺼냈을 때 맞음 · 틀림) · 2위 · 시간
           → 1 토큰으로 나눔(학습과 같은 토크나이저 · n / 최대 · 잘림) → 2 모델 → 3 확률(라벨마다 logit · 확률, 막대 없이 숫자)
-  예측은 system의 로드한 판 API(POST /api/v1/models/trained/{데이터셋}/{판}/predict). 평가 데이터로 평가하기는 아직 없다.
+  예측은 system의 로드한 버전 API(POST /api/v1/models/trained/{데이터셋}/{버전}/predict). 평가 데이터로 평가하기는 아직 없다.
 -->
 <script setup lang="ts">
 import { FlaskConical, LoaderCircle, Play, Shuffle, Table } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { predictVersion } from '@/system/api'
 import { errorMessage } from '@/system/http'
@@ -30,7 +30,7 @@ const RECENT_LIMIT = 8
 const SPECIAL_TOKENS = new Set(['[CLS]', '[SEP]', '[PAD]', '<s>', '</s>', '<pad>'])
 
 interface TryRun {
-  // 넣은 문장 · 판 번호 · 정답(평가셋에서 꺼냈을 때) · 결과 · 계산 시간(밀리초) · 최대 토큰 길이
+  // 넣은 문장 · 버전 번호 · 정답(평가셋에서 꺼냈을 때) · 결과 · 계산 시간(밀리초) · 최대 토큰 길이
   text: string
   number: number
   truth: string | null
@@ -44,7 +44,7 @@ const router = useRouter()
 const datasetId = computed(() => Number(route.params.datasetId))
 const { state } = useTraining(() => datasetId.value)
 
-// 고를 수 있는 판: 다 학습했고 파일이 있는 판(새것부터)
+// 고를 수 있는 버전: 다 학습했고 파일이 있는 버전(새것부터)
 const usable = computed(() =>
   (state.value?.models ?? []).filter((model) => model.status === 'done' && model.has_files),
 )
@@ -54,7 +54,7 @@ const picked = computed<number | null>(() => {
   if (usable.value.some((model) => model.number === asked)) return asked
   const loaded = loadedHere.value.find((item) => usable.value.some((model) => model.number === item.number))
   if (loaded) return loaded.number
-  return (usable.value.find((model) => model.is_used) ?? usable.value[0])?.number ?? null
+  return (usable.value.find((model) => model.number === state.value?.best) ?? usable.value[0])?.number ?? null
 })
 const pickedModel = computed(() => usable.value.find((model) => model.number === picked.value) ?? null)
 const pickedLoaded = computed(() => loadedHere.value.find((item) => item.number === picked.value) ?? null)
@@ -135,26 +135,27 @@ const isRight = computed(() => (shown.value?.truth ? shown.value.truth === top.v
     </div>
 
     <div v-if="state && usable.length === 0" class="card p-6 text-center text-ui text-muted-foreground">
-      파일 있는 판 없음 · 학습 모드에서 학습
+      사용 가능한 모델 파일이 없습니다.
+      <RouterLink class="ml-2 font-semibold text-primary hover:underline" :to="{ name: 'classification-training', params: { datasetId } }">학습 계획 열기</RouterLink>
     </div>
 
     <div v-else class="grid items-start gap-3 @min-[62rem]:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       <div class="grid content-start gap-3">
-        <section class="card overflow-hidden" aria-label="판">
+        <section class="card overflow-hidden" aria-label="버전">
           <div class="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 border-b py-2 pr-3.5 pl-[18px]">
-            <h2 class="text-body font-semibold">판</h2>
+            <h2 class="text-body font-semibold">버전</h2>
             <span class="text-meta text-muted-foreground">파일 있음 {{ usable.length }}</span>
           </div>
           <div class="grid gap-2.5 px-[18px] py-3">
             <NativeSelect
               :model-value="picked === null ? '' : String(picked)"
               class="w-full"
-              aria-label="판"
+              aria-label="버전"
               data-try-version
               @update:model-value="pick(String($event))"
             >
               <option v-for="model in usable" :key="model.number" :value="String(model.number)">
-                {{ shortBase(model.base_model) }} #{{ model.number }} · F1 {{ scoreText(model.score) }}{{ model.is_used ? ' · 쓰는 중' : '' }}
+                {{ shortBase(model.base_model) }} #{{ model.number }} · F1 {{ scoreText(model.score) }}
               </option>
             </NativeSelect>
             <LoadBar
@@ -238,7 +239,7 @@ const isRight = computed(() => (shown.value?.truth ? shown.value.truth === top.v
           <span class="text-meta text-muted-foreground">추론 과정</span>
         </div>
         <div v-if="!shown || !top" class="px-[18px] py-10 text-center text-ui text-muted-foreground">
-          {{ isReady ? '문장 → 추론' : '판을 로드한 뒤 문장 → 추론' }}
+          {{ isReady ? '문장 → 추론' : '버전을 로드한 뒤 문장 → 추론' }}
         </div>
         <template v-else>
           <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-[18px] py-3">

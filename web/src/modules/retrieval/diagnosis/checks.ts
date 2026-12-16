@@ -15,6 +15,7 @@ import {
   Ruler,
   ScanSearch,
   ShieldAlert,
+  Split,
   Stamp,
   CirclePlus,
   WrapText,
@@ -47,7 +48,7 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
     icon: WrapText,
     definition: '문서 최대 토큰(설정)을 넘는 문서. 학습 때 뒤가 잘린다',
     impact: '뒤가 잘림',
-    fix: '나누기 · 허락',
+    fix: '나누기 미리보기',
   },
   duplicate_document: {
     name: '중복 문서',
@@ -90,7 +91,7 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
     icon: GitCompare,
     definition: '같은 (질의, 문서)가 원본에서 정답이자 오답으로 나온 쌍',
     impact: '학습 신호 충돌',
-    fix: '하나로',
+    fix: '정답·오답 중 하나로 확정',
   },
   duplicate_query: {
     name: '질의 중복',
@@ -98,6 +99,13 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
     definition: '정규화한 글이 같은 질의',
     impact: '한쪽으로 쏠림',
     fix: '하나만 남기기',
+  },
+  split_leak: {
+    name: '분할 누수',
+    icon: Split,
+    definition: '한 묶음(같은 글 · 근접 중복 · 같은 원문 · 같은 청크)이 분할 둘 이상에 나뉘어 든 질의',
+    impact: '평가 점수 부풂',
+    fix: '분할 창에서 누수 맞추기',
   },
   no_positive: {
     name: '정답 없음',
@@ -166,8 +174,8 @@ export const CHECK_WORDS: Record<string, CheckWords> = {
   no_negative: {
     name: '오답 수',
     icon: Layers,
-    definition: '오답이 목표(설정, 기본 7 = group 8)보다 적은 질의. 오답 찾기는 풀(기본 20)까지 모은다',
-    impact: '학습에서 빠짐',
+    definition: '오답이 진단 기준보다 적은 질문. 후보 수는 찾기 설정에서, 학습에 사용하는 수는 학습 계획에서 정한다.',
+    impact: '학습할 때 무작위 문서로 보충',
     fix: '오답 찾기',
   },
   // 내보내기 창의 남은 주의 (검사가 아닌 것)
@@ -243,7 +251,8 @@ function checkView(read: CheckRead, datasetId: number): Check['view'] {
       query: {
         view: target,
         problem: read.view_problem ?? undefined,
-        status: target === 'queries' ? 'included' : undefined,
+        // 분할 누수는 휴지통 밖 질의 전체로 센다(학습에서 뺀 질의도 평가셋 자리에 남는다).
+        status: target === 'queries' && read.view_problem !== 'split_leak' ? 'included' : undefined,
       },
     }
   }

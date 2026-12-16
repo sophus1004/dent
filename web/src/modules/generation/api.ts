@@ -55,11 +55,6 @@ export function updateSettings(datasetId: number, data: SettingsUpdate): Promise
   return request('PATCH', `${BASE}/datasets/${datasetId}/settings`, { body: data })
 }
 
-/** 평가셋과 다시 대조하기. 평가셋이 없으면 아무 일도 하지 않는다. */
-export function checkContamination(datasetId: number): Promise<void> {
-  return request('POST', `${BASE}/datasets/${datasetId}/contamination`)
-}
-
 /** 데이터셋을 대화 · 결정 기록 · 가져오기 기록까지 지운다. 가져오는 중이면 409. */
 export function deleteDataset(datasetId: number): Promise<void> {
   return request('DELETE', `${BASE}/datasets/${datasetId}`)

@@ -1,19 +1,19 @@
 <!--
-  리더보드의 그림 한 장: [점수 × 시간 | 에폭마다]. 같은 데이터로 학습한 판들.
+  리더보드의 그림 한 장: [점수 × 시간 | 에폭마다]. 같은 데이터로 학습한 버전들.
     점수 × 시간  가로 = 다시 학습하는 시간(이어 학습은 부모까지 더함), 세로 = 주 지표(분류는 F1).
-                 점 모양 = 베이스 모델(색을 더 쓰지 않는다) · 빈 점 = 1위보다 나쁨(1위와 견줘 우연이 아님) · 보라 = 쓰는 판 · 고른 판 ·
-                 보라 점선 = 더 빠르면서 더 좋은 판이 없는 판들(앞선 판, 그 밖은 흐리게) · 가는 선 = 이어 학습(부모 점 → 자식 점) ·
-                 실패한 판은 가로축의 빨간 눈금
+                 점 모양 = 베이스 모델(색을 더 쓰지 않는다) · 빈 점 = 1위보다 나쁨(1위와 견줘 우연이 아님) · 보라 = 고른 버전 ·
+                 보라 점선 = 더 빠르면서 더 좋은 버전이 없는 버전들(앞선 버전, 그 밖은 흐리게) · 가는 선 = 이어 학습(부모 점 → 자식 점) ·
+                 실패한 버전은 가로축의 빨간 눈금
     에폭마다     첫 폴드의 에폭마다 검증 손실. 선 모양 = 베이스 모델 · 동그라미 = 멈춘 에폭(검증 손실이 가장 낮음) ·
-                 보이는 선 [위 5 | 고른 판 | 모두] · 선 이름은 오른쪽 끝에 세로로 벌려 놓고 점선으로 잇는다(색 대신).
-                 이어 학습한 판은 부모가 멈춘 에폭에서 이어 그린다.
-  점에 올리면 판 · 값 · 시간, 에폭 그림에 올리면 그 에폭의 손실들. 점이나 선을 누르면 pick.
+                 보이는 선 [위 5 | 고른 버전 | 모두] · 선 이름은 오른쪽 끝에 세로로 벌려 놓고 점선으로 잇는다(색 대신).
+                 이어 학습한 버전은 부모가 멈춘 에폭에서 이어 그린다.
+  점에 올리면 버전 · 값 · 시간, 에폭 그림에 올리면 그 에폭의 손실들. 점이나 선을 누르면 pick.
 -->
 <script setup lang="ts">
 import { useElementSize } from '@vueuse/core'
 import { computed, ref } from 'vue'
 
-import { boardColumns, type DataGroup, defaultSort, shortBase, totalSeconds, valueOf } from '@/system/models/board'
+import { type DataGroup, mainColumn, shortBase, totalSeconds, valueOf } from '@/system/models/board'
 import { scoreText, secondsText } from '@/system/models/words'
 import type { GraphVersionRead } from '@/system/types'
 import { Segmented } from '@/system/ui/segmented'
@@ -21,7 +21,7 @@ import { Segmented } from '@/system/ui/segmented'
 const props = defineProps<{
   group: DataGroup
   byId: Map<number, GraphVersionRead>
-  // 판마다 1위와 비슷한지(useAgreement). 판정이 없는 판은 빈 점으로 그리지 않는다
+  // 버전마다 1위와 비슷한지(useAgreement). 판정이 없는 버전은 빈 점으로 그리지 않는다
   verdicts: Map<number, boolean> | null
   picked: number | null
 }>()
@@ -36,7 +36,7 @@ const VIEW_OPTIONS = [
 ]
 const LINE_OPTIONS = [
   { value: 'top', label: '위 5' },
-  { value: 'picked', label: '고른 판' },
+  { value: 'picked', label: '고른 버전' },
   { value: 'all', label: '모두' },
 ]
 
@@ -74,9 +74,8 @@ const lines = ref('top')
 const hover = ref<{ x: number; y: number; title: string; rows: string[] } | null>(null)
 const crossEpoch = ref<number | null>(null)
 
-const column = computed(() => defaultSort(boardColumns(props.group.versions)).column)
+const column = computed(() => mainColumn(props.group.versions))
 const bases = computed(() => [...new Set(props.group.versions.map((version) => version.base_model))].sort())
-const usedId = computed(() => props.group.versions.find((version) => version.is_used)?.id ?? null)
 
 function shapeOf(version: GraphVersionRead): Shape {
   return SHAPES[bases.value.indexOf(version.base_model) % SHAPES.length] as Shape
@@ -87,7 +86,7 @@ function dashOf(name: string): string {
 }
 
 function isMarked(version: GraphVersionRead): boolean {
-  return version.id === props.picked || version.id === usedId.value
+  return version.id === props.picked
 }
 
 /** 보기 좋은 눈금: 1 · 2 · 2.5 · 5 × 10^k 간격으로 count개 안팎. */
@@ -134,7 +133,7 @@ const scatter = computed(() => {
   const x = (seconds: number): number => LEFT + (seconds / 60 / xMax) * (chartWidth.value - LEFT - RIGHT)
   const y = (value: number): number => HEIGHT - BOTTOM - ((value - yMin) / (yMax - yMin || 1)) * (HEIGHT - TOP - BOTTOM)
 
-  // 앞선 판: 시간 순으로 지금까지보다 점수가 높은 판
+  // 앞선 버전: 시간 순으로 지금까지보다 점수가 높은 버전
   const front: typeof items = []
   let best = Number.NEGATIVE_INFINITY
   for (const item of [...items].sort((a, b) => a.seconds - b.seconds || b.value - a.value)) {
@@ -322,7 +321,7 @@ function setView(value: string): void {
             <svg width="12" height="12" aria-hidden="true"><path :d="markPath('circle', 6, 6, 4)" class="fill-card stroke-muted-foreground" stroke-width="1.75" /></svg>빔 = 1위보다 나쁨
           </span>
           <span class="inline-flex items-center gap-1.5">
-            <svg width="18" height="10" aria-hidden="true"><line x1="1" y1="5" x2="17" y2="5" class="stroke-primary" stroke-width="2" stroke-dasharray="4 3" /></svg>앞선 판
+            <svg width="18" height="10" aria-hidden="true"><line x1="1" y1="5" x2="17" y2="5" class="stroke-primary" stroke-width="2" stroke-dasharray="4 3" /></svg>앞선 버전
           </span>
           <span v-if="scatter.links.length" class="inline-flex items-center gap-1.5">
             <svg width="18" height="10" aria-hidden="true"><line x1="1" y1="5" x2="17" y2="5" class="stroke-muted-foreground" stroke-width="1.5" /></svg>이어 학습
@@ -400,7 +399,7 @@ function setView(value: string): void {
 
       <!-- 에폭마다 -->
       <template v-else>
-        <div v-if="epochs.lines.length === 0" class="py-10 text-center text-ui text-muted-foreground">에폭마다 손실을 남긴 판 없음</div>
+        <div v-if="epochs.lines.length === 0" class="py-10 text-center text-ui text-muted-foreground">에폭마다 손실을 남긴 버전 없음</div>
         <svg
           v-else
           :viewBox="`0 0 ${chartWidth} ${HEIGHT}`"

@@ -5,7 +5,7 @@ import type { CandidateRead, FlowDetailRead, FlowRead } from '@/studio/types'
 
 const BASE = '/api/v1/studio'
 
-/** LLM이 고르는 판 후보(점수가 높은 것부터). */
+/** LLM이 고르는 버전 후보(점수가 높은 것부터). */
 export function listCandidates(signal?: AbortSignal): Promise<CandidateRead[]> {
   return request('GET', `${BASE}/candidates`, { signal })
 }
@@ -15,7 +15,7 @@ export function listFlows(signal?: AbortSignal): Promise<FlowRead[]> {
   return request('GET', `${BASE}/flows`, { signal })
 }
 
-/** 워크플로우 하나와 판들(새것부터). 없으면 404. */
+/** 워크플로우 하나와 버전들(새것부터). 없으면 404. */
 export function getFlow(flowId: number, signal?: AbortSignal): Promise<FlowDetailRead> {
   return request('GET', `${BASE}/flows/${flowId}`, { signal })
 }

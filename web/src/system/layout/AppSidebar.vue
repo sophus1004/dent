@@ -1,9 +1,9 @@
 <!--
-  왼쪽 사이드바: 로고 줄(DENT · [스튜디오 ↗]) · 작업 공간 · 검색 · 홈 · 모델(로드한 판 수, 초록) · 작업 기록(확인 안 한 실패 수) · 모듈 ·
+  왼쪽 사이드바: 로고 줄(DENT · [스튜디오 ↗]) · 작업 공간 · 검색 · 홈 · 모델(로드한 버전 수, 초록) · 작업 기록(확인 안 한 실패 수) · 모듈 ·
   아래쪽 설정 줄(톱니 + 상태 점 · 문제가 있으면 짧은 상태 낱말, 누르면 #/settings)과 테마 버튼.
   스튜디오는 DENT와 따로 된 서비스라 메뉴 줄이 아니라 로고 줄의 버튼이고, 누르면 새 탭으로 스튜디오 페이지(/studio/)를 연다.
   접힌 사이드바(rail)에서는 로고 줄에 자리가 없어 아래쪽 줄의 표식 버튼으로 연다.
-  모듈 칸은 각 모듈이 내놓은 SidebarSection을 그린다. system은 모듈의 속을 모른다.
+  유형별 바로가기는 각 모듈의 요약 목록을 공유하고 현재 유형의 데이터셋만 펼친다.
   창이 73.75rem(기본 글꼴에서 1180px) 이하면 아이콘 줄(rail)로 접힌다(system/layout/rail.ts). 폭은 15.5rem · 접으면 3.75rem이고,
   0.2초 동안 부드럽게 바뀐다(동작 줄이기 설정이면 바로).
 -->
@@ -11,9 +11,12 @@
 import {
   ArrowUpRight,
   Box,
+  Database,
+  LayoutDashboard,
   History,
   House,
   Monitor,
+  Plus,
   Moon,
   Search,
   Settings,
@@ -30,7 +33,7 @@ import { isRail } from '@/system/layout/rail'
 import SidebarItem from '@/system/layout/SidebarItem.vue'
 import StudioLogo from '@/system/layout/StudioLogo.vue'
 import { loadedCount, startLoadedPolling } from '@/system/models/loaded'
-import { useModules } from '@/system/module'
+import { useWorkspace } from '@/system/workspace'
 import { checkedOnce, overallGrade, readiness } from '@/system/readiness'
 import { settingsPath } from '@/system/settings'
 import { systemRows } from '@/system/status'
@@ -42,9 +45,12 @@ const emit = defineEmits<{
   openPalette: []
 }>()
 
-const modules = useModules()
+const { modules, favorites, groups } = useWorkspace()
+onMounted(() => {
+  for (const module of modules) void module.workspace.reload()
+})
 
-// 사이드바 '모델'의 로드한 판 수를 늘 보이게 묻기를 시작한다.
+// 사이드바 '모델'의 로드한 버전 수를 늘 보이게 묻기를 시작한다.
 onMounted(startLoadedPolling)
 
 // 테마 버튼의 아이콘
@@ -149,12 +155,61 @@ const statusTooltip = computed(() => {
 
     <nav class="mt-3 flex-1 space-y-0.5 overflow-y-auto px-3 rail:px-2.5">
       <SidebarItem :icon="House" label="홈" to="/" />
-      <SidebarItem :icon="Box" label="모델" to="/models" :live="loadedCount" live-label="로드됨" />
+      <SidebarItem :icon="Database" label="데이터셋" to="/datasets" />
       <SidebarItem :icon="History" label="작업 기록" to="/jobs" :badge="unseenFailures" />
 
-      <div class="caps px-2.5 pt-5 pb-1.5 rail:hidden">모듈</div>
+      <SidebarItem :icon="Box" label="모델 관리" to="/models" :live="loadedCount" live-label="로드됨" />
+      <SidebarItem :icon="LayoutDashboard" label="전체 현황" to="/overview" />
+      <div v-if="favorites.length" class="rail:hidden">
+        <div class="caps px-2.5 pt-5 pb-1.5">즐겨찾기</div>
+        <SidebarItem
+          v-for="d in favorites"
+          :key="d.path"
+          :icon="d.module.workspace.icon"
+          :label="d.name"
+          :to="d.path"
+        />
+      </div>
+      <div class="caps px-2.5 pt-5 pb-1.5 rail:hidden">유형별 바로가기</div>
       <div class="mx-2 my-3 hidden h-px bg-border rail:block" />
-      <component :is="module.SidebarSection" v-for="module in modules" :key="module.id" />
+      <div v-for="{ module, rows } in groups" :key="module.id">
+        <div class="flex items-center">
+          <RouterLink
+            :to="{ name: 'datasets', query: { type: module.id } }"
+            class="flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-body font-medium hover:bg-sidebar-accent rail:justify-center rail:px-0"
+            :class="{ 'text-primary': route.path.startsWith('/' + module.id + '/') || route.query.type === module.id }"
+            :aria-label="module.name + ' 데이터셋'"
+            :title="module.name + ' 데이터셋'"
+          >
+            <component :is="module.workspace.icon" class="size-4" />
+            <span class="rail:hidden">{{ module.name }}</span>
+            <span v-if="rows" class="ml-auto text-meta text-muted-foreground rail:hidden">{{ rows.length }}</span>
+          </RouterLink>
+          <RouterLink
+            :to="module.commands[0].to"
+            :aria-label="'새 ' + module.name + ' 데이터셋'"
+            :title="'새 ' + module.name + ' 데이터셋'"
+            class="grid size-8 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground rail:hidden"
+          >
+            <Plus class="size-4" />
+          </RouterLink>
+        </div>
+        <div
+          v-if="route.path.startsWith('/' + module.id + '/') && rows?.length"
+          class="ml-[17px] space-y-0.5 border-l pl-2 rail:hidden"
+        >
+          <RouterLink
+            v-for="d in rows"
+            :key="d.id"
+            :to="'/' + module.id + '/' + d.id"
+            class="block truncate rounded-lg px-2.5 py-1.5 text-ui hover:bg-sidebar-accent"
+            :title="d.name"
+            :class="{ 'bg-accent font-semibold text-accent-foreground': Number(route.params.datasetId) === d.id }"
+          >
+            {{ d.name }}
+          </RouterLink>
+        </div>
+      </div>
     </nav>
 
     <div class="flex items-center gap-1 border-t px-3 pt-2 pb-3 rail:flex-col rail:px-2.5">
@@ -190,7 +245,11 @@ const statusTooltip = computed(() => {
               />
             </span>
             <span class="rail:hidden">설정</span>
-            <span v-if="statusWord" class="ml-auto truncate text-meta rail:hidden" :class="STATUS_WORD_CLASS[overallGrade]">
+            <span
+              v-if="statusWord"
+              class="ml-auto truncate text-meta rail:hidden"
+              :class="STATUS_WORD_CLASS[overallGrade]"
+            >
               {{ statusWord }}
             </span>
           </RouterLink>

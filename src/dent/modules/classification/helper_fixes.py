@@ -20,7 +20,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.modules.classification import helper_tools, semantic_checks
+from dent.modules.classification import helper_tools, semantic_checks, splitting
 from dent.modules.classification import overview as overview_service
 from dent.modules.classification import records as records_service
 from dent.modules.classification import service as classification_service
@@ -31,7 +31,6 @@ from dent.system.agent import LEFT_AI, LEFT_BLOCKED, Agent, LeftAdd, LeftItem
 from dent.system.exceptions import ExternalServiceError
 from dent.system.llm import ChatMessage
 from dent.system.models import Connection, ConnectionRole, HelperEventKind
-from dent.system.splits import Split
 from dent.system.text import make_text_hash, normalize_text
 
 # 한 번에 보는 최대 수 (비용 어림도 이 수로 끊는다) · LLM에 한 번에 보이는 문장 수 · 그 묶음의 지시 몫(토큰)
@@ -491,14 +490,15 @@ async def generate_label(
                 "more": "",
             },
         )
+    # 새로 만든 문장은 늘 학습용 분할이다(만든 글로 평가하지 않게).
+    train_split = await splitting.train_split_id(db, dataset_id=agent.dataset_id)
     records = [
         Record(
             dataset_id=agent.dataset_id,
             label_id=label_id,
             text=text,
             text_hash=make_text_hash(text),
-            # 새로 만든 문장은 늘 학습 쪽이다(만든 글로 평가하지 않게).
-            split=Split.TRAIN.value,
+            split_id=train_split,
             extra=dict(classification_service.NEW_SENTENCE_EXTRA),
         )
         for text in kept

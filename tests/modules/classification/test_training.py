@@ -1,5 +1,5 @@
-"""학습 테스트: 시작 조건(바탕 모델 · 장치 · 판정 모델 · 도는 도우미), 자동 개선(학습 → 틀린 것 나누기 → 데이터 탓 절반 고치기 →
-다시 학습 → 나빠지면 되돌림 → 가장 좋은 판을 쓰는 모델로), 한 번 학습, 멈추기, 판 읽기 · 쓰는 모델 바꾸기,
+"""학습 테스트: 시작 조건(바탕 모델 · 장치 · 판정 모델 · 도는 도우미), 되풀이 학습(학습 → 틀린 것 나누기 → 데이터 탓 절반 고치기 →
+다시 학습 → 나빠지면 되돌림 → 가장 좋은 버전을 쓰는 모델로), 한 번 학습, 멈추기, 버전 읽기 · 쓰는 모델 바꾸기,
 데이터 탭의 '모델이 틀린 것' 거르기.
 
 학습 프로세스는 PyTorch 없이 도는 가짜다: '엉뚱'이 든 문장(라벨 가, 사실은 나)을 '나' 0.95로 예측하고,
@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import hashlib
 import json
 import shutil
 import sys
@@ -25,7 +26,7 @@ from sqlalchemy import select
 from dent.modules.classification import training
 from dent.modules.classification.jobs import run_training_job
 from dent.modules.classification.models import Label, ModelPrediction, Record
-from dent.system import base_models, jobs
+from dent.system import base_models, devices, jobs
 from dent.system import connections as connections_service
 from dent.system import helper as helper_service
 from dent.system import training as system_training
@@ -146,6 +147,9 @@ def fake_decision_model() -> httpx.MockTransport:
 def fake_base(monkeypatch, tmp_path) -> Path:
     """기본 베이스 모델과 학습 패키지가 있는 것처럼 둔다(가짜 학습 프로세스는 파일을 읽지 않는다)."""
     monkeypatch.setattr(system_training, "missing_packages", list)
+    # 가짜 학습의 성공 여부가 테스트 PC의 순간 여유 메모리에 좌우되지 않도록 한다.
+    cpu = Device(key="cpu", label="CPU", name="8코어", free_bytes=64 * 1024**3)
+    monkeypatch.setattr(devices, "cpu_device", lambda: cpu)
     return place_default_base(monkeypatch, tmp_path)
 
 
@@ -189,7 +193,7 @@ async def _labels_of(db_session, record_ids: list[int]) -> dict[int, str]:
     return dict(rows.all())
 
 
-# ---------- 자동 개선 ----------
+# ---------- 되풀이 학습 ----------
 
 
 async def test_auto_training_fixes_data_rolls_back_a_worse_round_and_uses_the_best(
@@ -204,14 +208,14 @@ async def test_auto_training_fixes_data_rolls_back_a_worse_round_and_uses_the_be
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 판마다 결정과 쓰는 모델
+    # 확인: 버전마다 결정과 가장 좋은 버전
     models = list(
         reversed(await system_training.list_models(db_session, dataset_id=made.dataset.id))
     )
     assert [model.status for model in models] == [TrainingStatus.DONE] * len(models)
     assert [model.kept for model in models][:3] == [True, True, False]
-    used = await system_training.used_model(db_session, dataset_id=made.dataset.id)
-    assert used is not None and used.number == 2
+    best = await system_training.best_model(db_session, dataset_id=made.dataset.id)
+    assert best is not None and best.number == 2
     assert models[0].metrics["counts"]["data"] > 0
 
     # 확인: #1 뒤 고친 것은 남고, #2 뒤 고친 것은 #3이 나빠져 되돌렸다
@@ -241,7 +245,7 @@ async def test_auto_training_fixes_data_rolls_back_a_worse_round_and_uses_the_be
 async def test_auto_training_keeps_model_files_only_up_to_the_setting(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
-    # 준비: 시작할 때 판 파일은 2개까지 남기기로 적음 · 평가셋 틀림 2 → 1 → 6 → 6(판 넷, #2가 가장 좋아 쓰는 판)
+    # 준비: 시작할 때 체크포인트는 2개까지 남기기로 적음 · 평가셋 틀림 2 → 1 → 6 → 6(버전 넷, #2가 가장 좋아 쓰는 버전)
     made = await make_dataset("학습", ROWS)
     await _connect_decision_model(db_session)
     schedule(monkeypatch, tmp_path, "2,1,6,6")
@@ -250,7 +254,7 @@ async def test_auto_training_keeps_model_files_only_up_to_the_setting(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 쓰는 판(#2)과 그다음 점수가 높은 판(#1)만 파일이 남고, 판 기록 · 점수는 모두 남는다
+    # 확인: 쓰는 버전(#2)과 그다음 점수가 높은 버전(#1)만 파일이 남고, 버전 기록 · 점수는 모두 남는다
     models = await system_training.list_models(db_session, dataset_id=made.dataset.id)
     with_files = sorted(model.number for model in models if model.folder is not None)
     assert with_files == [1, 2]
@@ -259,6 +263,28 @@ async def test_auto_training_keeps_model_files_only_up_to_the_setting(
     # 확인: 다음 학습 준비 카드의 처음 값으로 기억한다
     plan = (await client.get(f"{API}/datasets/{made.dataset.id}/training/plan")).json()
     assert (plan["keep_files"], plan["keep_files_range"]) == (2, [1, 20])
+    system_training.remove_dataset_models(get_settings(), dataset_id=made.dataset.id)
+
+
+async def test_training_follows_keep_count_changed_while_it_runs(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 시작할 때 2개 · 학습이 도는 동안 모델 화면에서 1개로 줄임
+    made = await make_dataset("학습", ROWS)
+    await _connect_decision_model(db_session)
+    schedule(monkeypatch, tmp_path, "2,1,6,6")
+    run_id = await _start(client, made.dataset.id, keep_files=2)
+    changed = await client.put(
+        f"/api/v1/models/trained/{made.dataset.id}/keep", json={"keep_files": 1}
+    )
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 바꿀 때는 지우지 않고(학습 중), 끝날 때 바꾼 수대로 쓰는 버전(#2)만 남는다
+    assert changed.json()["deferred"] is True
+    models = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert sorted(model.number for model in models if model.folder is not None) == [2]
     system_training.remove_dataset_models(get_settings(), dataset_id=made.dataset.id)
 
 
@@ -276,7 +302,7 @@ async def test_start_training_returns_422_when_keep_files_is_out_of_range(
 
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "남길 판 파일 수는 1~20입니다."}
+    assert response.json() == {"detail": "남길 체크포인트 수는 1~20입니다."}
 
 
 async def test_auto_training_keeps_the_fixes_when_the_drop_is_within_chance(
@@ -300,8 +326,8 @@ async def test_auto_training_keeps_the_fixes_when_the_drop_is_within_chance(
     second_fixed = models[1].fixes["records"]
     labels = await _labels_of(db_session, second_fixed)
     assert {labels[record_id] for record_id in second_fixed} == {made.labels["나"].id}
-    used = await system_training.used_model(db_session, dataset_id=made.dataset.id)
-    assert used is not None and used.number == 2
+    best = await system_training.best_model(db_session, dataset_id=made.dataset.id)
+    assert best is not None and best.number == 2
 
 
 def test_sign_test_p_is_small_only_when_new_mistakes_clearly_outnumber():
@@ -325,7 +351,7 @@ async def test_auto_training_fixes_only_half_of_the_data_blame_each_round(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 첫 판의 데이터 탓 가운데 절반(올림)만 고쳤다
+    # 확인: 첫 버전의 데이터 탓 가운데 절반(올림)만 고쳤다
     first = (await system_training.list_models(db_session, dataset_id=made.dataset.id))[-1]
     found = first.fixes["found"]
     assert first.fixes["relabel"] == -(-found // 2)
@@ -344,10 +370,10 @@ async def test_once_training_makes_one_model_without_fixing(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 판 하나 · 쓰는 모델 · 고친 것 없음 · 판정 모델 없이 확신한 틀림은 애매(사람 확인)
+    # 확인: 버전 하나(가장 좋은 버전) · 고친 것 없음 · 판정 모델 없이 확신한 틀림은 애매(사람 확인)
     models = await system_training.list_models(db_session, dataset_id=made.dataset.id)
     assert [model.number for model in models] == [1]
-    assert models[0].is_used
+    assert system_training.best_of(models) is models[0]
     assert models[0].fixes == {}
     assert models[0].metrics["counts"]["data"] == 0
     assert models[0].metrics["counts"]["unsure"] > 0
@@ -383,7 +409,7 @@ async def test_training_records_label_names_in_model_order_and_a_threshold_table
 async def test_migration_fills_label_names_and_thresholds_of_versions_trained_before(
     db_session, make_dataset
 ):
-    # 준비: 라벨 이름 · 문턱 표를 적기 전에 학습한 판(문장마다 예측만 있음, 평가셋 둘 중 하나는 낮은 확률로 틀림)
+    # 준비: 라벨 이름 · 문턱 표를 적기 전에 학습한 버전(문장마다 예측만 있음, 평가셋 둘 중 하나는 낮은 확률로 틀림)
     made = await make_dataset("학습", ROWS)
     records = list(
         await db_session.scalars(
@@ -455,23 +481,30 @@ async def test_training_records_the_board_and_the_data_key_of_its_predictions(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 지표는 리더보드 차례로, F1은 판 점수와 같고, 지문은 남긴 예측(학습할 때 라벨 · 분할)으로 다시 세어도 같다
+    # 확인: 지표는 리더보드 차례로, F1은 버전 점수와 같고, 지문은 남긴 예측(학습할 때 라벨 · 분할)으로 다시 세어도 같다
     model = (await system_training.list_models(db_session, dataset_id=made.dataset.id))[0]
     board = model.metrics["board"]
     assert [item["name"] for item in board] == ["Accuracy", "Precision", "Recall", "F1"]
     assert board[-1]["value"] == model.score
     predictions = await db_session.execute(
-        select(ModelPrediction.record_id, ModelPrediction.label_id, ModelPrediction.in_eval).where(
-            ModelPrediction.model_id == model.id
+        select(
+            ModelPrediction.record_id,
+            ModelPrediction.label_id,
+            ModelPrediction.in_eval,
+            Record.text,
         )
+        .join(Record, Record.id == ModelPrediction.record_id)
+        .where(ModelPrediction.model_id == model.id)
     )
-    assert model.data_key == system_training.data_key([tuple(row) for row in predictions])
+    assert model.data_key == system_training.data_key(
+        (rid, (label, body), is_eval) for rid, label, is_eval, body in predictions
+    )
 
 
 async def test_migration_fills_the_board_and_data_key_of_versions_trained_before(
     db_session, make_dataset
 ):
-    # 준비: 지표 · 지문을 적기 전에 학습한 판(라벨별 지표와 문장마다 예측만 있음, 셋째 라벨은 평가셋에 없음)
+    # 준비: 지표 · 지문을 적기 전에 학습한 버전(라벨별 지표와 문장마다 예측만 있음, 셋째 라벨은 평가셋에 없음)
     made = await make_dataset("학습", ROWS)
     records = list(
         await db_session.scalars(
@@ -508,13 +541,15 @@ async def test_migration_fills_the_board_and_data_key_of_versions_trained_before
         for index, record in enumerate(records)
     )
     await db_session.commit()
-    expected_key = system_training.data_key(
-        (record.id, record.label_id, index == 0) for index, record in enumerate(records)
+    # 0031 당시에는 본문을 저장하지 않아 당시 형식으로만 복원할 수 있다.
+    legacy = "\n".join(
+        f"{record.id}:{record.label_id}:{int(index == 0)}" for index, record in enumerate(records)
     )
+    expected_key = hashlib.sha256(legacy.encode()).hexdigest()[:16]
     dataset_id = made.dataset.id
     config = Config(str(ALEMBIC_INI))
 
-    # 실행: 지문 칸이 없던 판으로 내렸다가 다시 올린다(alembic은 제 이벤트 루프를 돌려 스레드에서 부른다)
+    # 실행: 지문 칸이 없던 버전으로 내렸다가 다시 올린다(alembic은 제 이벤트 루프를 돌려 스레드에서 부른다)
     await asyncio.to_thread(command.downgrade, config, "0030")
     await asyncio.to_thread(command.upgrade, config, "head")
 
@@ -564,7 +599,7 @@ async def test_a_downloaded_base_model_sets_layers_length_limit_and_reaches_the_
         run_id = await _start(client, made.dataset.id, mode="once", base="owner/tiny-bert")
         await _run(db_session, run_id)
 
-        # 확인: 층 · 최대 길이는 그 모델의 것, 판의 베이스 모델 · 학습 프로세스의 폴더도 그 모델
+        # 확인: 층 · 최대 길이는 그 모델의 것, 버전의 베이스 모델 · 학습 프로세스의 폴더도 그 모델
         body = plan.json()
         assert body["base_model"] == "owner/tiny-bert"
         assert [item["name"] for item in body["bases"]] == [
@@ -608,7 +643,7 @@ async def test_manual_settings_reach_the_trainer_and_the_model_record(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 판의 설정과 학습 프로세스에 넘긴 설정이 직접 정한 값이다
+    # 확인: 버전의 설정과 학습 프로세스에 넘긴 설정이 직접 정한 값이다
     [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
     assert {key: model.settings[key] for key in manual} == manual
     assert model.settings["manual"] == list(manual)
@@ -616,6 +651,36 @@ async def test_manual_settings_reach_the_trainer_and_the_model_record(
     spec = json.loads((folder / system_training.SPEC_FILE_NAME).read_text())
     assert {key: spec[key] for key in manual} == manual
     assert set(spec["split"]) == {-1, 0, 1, 2}
+
+
+async def test_chosen_split_roles_reach_the_trainer_and_the_model_record(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    # 준비: 학습용 · 평가용을 바꿔 고르고 한 번 학습
+    made = await make_dataset(
+        "자리 바꿈",
+        [
+            Row(row.text, row.label, split="test" if i % 2 else "train")
+            for i, row in enumerate(ROWS)
+        ],
+    )
+    schedule(monkeypatch, tmp_path, "1")
+    train, test = made.splits["train"], made.splits["eval"]
+    eval_before = sum(1 for record in made.records if record.split_id == train)
+    run_id = await _start(
+        client, made.dataset.id, mode="once", splits=[f"{train}:eval", f"{test}:train"]
+    )
+
+    # 실행
+    await _run(db_session, run_id)
+
+    # 확인: 학습용 분할의 문장으로 평가하고, 버전에 자리마다 분할 이름이 남는다
+    [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
+    assert model.settings["splits"] == {"eval": ["train"], "train": ["test"]}
+    assert model.eval_count == eval_before
+    folder = system_training.model_folder(get_settings(), dataset_id=made.dataset.id, number=1)
+    spec = json.loads((folder / system_training.SPEC_FILE_NAME).read_text())
+    assert spec["split"].count(-1) == eval_before
 
 
 async def test_auto_settings_leave_the_model_record_without_manual_fields(
@@ -648,7 +713,7 @@ async def test_search_picks_the_learning_rate_with_the_best_cross_validated_scor
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 후보 넷을 재고 위 둘을 더 잰 뒤 3e-5로 학습했다(판은 하나, 찾기는 판으로 세지 않음)
+    # 확인: 후보 넷을 재고 위 둘을 더 잰 뒤 3e-5로 학습했다(버전은 하나, 찾기는 버전으로 세지 않음)
     [model] = await system_training.list_models(db_session, dataset_id=made.dataset.id)
     assert model.settings["lr"] == 3e-5
     assert model.settings["search"]["picked"] == 3e-5
@@ -723,7 +788,7 @@ async def test_auto_training_takes_a_typed_time_limit(client, db_session, make_d
     plan = await client.get(f"{API}/datasets/{made.dataset.id}/training/plan")
     run_id = await _start(client, made.dataset.id, mode="auto", minutes=45)
 
-    # 확인: 화면이 쓸 범위 · 판 상한을 싣고, 적은 시간이 작업에 그대로 간다
+    # 확인: 화면이 쓸 범위 · 버전 상한을 싣고, 적은 시간이 작업에 그대로 간다
     assert plan.json()["minutes_range"] == list(system_training.TRAINING_MINUTES_RANGE)
     assert plan.json()["max_models"] == training.MAX_MODELS
     run = await helper_service.get_run(db_session, run_id=run_id)
@@ -894,7 +959,7 @@ async def test_probe_stops_the_run_when_a_hand_set_batch_does_not_fit(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 판을 만들지 않고 까닭과 함께 실패한다
+    # 확인: 버전을 만들지 않고 까닭과 함께 실패한다
     run = await helper_service.get_run(db_session, run_id=run_id)
     assert run.status == HelperRunStatus.FAILED
     assert "장치 메모리가 모자랍니다" in (run.error or "")
@@ -1093,7 +1158,7 @@ async def test_stopping_during_the_search_leaves_no_model_and_no_search_files(
     # 실행
     await _run(db_session, run_id)
 
-    # 확인: 판은 없고 후보 학습 폴더도 남지 않는다
+    # 확인: 버전은 없고 후보 학습 폴더도 남지 않는다
     run = await helper_service.get_run(db_session, run_id=run_id)
     assert run.status == HelperRunStatus.STOPPED
     assert await system_training.list_models(db_session, dataset_id=made.dataset.id) == []
@@ -1157,48 +1222,47 @@ async def test_training_state_and_model_reads_show_plan_models_buckets_and_rows(
             f"{API}/datasets/{dataset_id}/training/models/1/rows?eval=true&wrong=false"
         )
     ).json()
+    eval_correct = (
+        await client.get(
+            f"{API}/datasets/{dataset_id}/training/models/1/rows?eval=true&result=correct"
+        )
+    ).json()
+    eval_wrong = (
+        await client.get(
+            f"{API}/datasets/{dataset_id}/training/models/1/rows?eval=true&result=wrong"
+        )
+    ).json()
     helper_state = (await client.get(f"{API}/datasets/{dataset_id}/training/helper")).json()
 
     # 확인
     assert state["plan"]["rows"] == len(ROWS)
     assert "cpu" in [device["key"] for device in state["plan"]["devices"]]
     assert state["plan"]["blocked"] is None
-    assert state["used"] == 2
+    assert "used" not in state
     assert state["best"] == 2
     assert [model["number"] for model in state["models"]][-1] == 1
     assert state["run"]["kind"] == "training"
     assert detail["number"] == 1
     assert detail["samples"]["data"]
+    # 확인: 평가셋 혼동 표의 수를 모두 더하면 평가셋 문장 수
+    assert sum(cell["count"] for cell in detail["confusion"]) == state["models"][-1]["eval_count"]
     assert {row["bucket"] for row in wrong["items"]} == {"data"}
     assert all(WRONG_LABEL in row["text"] for row in wrong["items"])
     assert eval_rows["total"] == state["models"][-1]["eval_count"]
+    # 확인: 맞음 · 틀림으로 거르고, 맞힌 수 · 틀린 수는 거르기와 상관없이 같고, 모두 보면 틀린 것이 먼저다
+    wrong_total = eval_wrong["total"]
+    assert wrong_total > 0
+    assert all(row["correct"] for row in eval_correct["items"])
+    assert all(not row["correct"] for row in eval_wrong["items"])
+    assert eval_wrong["wrong_count"] == eval_rows["wrong_count"] == wrong_total
+    assert (
+        eval_correct["total"] == eval_correct["correct_count"] == eval_rows["total"] - wrong_total
+    )
+    assert [row["correct"] for row in eval_rows["items"]][:wrong_total] == [False] * wrong_total
     assert helper_state["run"]["id"] == run_id
 
 
-async def test_use_model_switches_the_used_model_and_rejects_unknown_or_stopped_models(
-    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
-):
-    # 준비
-    made = await make_dataset("학습", ROWS)
-    await _connect_decision_model(db_session)
-    schedule(monkeypatch, tmp_path, "2,1,3,3")
-    run_id = await _start(client, made.dataset.id)
-    await _run(db_session, run_id)
-    dataset_id = made.dataset.id
-
-    # 실행
-    switched = await client.post(f"{API}/datasets/{dataset_id}/training/models/1/use")
-    missing = await client.post(f"{API}/datasets/{dataset_id}/training/models/99/use")
-
-    # 확인
-    assert switched.status_code == status.HTTP_200_OK
-    assert switched.json()["is_used"] is True
-    used = await system_training.used_model(db_session, dataset_id=dataset_id)
-    assert used is not None and used.number == 1
-    assert missing.status_code == status.HTTP_404_NOT_FOUND
-
-
-async def test_records_can_be_filtered_by_the_used_model_bucket(
+async def test_records_can_be_filtered_by_the_best_model_bucket(
     client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
 ):
     # 준비
@@ -1212,7 +1276,7 @@ async def test_records_can_be_filtered_by_the_used_model_bucket(
         f"{API}/datasets/{made.dataset.id}/records?model_bucket=unsure&limit=200"
     )
 
-    # 확인: 쓰는 모델(#1)이 애매로 둔 문장(판정 모델 없이 확신한 '엉뚱' 틀림)만
+    # 확인: 가장 좋은 버전(#1)이 애매로 둔 문장(판정 모델 없이 확신한 '엉뚱' 틀림)만
     body = response.json()
     assert response.status_code == status.HTTP_200_OK
     unsure = await db_session.scalar(
@@ -1221,3 +1285,50 @@ async def test_records_can_be_filtered_by_the_used_model_bucket(
     assert unsure is not None
     assert body["total"] > 0
     assert all(WRONG_LABEL in item["text"] for item in body["items"])
+
+
+async def test_one_training_row_is_blocked(db_session, make_dataset, fake_base):
+    data = await make_dataset(
+        "학습",
+        [Row("학습1", "A", split="train")]
+        + [Row(f"평가{i}", "B", split="test") for i in range(29)],
+    )
+    plan = await training.training_plan(db_session, dataset_id=data.dataset.id, device="cpu")
+    assert plan.blocked is not None, (plan.rows, plan.eval_rows, plan.labels, plan.settings.folds)
+
+
+async def test_text_edit_changes_the_training_data_key(
+    client, db_session, make_dataset, fake_base, monkeypatch, tmp_path
+):
+    from dent.modules.classification import records as edits
+    from dent.modules.classification.schemas import RecordUpdate
+
+    data = await make_dataset("문장 편집", ROWS)
+    did = data.dataset.id
+    schedule(monkeypatch, tmp_path, "1,1")
+
+    async def train():
+        run = await _start(client, did, mode="once", settings={"lr": 2e-5})
+        await _run(db_session, run)
+
+    await train()
+    q = next(x for x in data.records if x.split_id == data.splits["eval"])
+    await edits.update_record(
+        db_session,
+        record_id=q.id,
+        data=RecordUpdate(text="고친 다른 평가 문장", row_version=q.row_version),
+    )
+    await train()
+    models = await system_training.list_models(db_session, dataset_id=did)
+    assert len(models) == 2
+    assert models[0].data_key != models[1].data_key
+
+
+async def test_training_rejects_label_found_only_in_evaluation(db_session, make_dataset, fake_base):
+    data = await make_dataset(
+        "평가 전용 라벨",
+        [Row(f"문장{i}", "A" if i % 2 else "B", split="train") for i in range(40)]
+        + [Row("평가", "C", split="test")],
+    )
+    plan = await training.training_plan(db_session, dataset_id=data.dataset.id, device="cpu")
+    assert plan.blocked and "평가에만" in plan.blocked

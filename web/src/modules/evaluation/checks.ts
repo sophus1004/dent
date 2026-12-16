@@ -200,19 +200,6 @@ export const WHO_WORDS: Record<Who, { name: string; icon: LucideIcon; tone: stri
 // 실행 하나의 문제가 아니라 데이터셋의 모양인 검사 (데이터 탭 거르기가 없다)
 export const SHAPE_KEYS: CheckKey[] = ['failure_examples', 'too_easy']
 
-// 사람 판정을 적는 검사 (검토의 결정이 성공 · 실패)
-export const VERDICT_KEYS: CheckKey[] = [
-  'unjudged',
-  'gold_suspect',
-  'agreement',
-  'order_flip',
-  'length_bias',
-  'rater_agreement',
-  'unlabeled_hard',
-  'failure_skew',
-  'tool_format',
-]
-
 const UNKNOWN_WORDS: CheckWords = { name: '검사', icon: ChartBar, definition: '', impact: '', fix: '' }
 
 /** 검사 이름의 낱말. 모르는 검사면 이름만 key로. */

@@ -1,4 +1,4 @@
-"""판 로드 · 언로드 · 예측(system/serving.py): 원하는 상태 적기 · 막기 · 지금 단계 · 라벨 이름 붙이기."""
+"""버전 로드 · 언로드 · 예측(system/serving.py): 원하는 상태 적기 · 막기 · 지금 단계 · 라벨 이름 붙이기."""
 
 import httpx
 import pytest
@@ -8,7 +8,11 @@ from dent.system.config import get_settings
 from dent.system.devices import Device
 from dent.system.exceptions import ConflictError, InvalidInputError
 from dent.system.models import TrainedModel
-from tests.system.helpers import make_loadable_line, trained_server_transport
+from tests.system.helpers import (
+    make_loadable_line,
+    search_server_transport,
+    trained_server_transport,
+)
 
 # 이 PC의 장치(시험)
 FAKE_DEVICES = [
@@ -56,7 +60,7 @@ async def test_load_writes_the_wanted_state_and_returns_the_same_row_for_the_sam
         training_active=False,
     )
 
-    # 확인: 같은 판은 한 번만, 포트는 화면 포트 + 10부터
+    # 확인: 같은 버전은 한 번만, 포트는 화면 포트 + 10부터
     assert first.id == again.id
     assert first.port == settings.port + serving.PORT_OFFSET
     assert await serving.count_loaded(db_session) == 1
@@ -271,11 +275,9 @@ async def test_predict_raises_conflict_when_not_loaded_or_not_ready(db_session):
 
 
 async def test_loaded_versions_are_kept_out_of_cleanup_and_file_deletion(db_session):
-    # 준비: 쓰지 않는 판을 로드한다(로드하지 않았으면 정리할 것)
+    # 준비: 가장 좋은 버전이 아닌 #1을 로드한다
     settings = get_settings()
     dataset = await make_loadable_line(db_session)
-    model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
-    model.is_used = False
     db_session.add(
         TrainedModel(
             dataset_id=dataset.id,
@@ -285,7 +287,6 @@ async def test_loaded_versions_are_kept_out_of_cleanup_and_file_deletion(db_sess
             base_model="BAAI/bge-m3",
             device="cpu",
             score=0.99,
-            is_used=True,
         )
     )
     await db_session.commit()
@@ -303,7 +304,7 @@ async def test_loaded_versions_are_kept_out_of_cleanup_and_file_deletion(db_sess
 
     # 확인: 정리에서 빠지고 파일을 지우려 하면 409, 언로드하면 지울 수 있다
     assert ("고객 문의 #1", "로드됨") in plan.protected
-    with pytest.raises(ConflictError, match="로드된 판"):
+    with pytest.raises(ConflictError, match="로드된 버전"):
         await model_catalog.delete_version_files(
             db_session, settings=settings, dataset_id=dataset.id, number=1
         )
@@ -316,7 +317,7 @@ async def test_loaded_versions_are_kept_out_of_cleanup_and_file_deletion(db_sess
 
 
 async def test_unload_all_forgets_every_loaded_version(db_session):
-    # 준비: 지난 실행에 로드한 판 둘
+    # 준비: 지난 실행에 로드한 버전 둘
     settings = get_settings()
     first = await make_loadable_line(db_session)
     second = await make_loadable_line(db_session, "백과 문장")
@@ -338,3 +339,73 @@ async def test_unload_all_forgets_every_loaded_version(db_session):
     assert await serving.count_loaded(db_session) == 0
     for made in (first, second):
         training.remove_dataset_models(settings, dataset_id=made.id)
+
+
+async def _embedding_line(db_session, *, vectors: bool = True):
+    """검색 임베딩 버전 #1(파일 · config.json · 문서 벡터)이 있는 데이터셋."""
+    dataset = await make_loadable_line(db_session, "질의와 오답", labels=None)
+    model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
+    model.settings = {"task": training.TASK_EMBEDDING, "max_len": 32}
+    await db_session.commit()
+    if vectors:
+        folder = get_settings().storage_path / str(model.folder)
+        (folder / training.VECTORS_FILE).write_bytes(b"0")
+    return dataset
+
+
+async def test_load_needs_document_vectors_for_an_embedding_version(db_session):
+    # 준비
+    settings = get_settings()
+    without = await _embedding_line(db_session, vectors=False)
+
+    # 실행 · 확인: 라벨 이름 대신 문서 벡터를 본다
+    with pytest.raises(InvalidInputError, match="문서 벡터"):
+        await serving.load(
+            db_session,
+            settings=settings,
+            dataset_id=without.id,
+            number=1,
+            device="cpu",
+            training_active=False,
+        )
+    training.remove_dataset_models(settings, dataset_id=without.id)
+
+
+async def test_search_returns_hits_and_predict_refuses_an_embedding_version(db_session):
+    # 준비
+    settings = get_settings()
+    dataset = await _embedding_line(db_session)
+    await serving.load(
+        db_session,
+        settings=settings,
+        dataset_id=dataset.id,
+        number=1,
+        device="cpu",
+        training_active=False,
+    )
+
+    # 실행
+    result = await serving.search(
+        db_session,
+        dataset_id=dataset.id,
+        number=1,
+        texts=["덕수궁의 원래 이름"],
+        top=2,
+        transport=search_server_transport(),
+    )
+
+    # 확인: 위 2개(번호 · 점수) · 문서 풀 크기, 분류 예측은 422 · 위 문서 수 범위 밖도 422
+    assert result.rows[0].hits == [(1, 0.9), (2, 0.5)]
+    assert (result.rows[0].tokens, result.documents, result.max_len) == (7, 3, 32)
+    with pytest.raises(InvalidInputError, match="문장 분류"):
+        await serving.predict(
+            db_session,
+            settings=settings,
+            dataset_id=dataset.id,
+            number=1,
+            texts=["가"],
+            transport=search_server_transport(),
+        )
+    with pytest.raises(InvalidInputError, match="위 문서 수"):
+        await serving.search(db_session, dataset_id=dataset.id, number=1, texts=["가"], top=0)
+    training.remove_dataset_models(settings, dataset_id=dataset.id)

@@ -18,7 +18,7 @@ from dent.modules.retrieval.schemas import ImportCreate
 from dent.system import connections as connections_service
 from dent.system import imports as imports_service
 from dent.system import jobs
-from dent.system.models import ConnectionRole, Import
+from dent.system.models import ConnectionRole, Import, Split
 from tests.system.helpers import DECISION_MODEL_URL, EMBEDDING_MODEL, EMBEDDING_URL, upload
 
 
@@ -115,3 +115,14 @@ def contains_decision_model(yes: float) -> httpx.MockTransport:
     transport = httpx.MockTransport(reply)
     transport.requests = requests  # type: ignore[attr-defined]
     return transport
+
+
+async def make_splits(db_session: AsyncSession, *, dataset_id: int) -> dict[str, int]:
+    """테스트 데이터셋에 분할 'train' · 'test'를 만든다. {'train' · 'eval'(test): 분할 번호}."""
+    found: dict[str, int] = {}
+    for position, (key, name) in enumerate((("train", "train"), ("eval", "test")), start=1):
+        split = Split(dataset_id=dataset_id, name=name, position=position)
+        db_session.add(split)
+        await db_session.flush()
+        found[key] = split.id
+    return found

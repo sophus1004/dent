@@ -415,6 +415,66 @@ async def test_undo_helper_run_trashes_queries_and_restores_documents(client, db
     assert state.json()["undone_events"]
 
 
+async def test_rules_only_no_models_reversible_and_preserves_human_grades(client, db_session):
+    finished = await import_csv(
+        db_session,
+        header=["question", "yes", "no"],
+        rows=[
+            ["정리할 질문", "서울 근무 규정", "서울 근무 �규정"],
+            ["직접 판정", "서울 근무 규정", "서울 근무 �규정"],
+            ["비슷한 글 유지", "서울 근무 규정", "서울 근무 규정 2"],
+        ],
+        mapping={"shape": "triplet", "query": "question", "positive": "yes", "negatives": ["no"]},
+    )
+    dataset_id = finished.dataset_id
+    manual = await db_session.scalar(select(Query.id).where(Query.text == "직접 판정"))
+    await db_session.execute(
+        update(Judgment)
+        .where(Judgment.query_id == manual, Judgment.grade == 0)
+        .values(source="human")
+    )
+    await db_session.commit()
+    url = f"{API}/datasets/{dataset_id}/helper"
+    response = await client.post(url, params={"rules_only": True})
+    assert response.status_code == 201, response.text
+    run_id = response.json()["id"]
+    assert (await client.post(url, params={"rules_only": True})).status_code == 409
+
+    def unexpected_call(_request):
+        raise AssertionError("규칙 실행 중 모델 요청")
+
+    await _run_latest_job(db_session, run_id, httpx.MockTransport(unexpected_call))
+    run = (await client.get(url)).json()["run"]
+    assert run["status"] == "done"
+    assert run["llm_tokens"] == run["decision_model_calls"] == 0
+    assert run["changed"] == 2
+    assert (
+        await db_session.scalar(select(func.count()).where(Document.text == "서울 근무 규정")) == 2
+    )
+    assert await db_session.scalar(select(func.count()).where(Judgment.grade == 0)) == 2
+    assert await db_session.scalar(select(func.count()).where(Judgment.source == "human")) == 1
+    result = await client.post(f"{API}/helper/{run_id}/undo", json={"event_id": None})
+    assert result.json()["reverted"] == 2
+    assert await db_session.scalar(select(func.count()).where(Judgment.grade == 0)) == 3
+    assert (
+        await db_session.scalar(select(func.count()).where(Document.text == "서울 근무 �규정")) == 1
+    )
+
+
+async def test_rules_only_does_not_launch_analysis_with_connected_models(client, db_session):
+    dataset_id = await _dataset(db_session)
+    await _connect_llm(db_session)
+    await connect_embedding(db_session)
+    url = f"{API}/datasets/{dataset_id}/helper"
+    run = (await client.post(url, params={"rules_only": True})).json()
+    await _run_latest_job(db_session, run["id"], fake_llm())
+    result = (await client.get(url)).json()["run"]
+    assert result["status"] == "done" and result["changed"] == 0
+    assert result["llm_tokens"] == 0 and result["model"] is None
+    assert not await db_session.scalar(select(Analysis.id))
+    assert not await db_session.scalar(select(Query.id))
+
+
 async def test_start_helper_returns_422_without_llm(client, db_session):
     # 준비
     dataset_id = await _dataset(db_session)

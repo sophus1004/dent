@@ -1,6 +1,6 @@
 <!--
-  분류 가져오기 3단계 '필드 맞추기': 원본의 칸을 분류의 문장 · 라벨 · 분할(선택)에 맞춘다. 분할 칸을 고르면 그 값
-  (train → 학습, test · validation → 평가)으로 나누고, 고르지 않으면 규칙(평가셋 15%, 같은 글은 한쪽)으로 나눈다.
+  분류 가져오기 3단계 '필드 맞추기': 원본의 칸을 분류의 문장 · 라벨 · 분할(선택)에 맞춘다. 분할 칸을 고르면 값마다
+  분할 하나(이름 = 값)로 넣는다. 값마다 넣을 분할은 4단계의 분할 카드에서 고친다.
   - 처음 열면 칸 이름으로 짐작한 값(POST /classification/mapping/suggest)을 채운다.
   - 문장 칸 · 라벨 칸은 꼭 고른다.
   - 'DENT에 들어갈 모양': 미리 보기 줄을 고른 칸대로 바꿔 보인다. 서버와 같은 규칙으로 건너뛸 줄(빈 문장 등)을 표시한다.
@@ -275,7 +275,7 @@ onBeforeUnmount(() => suggestController?.abort())
           :aria-invalid="problems.split ? true : undefined"
           @update:model-value="setColumn('split', $event)"
         >
-          <option :value="null">없음 · 규칙으로 나눔</option>
+          <option :value="null">없음</option>
           <option v-for="column in columns" :key="column" :value="column">{{ column }}</option>
         </NativeSelect>
         <span class="flex min-w-0 items-center gap-2 text-ui text-muted-foreground">
@@ -284,9 +284,9 @@ onBeforeUnmount(() => suggestController?.abort())
           </span>
           <template v-else-if="mapping.split">
             <Badge v-if="isSuggested('split')" class="h-5 px-1.5 text-meta text-muted-foreground">추천</Badge>
-            <span class="truncate">train → 학습 · test · validation → 평가 · 그 밖 → 규칙</span>
+            <span class="truncate">값마다 분할 · 4단계에서 고름</span>
           </template>
-          <span v-else class="truncate">평가셋 15% · 같은 글은 한쪽</span>
+          <span v-else class="truncate">4단계에서 고름</span>
         </span>
       </div>
 

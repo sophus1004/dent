@@ -3,7 +3,8 @@
 
 검색 학습 데이터는 흐름 3단계로 다룬다: 1 문서 → (질의 만들기) → 2 질의 → (오답 찾기) → 3 하드 네거티브.
 어느 모양으로 들어와도(문서만 · 쌍 · MRC · 세 쌍 · 점수) 이 세 표에 담는다.
-- 질의: 출처(원본 · 합성 · 사람)와, 합성이면 만든 문서를 적는다. train · valid · test는 나누지 않는다(한 덩어리).
+- 질의: 출처(원본 · 합성 · 사람)와, 합성이면 만든 문서를 적는다. 질의마다 분할(split_id, system_splits)을 둔다
+  (같은 묶음은 한 분할, splitting.py). 문서는 나누지 않는다(문서 풀은 하나).
 - 문서: 코퍼스. 같은 학습 글은 하나로 합친다. 나누기로 생긴 청크는 원문을 가리키고, 원문은 replaced_at을 적어 가린다.
   학습 글 = 머리말(제목 › 머리말 칸 › 구획 경로) + 본문에서 '떼기'로 고른 반복 구간을 뺀 것. 본문(text)은 바꾸지 않는다.
 - 반복 구간: 여러 문서에 되풀이되는 문장 · 메타 모양(이메일 · 저작권 표시 …). 사람이 떼기 · 남김을 고른다.
@@ -39,7 +40,13 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from dent.system.db import Base, check_in
-from dent.system.models import EMPTY_JSON_OBJECT, MODEL_NAME_MAX_LENGTH
+from dent.system.models import (
+    DATA_KEY_LENGTH,
+    EMPTY_JSON_ARRAY,
+    EMPTY_JSON_OBJECT,
+    MODEL_NAME_MAX_LENGTH,
+)
+from dent.system.splits import DEFAULT_EVAL_SHARE
 from dent.system.text import TEXT_HASH_LENGTH
 
 # 질의 한 건의 최대 글자 수. 이보다 길면 질의가 아니라 문서를 붙여 넣은 것이다.
@@ -57,6 +64,7 @@ DOC_KEY_MAX_LENGTH = 200
 # 출처 · 상태 같은 고정 값의 최대 길이
 ENUM_MAX_LENGTH = 16
 
+
 # 판정 등급의 범위: 0 = 오답, 1~3 = 정답(클수록 더 맞음)
 GRADE_MIN = 0
 GRADE_MAX = 3
@@ -64,9 +72,12 @@ GRADE_MAX = 3
 # 정답으로 보는 가장 낮은 등급
 POSITIVE_MIN_GRADE = 1
 
-# 머리말 칸 값 · 묶음 칸 값의 최대 글자 수
+# 머리말 칸 값 · 원문 칸 값의 최대 글자 수
 HEADER_MAX_LENGTH = 1_000
 GROUP_KEY_MAX_LENGTH = 200
+
+# 원문 속성 값 하나의 최대 글자 수 (시행일 · 버전 · 부서 같은 짧은 값이라 넘으면 자른다)
+ATTRIBUTE_VALUE_MAX_LENGTH = 500
 
 # 데이터셋 설정의 기본값: 질의 · 문서 최대 토큰, 질의마다 오답 수(bge train_group_size 8 = 정답 1 + 오답 7),
 # 오답 찾기 순위 범위(FlagEmbedding 기본 10~210에 맞춤), 정답 유사도 대비 거짓 오답 경계,
@@ -278,6 +289,12 @@ class Query(Base):
     # 학습에서 뺀 이유: manual · duplicate · helper. 비어 있으면 학습에 쓴다.
     exclude_reason: Mapped[str | None] = mapped_column(String(ENUM_MAX_LENGTH))
 
+    # 분할(system_splits). 같은 묶음(같은 글 · 근접 중복 · 같은 원문 · 같은 청크에서 만든 질의)은 한 분할에 둔다.
+    # 비면 '분할 없음'. 분할마다 세기 · 거르기가 잦다.
+    split_id: Mapped[int | None] = mapped_column(
+        ForeignKey("system_splits.id", ondelete="SET NULL"), index=True
+    )
+
     # 휴지통에 넣은 시각
     trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -328,8 +345,11 @@ class Document(Base):
     # 나누기가 찾은 구획 경로 (제목 › 제목). 나누지 않았거나 구조가 없으면 빈 문자열.
     section: Mapped[str] = mapped_column(Text, server_default="")
 
-    # 묶음 칸 값 (가져올 때 고른 칸). 나중에 train · test로 나눌 때 같은 값끼리 한쪽에 두려고 남긴다.
+    # 원문 칸 값 (가져올 때 고른 칸). 값이 같은 문서는 한 원문의 조각이다(origins.py).
     group_key: Mapped[str | None] = mapped_column(String(GROUP_KEY_MAX_LENGTH))
+
+    # 원문 속성 {칸 이름: 값} (가져올 때 고른 칸들, 값은 글자). 나누면 청크가 물려받는다. 코퍼스 내보내기에 싣는다.
+    attributes: Mapped[dict[str, str]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
 
     # 본문
     text: Mapped[str] = mapped_column(Text)
@@ -492,6 +512,9 @@ class DatasetSettings(Base):
 
     # 질의 만들기: 후보 가운데 질문형의 몫(%). 나머지는 검색어형이다.
     question_share: Mapped[int] = mapped_column(Integer, server_default=str(DEFAULT_QUESTION_SHARE))
+
+    # 평가셋 몫(%): 규칙으로 나눌 때 묶음 열쇠의 해시 몫이 이보다 작으면 평가 (10 · 15 · 20)
+    eval_share: Mapped[int] = mapped_column(Integer, server_default=str(DEFAULT_EVAL_SHARE))
 
     # 첫 뜻 분석의 기준 검색 점수 {recall_at_10, mrr_at_10} (정제 전 → 후를 견준다)
     baseline: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
@@ -827,3 +850,212 @@ class HelperChange(Base):
 
     # 되돌린 시각
     undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ModelResult(Base):
+    """학습한 검색 버전이 평가 질의 하나를 찾은 결과: 첫 정답 순위 · 점수 · 위 문서."""
+
+    __tablename__ = "retrieval_model_results"
+    __table_args__ = (UniqueConstraint("trained_model_id", "query_id"),)
+
+    # 결과 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 버전 번호. 버전 기록을 지우면 결과도 지운다. 버전마다 결과를 읽는다.
+    trained_model_id: Mapped[int] = mapped_column(
+        ForeignKey("system_trained_models.id", ondelete="CASCADE"), index=True
+    )
+    # 평가 질의 번호. 질의를 영구히 지우면 결과도 지운다.
+    query_id: Mapped[int] = mapped_column(
+        ForeignKey("retrieval_queries.id", ondelete="CASCADE"), index=True
+    )
+    # 첫 정답 순위(문서 전체에서 정확한 순위) · nDCG@10 · Recall@10
+    rank: Mapped[int] = mapped_column(Integer)
+    ndcg: Mapped[float] = mapped_column(REAL)
+    recall: Mapped[float] = mapped_column(REAL)
+    # 위 10 문서 [[문서 번호, 점수], …] (점수가 높은 것부터)
+    top: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_ARRAY)
+    # 정답 문서마다 순위 {문서 번호: 순위}
+    positives: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+
+
+class BaseScore(Base):
+    """베이스 모델을 학습 없이 잰 점수(리더보드의 '베이스' 줄). 데이터 지문 · 베이스 모델마다 하나."""
+
+    __tablename__ = "retrieval_base_scores"
+    __table_args__ = (UniqueConstraint("dataset_id", "base_model", "data_key"),)
+
+    # 점수 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 데이터셋 번호. 데이터셋을 지우면 점수도 지운다.
+    dataset_id: Mapped[int] = mapped_column(
+        ForeignKey("system_datasets.id", ondelete="CASCADE"), index=True
+    )
+    # 베이스 모델 이름(허깅페이스 저장소) · 잰 데이터의 지문(버전의 data_key와 같은 계산)
+    base_model: Mapped[str] = mapped_column(Text)
+    data_key: Mapped[str] = mapped_column(String(DATA_KEY_LENGTH))
+    # nDCG@10 · Recall@10 · MRR@10 · 정답 순위 칸 · 리더보드 지표 · 걸린 초
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+    # 평가 질의마다 첫 정답 순위 {질의 번호: 순위} (버전 페이지의 '베이스' 칸)
+    ranks: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+    # 잰 시각
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ---------- 평가 데이터 ----------
+
+# 평가 데이터 한 벌의 최대 질의 수 · 질의 하나의 최대 정답 수(손으로 모은 평가 데이터는 수백 ~ 수천 줄이다)
+EVAL_MAX_QUERIES = 5_000
+EVAL_MAX_ANSWERS = 50
+# 평가 데이터 이름(올린 파일 이름) · 정답 하나의 최대 글자 수
+EVAL_NAME_MAX_LENGTH = 200
+EVAL_ANSWER_MAX_LENGTH = 2_000
+
+
+class EvalAnswerBy(StrEnum):
+    """평가 데이터의 정답 칸이 가리키는 것. 정답 하나는 코퍼스의 문서 몇 개를 맞는 문서로 묶는다."""
+
+    # DENT 문서 번호(코퍼스 내보내기의 _id): 그 문서 · 같은 글 · 근접 중복 · 나눈 청크
+    DOCUMENT = "document"
+    # 원본의 문서 번호 칸(가져올 때 고른 칸, 나누면 청크가 물려받음): 그 값을 가진 문서
+    DOC_KEY = "doc_key"
+    # 원문 칸 값: 그 원문의 문서
+    ORIGIN = "origin"
+    # 답 글: 학습 글에 이 글이 든 문서
+    TEXT = "text"
+
+
+class EvalRunStatus(StrEnum):
+    """평가 데이터로 잰 한 번의 상태."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
+class EvalSet(Base):
+    """가져온 평가 데이터 한 벌(질의 · 정답). 로드한 버전마다 몇 번이든 잰다."""
+
+    __tablename__ = "retrieval_eval_sets"
+    __table_args__ = (CheckConstraint(check_in("answer_by", EvalAnswerBy), name="answer_by"),)
+
+    # 평가 데이터 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 데이터셋 번호. 데이터셋을 지우면 평가 데이터도 지운다. 데이터셋마다 목록을 읽는다.
+    dataset_id: Mapped[int] = mapped_column(
+        ForeignKey("system_datasets.id", ondelete="CASCADE"), index=True
+    )
+    # 이름(올린 파일 이름)
+    name: Mapped[str] = mapped_column(String(EVAL_NAME_MAX_LENGTH))
+    # 정답 칸이 가리키는 것
+    answer_by: Mapped[str] = mapped_column(String(ENUM_MAX_LENGTH))
+    # 고른 칸 {"query": 질의 칸, "answer": 정답 칸, "sheet": 시트}
+    columns: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+    # 질의 수 · 정답 수(같은 질의의 줄은 하나로 합친 뒤)
+    query_count: Mapped[int] = mapped_column(Integer)
+    answer_count: Mapped[int] = mapped_column(Integer)
+    # 가져온 시각
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EvalQuery(Base):
+    """평가 데이터의 질의 하나와 정답들."""
+
+    __tablename__ = "retrieval_eval_queries"
+
+    # 질의 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 평가 데이터 번호. 평가 데이터를 지우면 질의도 지운다. 평가 데이터마다 질의를 읽는다.
+    eval_set_id: Mapped[int] = mapped_column(
+        ForeignKey("retrieval_eval_sets.id", ondelete="CASCADE"), index=True
+    )
+    # 파일에서 처음 나온 차례(0부터)
+    position: Mapped[int] = mapped_column(Integer)
+    # 질의 글
+    text: Mapped[str] = mapped_column(Text)
+    # 정답들(정답 칸의 값, 처음 나온 차례)
+    answers: Mapped[list[str]] = mapped_column(JSONB, server_default=EMPTY_JSON_ARRAY)
+
+
+class EvalRun(Base):
+    """평가 데이터 한 벌을 로드한 버전 하나로 잰 한 번."""
+
+    __tablename__ = "retrieval_eval_runs"
+    __table_args__ = (CheckConstraint(check_in("status", EvalRunStatus), name="status"),)
+
+    # 잰 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 평가 데이터 번호. 평가 데이터를 지우면 잰 기록도 지운다.
+    eval_set_id: Mapped[int] = mapped_column(
+        ForeignKey("retrieval_eval_sets.id", ondelete="CASCADE"), index=True
+    )
+    # 버전 번호. 버전 기록을 지우면 잰 기록도 지운다.
+    trained_model_id: Mapped[int] = mapped_column(
+        ForeignKey("system_trained_models.id", ondelete="CASCADE"), index=True
+    )
+    # 상태 · 실패 까닭
+    status: Mapped[str] = mapped_column(
+        String(ENUM_MAX_LENGTH), server_default=EvalRunStatus.PENDING.value
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    # nDCG@10 · Recall@10 · MRR@10 · 모두 찾음@10 · 1위 · 정답 순위 칸 · 잰 질의 · 코퍼스에 없는 정답 · 문서 수
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_OBJECT)
+    # 넣은 시각 · 끝난 시각
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EvalResult(Base):
+    """평가 데이터의 질의 하나를 버전 하나로 찾은 결과."""
+
+    __tablename__ = "retrieval_eval_results"
+    __table_args__ = (UniqueConstraint("eval_run_id", "eval_query_id"),)
+
+    # 결과 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 잰 번호. 잰 기록을 지우면 결과도 지운다. 잰 번호마다 결과를 읽는다.
+    eval_run_id: Mapped[int] = mapped_column(
+        ForeignKey("retrieval_eval_runs.id", ondelete="CASCADE"), index=True
+    )
+    # 평가 데이터의 질의 번호. 질의를 지우면(평가 데이터를 지우면) 결과도 지운다.
+    eval_query_id: Mapped[int] = mapped_column(
+        ForeignKey("retrieval_eval_queries.id", ondelete="CASCADE"), index=True
+    )
+    # 잰 질의인지(정답 가운데 하나라도 코퍼스에 있음). 아니면 점수에 넣지 않는다.
+    scored: Mapped[bool] = mapped_column(Boolean)
+    # 첫 정답 순위(위 100 안). 위 100에 정답이 없으면 비운다.
+    rank: Mapped[int | None] = mapped_column(Integer)
+    # nDCG@10 · Recall@10(정답 묶음마다 하나로 셈)
+    ndcg: Mapped[float] = mapped_column(REAL)
+    recall: Mapped[float] = mapped_column(REAL)
+    # 모든 정답 묶음을 위 10에서 찾았는지
+    all_found: Mapped[bool] = mapped_column(Boolean)
+    # 정답마다 [{"rank": 순위 | null, "missing": 코퍼스에 없음}] (정답 차례)
+    found: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_ARRAY)
+    # 위 10 문서 [[문서 번호, 점수], …] (점수가 높은 것부터)
+    top: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_ARRAY)
+
+
+class ModelEvalResult(Base):
+    """모델 평가의 대상 하나에서 질의 하나를 찾은 결과(점수는 system_model_eval_scores).
+
+    다른 데이터셋의 질의도 재므로 질의 번호에 외래 키를 걸지 않고 글을 함께 남긴다(질의를 지워도 결과는 남음).
+    """
+
+    __tablename__ = "retrieval_model_eval_results"
+
+    # 결과 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 점수(평가 · 대상). 점수를 지우면 결과도 지운다. 점수마다 결과를 읽는다.
+    score_id: Mapped[int] = mapped_column(
+        ForeignKey("system_model_eval_scores.id", ondelete="CASCADE"), index=True
+    )
+    # 질의 번호(잴 때) · 글
+    query_id: Mapped[int] = mapped_column(BigInteger)
+    text: Mapped[str] = mapped_column(Text)
+    # 첫 정답 순위(문서 전체에서 정확한 순위) · nDCG@10 · Recall@10
+    rank: Mapped[int] = mapped_column(Integer)
+    ndcg: Mapped[float] = mapped_column(REAL)
+    recall: Mapped[float] = mapped_column(REAL)
+    # 위 10 문서 [[문서 번호, 점수], …] (점수가 높은 것부터)
+    top: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_JSON_ARRAY)

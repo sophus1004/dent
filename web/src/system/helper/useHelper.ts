@@ -40,6 +40,8 @@ export interface HelperApi {
   leftRoute(datasetId: number, item: HelperLeftItem): RouteLocationRaw
   // LLM 연결이 있어야 시작하는지 (없으면 true로 본다). 학습 도우미는 LLM 없이 돈다.
   needsLlm?: boolean
+  // 모델이 없어도 설정 카드에서 규칙 작업을 실행할 수 있는지
+  canRunRules?: boolean
   // 끝난 뒤 '남은 것'(사람이 골라 AI로 고치기)이 있는지 (없으면 true로 본다). 학습 도우미는 없다.
   hasLeft?: boolean
   // 실행 전 창의 소개(하는 일 · 반영 · 보이는 연결). 없으면 데이터 도우미의 소개
@@ -221,6 +223,3 @@ export function useHelper(datasetId: MaybeRefOrGetter<number>, api: HelperApi) {
 
   return { run, events, undone, loading, loadError, actionError, busy, isRunning, load, start, stop, undo, answer, fix }
 }
-
-// useHelper가 돌려주는 것
-export type HelperState = ReturnType<typeof useHelper>

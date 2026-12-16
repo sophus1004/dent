@@ -1,31 +1,23 @@
 <!--
-  고른 모델 판의 머리 (학습 모드 · 진행 탭의 오른쪽 위):
-    수     평가셋 F1(학습 전보다) · 지금까지 가장 좋은 판과의 차(나아짐 · 나빠짐, 새로 맞힘 · 새로 틀림) · 학습 − 평가 정확도
+  고른 모델 버전의 머리 (학습 모드 · 진행 탭의 오른쪽 위):
+    수     평가셋 F1 · 지금까지 가장 좋은 버전과의 차(나아짐 · 나빠짐, 새로 맞힘 · 새로 틀림) · 학습 − 평가 정확도
     오른쪽 바탕 모델 · 데이터(문장 · 평가셋) · 뒤에 고친 것 · 시간 · 장치
-    머리   쓰는 중 배지 또는 [쓰는 모델로], 모델 파일이 남아 있는지
+    머리   번호 · 끝난 때 · 체크포인트가 남아 있는지
 -->
 <script setup lang="ts">
-import { Box, Plug, Scale, Target, TrendingUp } from '@lucide/vue'
+import { Box, Scale, Target, TrendingUp } from '@lucide/vue'
 import { computed } from 'vue'
 
 import { dateTimeText, fmt } from '@/system/format'
-import { Button } from '@/system/ui/button'
 
-import { baselineOf, clock, scoreText } from '@/modules/classification/training/words'
+import { clock, scoreText } from '@/modules/classification/training/words'
 import type { TrainedModelRead } from '@/modules/classification/types'
 
 const props = defineProps<{
   model: TrainedModelRead
   models: TrainedModelRead[]
-  busy: boolean
 }>()
 
-const emit = defineEmits<{
-  use: []
-  openWrong: [bucket: 'data' | 'model']
-}>()
-
-const baseline = computed(() => baselineOf(props.models))
 const newly = computed(() => props.model.metrics.newly ?? null)
 const against = computed(() => props.models.find((other) => other.number === newly.value?.against) ?? null)
 const gain = computed(() =>
@@ -48,30 +40,12 @@ const verdict = computed(() => {
     <div class="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 border-b py-1.5 pr-3.5 pl-[18px]">
       <h2 class="inline-flex items-center gap-2 text-body font-semibold"><Box class="size-4 text-muted-foreground" />#{{ model.number }}</h2>
       <span class="text-meta text-muted-foreground">{{ dateTimeText(model.finished_at ?? model.created_at) }}</span>
-      <span v-if="!model.has_files && model.status === 'done'" class="text-meta text-muted-foreground">· 파일 지움 · 기록만</span>
-      <span class="ml-auto flex items-center gap-2">
-        <span v-if="model.is_used" class="inline-flex h-5 items-center rounded-md bg-primary px-1.5 text-meta font-semibold text-primary-foreground">쓰는 중</span>
-        <Button
-          v-else-if="model.status === 'done'"
-          variant="outline"
-          size="sm"
-          :disabled="busy"
-          data-action="model-use"
-          @click="emit('use')"
-        >
-          <Plug />쓰는 모델로
-        </Button>
-      </span>
+      <span v-if="!model.has_files && model.status === 'done'" class="text-meta text-muted-foreground">· 체크포인트 지움 · 기록만</span>
     </div>
     <div class="flex flex-wrap items-start gap-x-6 gap-y-3 px-[18px] py-4">
       <div>
         <div class="flex items-center gap-1.5 text-ui text-muted-foreground"><Target class="size-3.5" />F1 · 평가셋</div>
         <div class="text-kpi font-semibold tracking-[-0.02em]" data-model-score>{{ scoreText(model.score) }}</div>
-        <div class="text-meta text-muted-foreground">
-          학습 전보다
-          <template v-if="baseline !== null && model.score !== null">{{ model.score - baseline >= 0 ? '+' : '' }}{{ (model.score - baseline).toFixed(3) }}</template>
-          <template v-else>—</template>
-        </div>
       </div>
       <div v-if="against">
         <div class="flex items-center gap-1.5 text-ui text-muted-foreground"><TrendingUp class="size-3.5" />#{{ against.number }}보다</div>

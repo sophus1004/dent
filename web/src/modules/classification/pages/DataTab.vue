@@ -47,8 +47,8 @@ const props = defineProps<{
   dataset: DatasetRead
 }>()
 
-// 쓰는 모델(있으면 거르기 줄에 '모델' 거르기를 보인다)
-const { usedModel } = useTraining(() => props.dataset.id)
+// 가장 좋은 버전(있으면 거르기 줄에 '모델' 거르기를 보인다)
+const { bestModel } = useTraining(() => props.dataset.id)
 
 // 쪽을 넘길 때 표 윗부분이 상단 바(52px) 밑에서 조금 떨어져 보이게 하는 여백
 const PAGE_SCROLL_OFFSET = 64
@@ -270,7 +270,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
         class="min-w-0 flex-1"
         :filters="current"
         :dataset="dataset"
-        :model-number="usedModel?.number ?? null"
+        :model-number="bestModel?.number ?? null"
         @change="changeFilters"
       />
       <div class="inline-flex shrink-0 rounded-md border border-border-strong bg-card p-0.5 shadow-(--shadow-xs)" role="group" aria-label="보기">
@@ -298,7 +298,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       @change="changeFilters"
     />
 
-    <div v-else ref="card" class="card mt-3 overflow-clip">
+    <div v-else ref="card" class="card data-results mt-3 overflow-clip">
       <div class="flex h-11 items-center gap-2 border-b px-4">
         <Skeleton v-if="!result && !loadError" class="h-5 w-24" />
         <template v-else-if="result">

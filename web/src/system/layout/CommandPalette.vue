@@ -3,13 +3,13 @@
   '작업' 묶음에는 각 모듈이 내놓은 바로가기(commands)가 먼저 온다. 예: 새 데이터셋 가져오기
 -->
 <script setup lang="ts">
-import { Activity, Boxes, History, House, Settings, SunMoon, Workflow, type LucideIcon } from '@lucide/vue'
+import { Activity, Boxes, Database, LayoutDashboard, History, House, Settings, SunMoon, Workflow, type LucideIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { openInNewTab, STUDIO_URL } from '@/system/apps'
-import { useModules } from '@/system/module'
+import { useWorkspace } from '@/system/workspace'
 import { settingsPath } from '@/system/settings'
 import { cycleTheme, nextTheme, theme, THEME_NAMES } from '@/system/theme'
 import {
@@ -31,10 +31,12 @@ interface PaletteCommand {
 
 const isOpen = defineModel<boolean>('open', { required: true })
 const router = useRouter()
-const modules = useModules()
+const { modules, datasets } = useWorkspace()
 
 const moveCommands: PaletteCommand[] = [
   { label: '홈', icon: House, run: () => void router.push('/') },
+  { label: '데이터셋', icon: Database, run: () => void router.push('/datasets') },
+  { label: '전체 현황', icon: LayoutDashboard, run: () => void router.push('/overview') },
   { label: '설정', icon: Settings, run: () => void router.push(settingsPath('models')) },
   { label: '시스템 모델', icon: Boxes, hint: '설정', run: () => void router.push(settingsPath('models')) },
   { label: '상태', icon: Activity, hint: '설정', run: () => void router.push(settingsPath('status')) },
@@ -74,7 +76,7 @@ useEventListener(document, 'keydown', (event: KeyboardEvent) => {
 
 <template>
   <CommandDialog v-model:open="isOpen">
-    <CommandInput placeholder="화면 · 명령 검색">
+    <CommandInput placeholder="기능 · 데이터셋 검색">
       <span class="kbd">esc</span>
     </CommandInput>
     <CommandList>
@@ -105,6 +107,14 @@ useEventListener(document, 'keydown', (event: KeyboardEvent) => {
           <span v-if="command.hint" class="ml-auto text-meta text-muted-foreground">
             {{ command.hint }}
           </span>
+        </CommandItem>
+      </CommandGroup>
+      <CommandGroup v-if="datasets.length" heading="데이터셋">
+        <CommandItem v-for="d in datasets" :key="d.path" :value="d.module.name + ' ' + d.name + ' ' + d.path"
+          @select="isOpen = false; router.push(d.path)">
+          <component :is="d.module.workspace.icon" />
+          <span class="truncate">{{ d.name }}</span>
+          <span class="ml-auto text-meta text-muted-foreground">{{ d.module.name }}</span>
         </CommandItem>
       </CommandGroup>
     </CommandList>

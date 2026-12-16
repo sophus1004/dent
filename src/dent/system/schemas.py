@@ -16,9 +16,11 @@ from dent.system.models import (
     API_KEY_MAX_LENGTH,
     CONNECTION_NAME_MAX_LENGTH,
     DATASET_NAME_MAX_LENGTH,
+    MAX_SPLITS,
     MAX_WORKERS,
     MIN_WORKERS,
     MODEL_NAME_MAX_LENGTH,
+    SPLIT_NAME_MAX_LENGTH,
     STATUS_MAX_LENGTH,
     ConnectionRole,
     ExportStatus,
@@ -27,6 +29,7 @@ from dent.system.models import (
     ImportSource,
     ImportStatus,
     LlmProvider,
+    TrainingRole,
 )
 
 # 설명 입력의 최대 글자 수. 기준을 몇 문단 적을 수 있을 만큼.
@@ -181,6 +184,44 @@ class HuggingFacePreviewRead(BaseModel):
 # ---------- 가져오기 ----------
 
 
+# 가져오기 분할 계획에 적을 수 있는 원본 분할 값 수 (허깅페이스 분할 · 분할 칸 값)
+MAX_PLAN_VALUES = 100
+
+
+class SplitPlanValueCreate(BaseModel):
+    """원본 분할 값 하나를 넣을 분할 (없는 이름이면 새로 만든다)."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 원본 분할 값 (분할 칸 값 · 허깅페이스 분할 이름)
+    value: str = Field(min_length=1, max_length=SPLIT_NAME_MAX_LENGTH)
+
+    # 넣을 분할 이름
+    name: str = Field(min_length=1, max_length=SPLIT_NAME_MAX_LENGTH)
+
+
+class SplitPlanCreate(BaseModel):
+    """가져오기 · 데이터 추가의 분할 계획."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # source: 원본 분할 그대로(분할 칸 · 허깅페이스 이름, 없는 줄은 규칙) · existing: 기존 분할 하나로 ·
+    # new: 새 분할 하나로 · rule: 지금 규칙으로 나눔
+    mode: Literal["source", "existing", "new", "rule"] = "source"
+
+    # source: 원본 값마다 넣을 분할 (주지 않은 값은 이름 그대로)
+    values: list[SplitPlanValueCreate] = Field(default_factory=list, max_length=MAX_PLAN_VALUES)
+
+    # existing: 넣을 분할 번호
+    split_id: int | None = None
+
+    # new: 새 분할 이름
+    name: str | None = Field(default=None, min_length=1, max_length=SPLIT_NAME_MAX_LENGTH)
+
+    # 이미 있는 항목과 같은 묶음이면 그 항목의 분할을 따른다(누수 막음)
+    follow_groups: bool = True
+
+
 class SourceCreate(BaseModel):
     """가져올 곳 입력: 올린 파일이나 허깅페이스. 모듈의 가져오기 입력이 이것을 이어 받는다."""
 
@@ -203,6 +244,9 @@ class SourceCreate(BaseModel):
 
     # 가져올 허깅페이스 분할들 (huggingface). null이면 전부.
     splits: list[str] | None = None
+
+    # 분할 계획. 비면 원본 분할 그대로(없는 줄은 규칙) · 이미 있는 묶음을 따름
+    split_plan: SplitPlanCreate | None = None
 
 
 class ExamplePlantedRead(BaseModel):
@@ -740,12 +784,16 @@ CLEANUP_KEY_MAX_LENGTH = 1024
 # 정리 한 번에 받는 열쇠 수 상한
 CLEANUP_MAX_KEYS = 500
 
-# 판을 로드할 장치 글자의 최대 길이 (판 기록의 장치 칸과 같다)
+# 버전을 로드할 장치 글자의 최대 길이 (버전 기록의 장치 칸과 같다)
 LOAD_DEVICE_MAX_LENGTH = STATUS_MAX_LENGTH
 
 # 예측할 문장 하나의 최대 글자 수 · 한 번에 받는 문장 수(serving과 모델 서버가 같은 값을 쓴다)
 PREDICT_TEXT_MAX_LENGTH = 5_000
 PREDICT_MAX_TEXTS = 64
+
+# 검색 임베딩 버전으로 찾을 때 질의마다 돌려줄 위 문서 수(기본 · 상한, serving과 모델 서버가 같은 값을 쓴다)
+SEARCH_TOP_DEFAULT = 10
+SEARCH_TOP_MAX = 100
 
 
 class ModelUseRead(BaseModel):
@@ -754,7 +802,7 @@ class ModelUseRead(BaseModel):
     # 모듈 이름(예: classification). 모든 모듈이 같이 쓰는 연결이면 null
     module: str | None
 
-    # 쓰는 일: 쓰는 모델 · 학습한 판 · 학습 베이스 · 길이 세기
+    # 쓰는 일: 학습한 버전 · 학습 베이스 · 길이 세기
     role: str
 
 
@@ -783,11 +831,10 @@ class ModelEntryRead(BaseModel):
     # 마지막으로 바뀐 때. 모르면 null
     last_at: datetime | None
 
-    # 학습한 모델: 판 수 · 쓰는 판 · 그 점수 · 가장 좋은 판 · 학습이 도는지
+    # 학습한 모델: 버전 수 · 가장 좋은 버전 · 그 점수 · 학습이 도는지
     versions: int
-    used_number: int | None
-    used_score: float | None
     best_number: int | None
+    best_score: float | None
     running: bool
 
     # 베이스 모델 · 토크나이저: 상태(ready) · 저장소 · 커밋 · 폴더 · 파일 수 · 크기
@@ -815,7 +862,7 @@ class BaseModelRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    # 이름(허깅페이스 저장소) · 출처(default · hub) · 이 PC에 파일이 있는지 · 받은 판(커밋)
+    # 이름(허깅페이스 저장소) · 출처(default · hub) · 이 PC에 파일이 있는지 · 받은 커밋
     name: str
     source: str
     ready: bool
@@ -846,7 +893,7 @@ class RepoFileRead(BaseModel):
 
 
 class RepoPlanRead(BaseModel):
-    """받기 전에 본 저장소: 판 · 모양 · 받을 파일과 크기."""
+    """받기 전에 본 저장소: 버전 · 모양 · 받을 파일과 크기."""
 
     name: str
     revision: str
@@ -884,9 +931,9 @@ class LossCurveRead(BaseModel):
 
 
 class TrainedVersionRead(BaseModel):
-    """학습한 모델의 판 하나."""
+    """학습한 모델의 버전 하나."""
 
-    # 판 번호(#n)와 상태
+    # 버전 번호(#n)와 상태
     number: int
     status: str
 
@@ -894,9 +941,8 @@ class TrainedVersionRead(BaseModel):
     base_model: str
     device: str
 
-    # 평가셋 점수(모듈의 주 지표) · 쓰는 판인지 · 가장 좋은 판인지 · 학습 도우미의 결정(유지 · 되돌림)
+    # 평가셋 점수(모듈의 주 지표) · 가장 좋은 버전인지 · 학습 도우미의 결정(유지 · 되돌림)
     score: float | None
-    is_used: bool
     is_best: bool
     kept: bool | None
 
@@ -915,7 +961,7 @@ class TrainedVersionRead(BaseModel):
     # 에폭마다 손실(리더보드의 그림). 모듈이 적지 않았으면 None
     curve: LossCurveRead | None
 
-    # 학습 · 평가 데이터 지문. 같으면 같은 데이터로 학습한 판이다. 모르면 None
+    # 학습 · 평가 데이터 지문. 같으면 같은 데이터로 학습한 버전이다. 모르면 None
     data_key: str | None
 
     # 파일 크기(바이트). 파일을 지웠으면 0 · 파일이 있는지
@@ -930,14 +976,72 @@ class TrainedVersionRead(BaseModel):
 
 
 class TrainedLineRead(BaseModel):
-    """데이터셋 하나의 판 줄."""
+    """데이터셋 하나의 버전 줄."""
 
     dataset_id: int
     dataset_name: str
     module: str
 
-    # 판들, 새것부터
+    # 버전들, 새것부터
     versions: list[TrainedVersionRead]
+
+    # 체크포인트를 남길 버전 수(이 데이터셋에 정한 수, 없으면 지난번 값) · 고를 수 있는 범위
+    keep_files: int
+    keep_files_range: list[int]
+
+
+class KeepVersionRead(BaseModel):
+    """남길 수를 바꿀 때 보이는 버전 하나."""
+
+    # 버전 번호 · 평가셋 점수(모듈의 주 지표) · 가장 좋은 버전인지
+    number: int
+    score: float | None
+    is_best: bool
+
+    # 체크포인트 크기(바이트)
+    size_bytes: int
+
+
+class KeepPlanRead(BaseModel):
+    """남길 체크포인트 수를 count로 두면 남는 것 · 지우는 것."""
+
+    dataset_id: int
+
+    # 볼 수 · 지금 정해 둔 수 · 고를 수 있는 범위
+    count: int
+    saved: int
+    keep_files_range: list[int]
+
+    # 체크포인트가 남는 버전(남기는 차례) · 수 밖이지만 로드되어 남기는 버전 · 지우는 버전(새것부터)
+    keep: list[KeepVersionRead]
+    held: list[KeepVersionRead]
+    remove: list[KeepVersionRead]
+
+    # 지우면 비우는 바이트
+    freed_bytes: int
+
+    # 학습이 기다리거나 도는 중이라 학습이 끝날 때 지우는지
+    deferred: bool
+
+
+class KeepUpdate(BaseModel):
+    """남길 체크포인트 수 바꾸기."""
+
+    # 남길 버전 수. 범위 밖이면 422
+    keep_files: int
+
+
+class KeepResultRead(BaseModel):
+    """남길 체크포인트 수를 바꾼 결과."""
+
+    count: int
+
+    # 체크포인트를 지운 버전 번호 · 비운 바이트
+    removed: list[int]
+    freed_bytes: int
+
+    # 학습이 끝날 때 지우는지
+    deferred: bool
 
 
 class CleanupItemRead(BaseModel):
@@ -1004,9 +1108,9 @@ class ModelRemovedRead(BaseModel):
 
 
 class ModelSettingsRead(BaseModel):
-    """학습한 모델 파일의 설정(지난번 학습 준비 카드에 적은 남길 판 수, 정리 화면이 읽는다)."""
+    """학습한 모델 파일의 설정(지난번에 정한 남길 체크포인트 수: 아직 정하지 않은 데이터셋이 쓴다)."""
 
-    # 데이터셋마다 모델 파일을 남길 판 수(쓰는 판 · 점수 높은 판부터) · 고를 수 있는 범위
+    # 체크포인트를 남길 버전 수(점수 높은 버전부터) · 고를 수 있는 범위
     keep_files: int
     min_keep_files: int
     max_keep_files: int
@@ -1015,12 +1119,12 @@ class ModelSettingsRead(BaseModel):
 class ModelSettingsUpdate(BaseModel):
     """학습한 모델 파일의 설정 바꾸기."""
 
-    # 데이터셋마다 모델 파일을 남길 판 수. 범위 밖이면 422
+    # 아직 정하지 않은 데이터셋이 쓸 남길 체크포인트 수. 범위 밖이면 422
     keep_files: int
 
 
 class DeviceRead(BaseModel):
-    """이 PC의 장치 하나(판을 로드할 곳)."""
+    """이 PC의 장치 하나(버전을 로드할 곳)."""
 
     # 장치 글자(cuda:0 · mps · cpu) · 사람이 읽는 이름 · 자세한 이름
     key: str
@@ -1072,7 +1176,7 @@ class EmbeddedDownloadRead(BaseModel):
 
 
 class LoadCreate(BaseModel):
-    """판 · 내장 모델 로드 입력."""
+    """버전 · 내장 모델 로드 입력."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -1081,9 +1185,9 @@ class LoadCreate(BaseModel):
 
 
 class LoadedRead(BaseModel):
-    """로드한 판 하나와 지금 단계."""
+    """로드한 버전 하나와 지금 단계."""
 
-    # 판 기록 번호(모든 데이터셋에서 하나) · 데이터셋 · 판 번호 · 모듈 · 베이스 모델 · 점수
+    # 버전 기록 번호(모든 데이터셋에서 하나) · 데이터셋 · 버전 번호 · 모듈 · 베이스 모델 · 점수
     model_id: int
     dataset_id: int
     dataset_name: str
@@ -1108,15 +1212,15 @@ class LoadedRead(BaseModel):
 
 
 class LoadedListRead(BaseModel):
-    """로드한 판 목록(로드한 순서)."""
+    """로드한 버전 목록(로드한 순서)."""
 
-    # 로드한 판들 · 로드할 수 있는 최대 수
+    # 로드한 버전들 · 로드할 수 있는 최대 수
     items: list[LoadedRead]
     max_loaded: int
 
 
 class ServerSpecRead(BaseModel):
-    """관리 프로세스가 띄울 판 서버 하나."""
+    """관리 프로세스가 띄울 버전 서버 하나."""
 
     # 로드한 번호 · 포트 · 장치 · 모델 폴더(절대 경로) · 최대 토큰 길이 · 화면에 보일 이름
     loaded_id: int
@@ -1128,14 +1232,14 @@ class ServerSpecRead(BaseModel):
 
 
 class UnloadedRead(BaseModel):
-    """판 언로드 결과."""
+    """버전 언로드 결과."""
 
     # 로드되어 있었는지(False면 이미 언로드되어 있었음)
     unloaded: bool
 
 
 class PredictCreate(BaseModel):
-    """로드한 판으로 예측하기 입력."""
+    """로드한 버전으로 예측하기 입력."""
 
     # 문장들. 앞뒤 공백은 그대로 둔다(학습한 글과 같게).
     texts: list[Annotated[str, Field(min_length=1, max_length=PREDICT_TEXT_MAX_LENGTH)]] = Field(
@@ -1174,9 +1278,9 @@ class PredictRead(BaseModel):
 
 
 class GraphVersionRead(TrainedVersionRead):
-    """그래프의 판 하나: 판 자세히에 판 번호 · 부모 · 데이터셋을 더한 것."""
+    """그래프의 버전 하나: 버전 자세히에 버전 번호 · 부모 · 데이터셋을 더한 것."""
 
-    # 판 번호(모든 데이터셋에서 하나) · 가중치를 이어받은 부모 판 번호(처음부터면 None)
+    # 버전 번호(모든 데이터셋에서 하나) · 가중치를 이어받은 부모 버전 번호(처음부터면 None)
     id: int
     parent_id: int | None
 
@@ -1197,11 +1301,504 @@ class GraphRootRead(BaseModel):
 
 
 class GraphRead(BaseModel):
-    """판 그래프."""
+    """버전 그래프."""
 
-    # 베이스 모델들(가장 먼저 쓴 것부터) · 판들(만든 차례대로)
+    # 베이스 모델들(가장 먼저 쓴 것부터) · 버전들(만든 차례대로)
     roots: list[GraphRootRead]
     versions: list[GraphVersionRead]
 
-    # 학습이 기다리거나 도는 데이터셋(그 판들은 바꾸거나 지우지 않는다)
+    # 학습이 기다리거나 도는 데이터셋(그 버전들은 바꾸거나 지우지 않는다)
     busy_dataset_ids: list[int]
+
+
+# ---------- 학습 (분류 · 검색이 함께 쓴다) ----------
+
+
+class DeviceFitRead(BaseModel):
+    """학습에 쓸 수 있는 장치 하나와 맞음."""
+
+    # 장치 글자 · 보이는 이름 · 자세한 이름
+    key: str
+    label: str
+    name: str
+
+    # 맞음: fits(들어감) · tight(빠듯) · no(안 들어감) · slow(CPU라 느림)
+    fit: Literal["fits", "tight", "no", "slow"]
+
+    # 필요한 메모리 · 여유 메모리(바이트). 모르면 null
+    need_bytes: int
+    free_bytes: int | None
+
+    # 모델 하나 학습의 어림(초)
+    seconds: int
+
+    # 학습 도우미가 고른 장치인지
+    recommended: bool
+
+
+class TrainingProgressRead(BaseModel):
+    """도는 학습의 작업 진행."""
+
+    # 작업 상태 · 단계 이름(예: '학습 #3') · 단계 시작 시각
+    status: str
+    phase: str | None
+    phase_started_at: str | None
+
+    # 진행: 한 걸음 · 전체 걸음
+    done: int | None
+    total: int | None
+
+    # 시작할 때 고른 것 (장치 · 방식 · 시간)
+    params: dict[str, Any]
+
+    # 작업이 시작한 시각
+    started_at: str | None
+
+
+# ---------- 분할 (분류 · 검색이 같은 모양을 쓴다) ----------
+
+# 나누기 한 번에 나눌 분할 수 상한 (system/splits.MAX_OUTPUTS와 같은 값)
+MAX_SPLIT_OUTPUTS = 8
+
+# 나누기의 수 상한 (항목 수보다 클 수 없다는 뜻의 넉넉한 끝)
+MAX_SPLIT_COUNT = 10_000_000
+
+# 단위 열쇠의 최대 길이
+SPLIT_KEY_MAX_LENGTH = 200
+
+# 랜덤 시드의 끝 (32비트 정수)
+MAX_SPLIT_SEED = 2**31 - 1
+
+
+class SplitRead(BaseModel):
+    """분할 하나와 그 항목 수."""
+
+    # 분할 번호 · 이름 · 보이는 차례 · 출처 글
+    id: int
+    name: str
+    position: int
+    note: str
+
+    # 휴지통 밖 항목 수와 비율(%)
+    count: int
+    share: float
+
+
+class SplitCreate(BaseModel):
+    """빈 분할 만들기 입력."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 이름 (데이터셋 안에서 겹치지 않게)
+    name: str = Field(min_length=1, max_length=SPLIT_NAME_MAX_LENGTH)
+
+
+class SplitUpdate(BaseModel):
+    """분할 이름 바꾸기 입력."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 새 이름
+    name: str = Field(min_length=1, max_length=SPLIT_NAME_MAX_LENGTH)
+
+
+class SplitOutputCreate(BaseModel):
+    """나누기에서 항목을 받을 분할 하나: 있는 분할(split_id) 또는 새 분할(name), 비율(share %) 또는 수(count).
+
+    비율 · 수가 둘 다 없으면 나머지를 받는다(분할에서 떼기는 원래 분할이 나머지를 가진다).
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 있는 분할 번호
+    split_id: int | None = None
+
+    # 새 분할 이름
+    name: str | None = Field(default=None, min_length=1, max_length=SPLIT_NAME_MAX_LENGTH)
+
+    # 비율 (%) · 개수 (라벨별 개수면 라벨마다)
+    share: float | None = Field(default=None, gt=0, le=100)
+    count: int | None = Field(default=None, ge=0, le=MAX_SPLIT_COUNT)
+
+
+class SplitRequestCreate(BaseModel):
+    """나누기 입력: 대상 · 받을 분할들 · 단위 · 방법 · 시드. 미리 보기와 적용이 같은 입력을 쓴다."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # all: 모두 다시 · from: 분할 하나에서 떼기 · unassigned: 분할 없는 항목만
+    target: Literal["all", "from", "unassigned"]
+
+    # from: 뗄 분할 번호
+    source_split_id: int | None = None
+
+    # 받을 분할들
+    outputs: list[SplitOutputCreate] = Field(min_length=1, max_length=MAX_SPLIT_OUTPUTS)
+
+    # 단위 (모듈이 정한 열쇠: 분류 record · group, 검색 query · group · answer · origin)
+    unit: str = Field(min_length=1, max_length=SPLIT_KEY_MAX_LENGTH)
+
+    # 방법: random 라벨 상관없이 · label_share 라벨별 비율 · label_count 라벨별 개수(라벨이 있는 모듈만)
+    method: Literal["random", "label_share", "label_count"] = "random"
+
+    # 랜덤 시드 (같은 시드 = 같은 결과)
+    seed: int = Field(default=42, ge=0, le=MAX_SPLIT_SEED)
+
+    # AI가 만든 항목: keep 그대로 둠(기본, 만든 글이 나뉜 분할로 새지 않게) · split 함께 나눔
+    synthetic: Literal["keep", "split"] = "keep"
+
+
+class SplitBreakdownRowRead(BaseModel):
+    """나눠 보기 표의 한 줄 (분류는 라벨, 검색은 출처): 분할 열쇠('s<번호>' · 'n<차례>' 새 분할 · 'none')마다 수."""
+
+    # 줄 이름
+    name: str
+
+    # 지금 수
+    counts: dict[str, int]
+
+    # 나누기 뒤의 수 (미리 보기에서만)
+    after: dict[str, int] | None = None
+
+
+class SplitBreakdownRead(BaseModel):
+    """분할마다 나눠 보기 표."""
+
+    # 줄의 뜻 (라벨 · 출처)
+    title: str
+
+    # 줄들
+    rows: list[SplitBreakdownRowRead]
+
+
+class SplitLogRead(BaseModel):
+    """분할을 바꾼 기록 하나."""
+
+    # 번호 · 종류
+    id: int
+    kind: str
+
+    # 보이는 요약 (분할마다 전 → 후 · 고른 값 · 옮긴 수)
+    summary: dict[str, Any]
+
+    # 옮긴 항목 수
+    moved: int
+
+    # 지금 되돌릴 수 있는지 (가장 최근의 옮긴 일만)
+    undoable: bool
+
+    # 되돌린 시각 · 한 시각
+    undone_at: datetime | None
+    created_at: datetime
+
+
+class SplitUnitRead(BaseModel):
+    """고를 수 있는 단위 하나."""
+
+    # 열쇠와 이름 · 설명
+    key: str
+    name: str
+    hint: str
+
+
+class SplitsRead(BaseModel):
+    """데이터셋의 분할 요약: 분할 카드 · 나눠 보기 표 · 누수 · 기록 · 나누기에서 고를 것."""
+
+    # 휴지통 밖 항목 수 · 분할 없는 항목 수
+    total: int
+    unassigned: int
+
+    # 분할들 (보이는 차례)
+    splits: list[SplitRead]
+
+    # 누수: 분할 둘 이상에 걸친 묶음 수와 그 묶음의 항목 수 (분할 없는 항목은 세지 않음)
+    leak_groups: int
+    leak_items: int
+
+    # 등급: 누수가 있으면 warn
+    grade: str
+
+    # 나눠 보기 표
+    breakdown: SplitBreakdownRead
+
+    # 가장 최근 기록들 (새것 먼저)
+    logs: list[SplitLogRead]
+
+    # 나누기에서 고를 단위 · 기본 단위 · 방법
+    units: list[SplitUnitRead]
+    default_unit: str
+    methods: list[str]
+
+    # AI가 만든 항목 수 (나누기의 'AI가 만든 항목' 줄에 보인다)
+    synthetic: int
+
+    # 규칙으로 새 항목의 분할을 정할 때 test 비율(%, 나머지는 train)
+    eval_share: int
+
+
+class SplitPreviewColumnRead(BaseModel):
+    """미리 보기의 분할 하나: 전 → 후."""
+
+    # 열쇠('s<번호>' · 'n<차례>' · 'none') · 이름 · 새로 만드는지
+    key: str
+    name: str
+    is_new: bool
+
+    # 전 · 후 항목 수
+    before: int
+    after: int
+
+
+class SplitPreviewRead(BaseModel):
+    """나누기 미리 보기 (적용 전)."""
+
+    # 분할마다 전 → 후 (새 분할 · 분할 없음 포함)
+    columns: list[SplitPreviewColumnRead]
+
+    # 옮길 항목 수 · 나눈 단위 수
+    moved: int
+    units: int
+
+    # 누수 묶음 수: 지금 · 나누기 뒤
+    leaks_before: int
+    leaks_after: int
+
+    # 단위를 바꾸면 나누기 뒤 누수 묶음 수 (단위 열쇠마다, 고를 때 옆에 보인다)
+    unit_leaks: dict[str, int]
+
+    # 나눠 보기 표 (counts = 전, after = 후)
+    breakdown: SplitBreakdownRead
+
+
+# 학습에 쓸 분할 줄 수의 상한 (분할 상한 + 분할 없는 항목 한 줄)
+MAX_TRAINING_SPLITS = MAX_SPLITS + 1
+
+# 학습에 쓸 분할 줄 하나의 글 '분할 번호:자리'. 0은 분할 없는 항목, 자리는 train · dev · eval · none(안 씀)
+SPLIT_ROLE_PATTERN = r"^\d{1,18}:(train|dev|eval|none)$"
+SplitRoleText = Annotated[str, Field(pattern=SPLIT_ROLE_PATTERN, max_length=40)]
+
+
+class TrainingSplitRead(BaseModel):
+    """학습 준비 카드의 분할 줄: 분할마다 이번 학습에서 쓰는 자리."""
+
+    # 분할 번호(분할 없는 항목은 null) · 이름
+    id: int | None
+    name: str
+
+    # 학습에 쓸 수 있는 항목 수(분류: 라벨 있는 학습에 쓰는 문장, 검색: 정답이 있는 학습에 쓰는 질의)
+    count: int
+
+    # 이번 학습의 자리: 학습 · 검증(검색만) · 평가 · 안 씀
+    role: TrainingRole
+
+
+# ---------- 모델 평가 (분류 · 검색이 같은 모양을 쓴다) ----------
+
+# 한 번에 고를 수 있는 칸 수 (버전 × 대상)
+MAX_MODEL_EVAL_CELLS = 200
+
+# 표 줄 · 열 열쇠의 최대 길이 ('v12' · 'base:BAAI/bge-m3' · 'split:31' · 'data:7:split:31')
+MODEL_EVAL_KEY_MAX_LENGTH = 300
+
+# 데이터셋 밖 대상 열쇠: 'data:<데이터셋 번호>:split:<분할 번호>'
+MODEL_EVAL_OUT_TARGET_PATTERN = r"^data:\d{1,18}:split:\d{1,18}$"
+
+
+class ModelEvalMetricRead(BaseModel):
+    """평가 표에서 고를 지표 하나 (모듈이 정한다: 검색 nDCG@10 · Recall@10 · MRR@10 · 1위, 분류 Accuracy · P · R · F1)."""
+
+    key: str
+    name: str
+
+
+class ModelEvalRowRead(BaseModel):
+    """평가 표의 줄 하나: 버전(또는 베이스 모델을 학습 없이)."""
+
+    # 줄 열쇠 ('v<번호>' · 'base:<베이스 모델>') · 버전 번호(베이스면 null) · 베이스 모델 이름
+    key: str
+    number: int | None
+    base_model: str
+
+    # 둘째 줄 (설정 값 · '학습 안 함')
+    sub: str
+
+    # 잴 수 있는지 · 못 재는 까닭 (파일 없음 · 베이스 모델을 받지 않음)
+    ready: bool
+    blocked: str | None
+
+    # 학습 때 평가 자리에 둔 분할 이름들 · 그때의 리더보드 지표 (평가 표가 '학습 때'로 견준다)
+    trained_eval: list[str]
+    trained_metrics: dict[str, float]
+
+
+class ModelEvalColumnRead(BaseModel):
+    """평가 표의 열 하나: 대상(데이터셋 안의 분할 · 다른 데이터셋의 분할)."""
+
+    # 대상 열쇠 ('split:<번호>' · 'data:<데이터셋>:split:<번호>') · 이름 · 묶음(in 데이터셋 안 · out 데이터셋 밖)
+    key: str
+    name: str
+    group: Literal["in", "out"]
+
+    # 대상의 데이터셋 · 분할 (지운 대상이면 null)
+    dataset_id: int | None
+    dataset_name: str | None
+    split_id: int | None
+
+    # 잴 항목 수 (분류 라벨 있는 문장 · 검색 정답이 있는 질의) · 코퍼스 문서 수(검색)
+    items: int
+    documents: int | None
+
+    # 표에서 뺄 수 있는지 (데이터셋 밖 열만) · 대상이 없어졌는지
+    removable: bool
+    missing: bool
+
+
+class ModelEvalCellRead(BaseModel):
+    """평가 표의 칸 하나 (줄 × 열)."""
+
+    row: str
+    column: str
+
+    # done 잼 · skipped 잴 것 없음 · queued 대기 · running 재는 중 · failed 실패 · stopped 멈춤
+    status: Literal["done", "skipped", "queued", "running", "failed", "stopped"]
+
+    # 지표 (열쇠 → 값, 가장 최근에 잰 것) · 점수 · 평가 번호 · 까닭
+    metrics: dict[str, float]
+    score_id: int | None
+    eval_id: int | None
+    error: str | None
+
+    # 재는 중이면 단계 · 한 수 · 전체
+    phase: str | None = None
+    done: int | None = None
+    total: int | None = None
+
+
+class ModelEvalRunRead(BaseModel):
+    """기다리거나 도는 평가 한 번 (표 아래 진행 줄)."""
+
+    id: int
+    row: str
+    device: str
+    status: Literal["queued", "running", "done", "failed", "stopped"]
+    targets: list[str]
+    current: str | None
+    phase: str | None
+    done: int | None
+    total: int | None
+    error: str | None
+    created_at: datetime
+
+
+class ModelEvalBoardRead(BaseModel):
+    """모델 모드 평가 탭: 줄(버전 + 베이스) × 열(대상) 표와 진행."""
+
+    metrics: list[ModelEvalMetricRead]
+    rows: list[ModelEvalRowRead]
+    columns: list[ModelEvalColumnRead]
+    cells: list[ModelEvalCellRead]
+    runs: list[ModelEvalRunRead]
+
+    # 데이터셋 밖 열을 더할 수 있는지 (검색만: 분류는 머리가 이 데이터셋 라벨에 고정)
+    can_add_out: bool
+
+
+class ModelEvalCellCreate(BaseModel):
+    """잴 칸 하나 (줄 열쇠 · 열 열쇠)."""
+
+    row: str = Field(min_length=1, max_length=MODEL_EVAL_KEY_MAX_LENGTH)
+    column: str = Field(min_length=1, max_length=MODEL_EVAL_KEY_MAX_LENGTH)
+
+
+class ModelEvalPlanCreate(BaseModel):
+    """평가 어림 입력: 고른 칸들."""
+
+    cells: list[ModelEvalCellCreate] = Field(min_length=1, max_length=MAX_MODEL_EVAL_CELLS)
+
+
+class ModelEvalCreate(ModelEvalPlanCreate):
+    """평가 시작 입력: 고른 칸들 · 로드할 곳."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 로드할 곳 (PyTorch 장치 글자: cuda:0 · mps · cpu)
+    device: str = Field(min_length=1, max_length=STATUS_MAX_LENGTH)
+
+
+class ModelEvalPlanRead(BaseModel):
+    """평가 어림: 줄마다 평가 한 번 · 대상 수 · 잴 항목 수 · 장치마다 맞음 · 시간."""
+
+    # 평가 수(줄 수) · 대상 수(열) · 잴 항목 수
+    evals: int
+    targets: int
+    items: int
+
+    # 장치마다 맞음 (필요 메모리는 가장 큰 모델 · 시간은 모든 평가의 합)
+    devices: list[DeviceFitRead]
+
+    # 시작할 수 없는 까닭 (없으면 null)
+    blocked: str | None
+
+
+class ModelEvalColumnCreate(BaseModel):
+    """평가 표에 데이터셋 밖 열 더하기 입력."""
+
+    target: str = Field(pattern=MODEL_EVAL_OUT_TARGET_PATTERN, max_length=MODEL_EVAL_KEY_MAX_LENGTH)
+
+
+class ModelEvalSplitOptionRead(BaseModel):
+    """데이터셋 밖 열 후보의 분할 하나."""
+
+    # 대상 열쇠 · 분할 이름 · 잴 항목 수 · 이미 표에 있는지
+    target: str
+    name: str
+    items: int
+    added: bool
+
+
+class ModelEvalDatasetOptionRead(BaseModel):
+    """데이터셋 밖 열 후보: 같은 모듈의 다른 데이터셋과 그 분할들."""
+
+    dataset_id: int
+    name: str
+    documents: int
+    splits: list[ModelEvalSplitOptionRead]
+
+
+class ModelEvalValueRead(BaseModel):
+    """평가 칸 자세히의 이름: 값 한 줄 (지표는 베이스와 견줌)."""
+
+    name: str
+    value: str
+    base: str | None = None
+
+
+class ModelEvalItemRead(BaseModel):
+    """평가 칸 자세히의 항목 하나 (틀린 것 먼저): 질의 · 문장, 맞았는지, 주 값 · 견줄 값."""
+
+    text: str
+    ok: bool
+    main: str
+    sub: str | None = None
+
+
+class ModelEvalScoreRead(BaseModel):
+    """평가 칸 자세히 (곁 패널): 지표 · 사실 · 칸(정답 순위 · 라벨) · 항목."""
+
+    score_id: int
+    row: str
+    column: str
+    title: str
+    status: Literal["done", "skipped"]
+    error: str | None
+
+    # 지표(베이스와 견줌) · 사실(잰 항목 · 문서 · 장치 · 시각)
+    metrics: list[ModelEvalValueRead]
+    facts: list[ModelEvalValueRead]
+
+    # 칸: 검색 정답 순위(1 · 2~3 · 4~10 · 11~100 · 100 밖), 분류 라벨마다 틀림
+    buckets: list[ModelEvalValueRead]
+
+    # 항목 (틀린 것 먼저, 많으면 앞 MAX개) · 모든 항목 수
+    items: list[ModelEvalItemRead]
+    total_items: int

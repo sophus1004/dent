@@ -3,7 +3,7 @@
     uv run python scripts/examples/build.py
 
 원고는 문제가 없는 깨끗한 글이고, 문제는 이 스크립트만 심는다.
-같은 원고 · 같은 씨앗이면 같은 파일이 나온다(다시 만들어도 정답지가 바뀌지 않는다).
+같은 원고 · 같은 시드이면 같은 파일이 나온다(다시 만들어도 정답지가 바뀌지 않는다).
 정답지(<열쇠>.answers.json)의 planted는 화면의 예시 목록에 보이고, checks는 테스트가 진단의 수와 견준다.
 뜻 분석이 있어야 보이는 문제(근접 중복 · 오라벨 · 의미 쏠림 · 거짓 오답 …)는 semantic에 적는다(임베딩 · 판정 모델에 따라 수가 흔들린다).
 """
@@ -42,7 +42,7 @@ CLASSIFICATION_OUT = ROOT / "src/dent/modules/classification/example_data"
 GENERATION_OUT = ROOT / "src/dent/modules/generation/example_data"
 RETRIEVAL_OUT = ROOT / "src/dent/modules/retrieval/example_data"
 
-# 씨앗 (같은 원고면 같은 파일)
+# 시드 (같은 원고면 같은 파일)
 SEED = 20260927
 
 # 원본 분할 열의 값과 몫 (가져오면 하나로 합쳐진다)

@@ -9,19 +9,21 @@
   학습할 모델 · 청크 크기 · 머리말은 진단(긴 문서 · 학습 글)을 바꾸므로 저장 뒤 진단 · 머리가 다시 읽는다.
 -->
 <script setup lang="ts">
-import { Route, Scissors, WandSparkles } from '@lucide/vue'
+import { LoaderCircle, Play, Route, Scissors, WandSparkles } from '@lucide/vue'
 import { computed, reactive, ref, watch } from 'vue'
 
 import { fmt } from '@/system/format'
 import SettingsCard from '@/system/helper/SettingsCard.vue'
 import SettingsField from '@/system/helper/SettingsField.vue'
 import SettingsGroup from '@/system/helper/SettingsGroup.vue'
-import { notifyHelperChanged } from '@/system/helper/helperSignals'
+import { notifyHelperChanged, notifyHelperStarted } from '@/system/helper/helperSignals'
 import { errorMessage, isAbortError } from '@/system/http'
+import { isConnected } from '@/system/readiness'
+import { Button } from '@/system/ui/button'
 import { Input } from '@/system/ui/input'
 import { Segmented, type SegmentedOption } from '@/system/ui/segmented'
 
-import { estimateHelper, getDataset, updateSettings } from '@/modules/retrieval/api'
+import { estimateHelper, getDataset, startRuleHelper, updateSettings } from '@/modules/retrieval/api'
 import type { HelperEstimateRead, SettingsRead, SettingsUpdate } from '@/modules/retrieval/types'
 
 const props = defineProps<{
@@ -195,68 +197,119 @@ function reset(): void {
   if (Object.keys(patch).length) void save(patch)
 }
 
-watch(() => props.datasetId, load, { immediate: true })
+const llmConnected = computed(() => isConnected('llm'))
+const showAdvanced = ref(false)
+const startingRules = ref(false)
+const ruleError = ref<string | null>(null)
+
+async function startRules() {
+  if (startingRules.value) return
+  const id = props.datasetId
+  startingRules.value = true
+  ruleError.value = null
+  try {
+    await startRuleHelper(id)
+    if (id !== props.datasetId) return
+    if (props.closable) emit('close')
+    notifyHelperStarted()
+    notifyHelperChanged()
+  } catch (failure) {
+    if (id === props.datasetId) ruleError.value = errorMessage(failure)
+  } finally {
+    startingRules.value = false
+  }
+}
+
+watch([() => props.datasetId, llmConnected, showAdvanced], () => {
+  ruleError.value = null
+  if (llmConnected.value || showAdvanced.value) void load()
+  else estimateController?.abort()
+}, { immediate: true })
 </script>
 
 <template>
-  <SettingsCard
-    :saving="saving"
-    :error="error"
-    note="허락은 그 단계에서 따로"
-    :startable="startable"
-    :can-start="canStart && loaded"
-    :closable="closable"
-    data-retrieval-helper-settings
-    @reset="reset"
-    @start="emit('start')"
-    @close="emit('close')"
-  >
-    <SettingsGroup :icon="Route" title="흐름 전체">
-      <SettingsField label="학습할 모델">
-        <Input
-          v-model="form.target_model"
-          placeholder="연결된 임베딩"
-          class="h-7 w-[200px] font-mono"
-          :disabled="!loaded"
-          data-field="helper-target-model"
-          @change="saveModel"
-        />
-      </SettingsField>
-    </SettingsGroup>
-    <SettingsGroup :icon="Scissors" title="문서 나누기 · 허락">
-      <SettingsField label="청크 크기">
-        <Segmented v-model="docMaxTokens" :options="sizeOptions" label="청크 크기" :disabled="!loaded" data-field="helper-chunk-size" />
-        <small class="text-meta text-muted-foreground">토큰</small>
-      </SettingsField>
-      <SettingsField label="오버랩">
-        <Segmented v-model="overlap" :options="overlapOptions" label="오버랩" :disabled="!loaded" data-field="helper-overlap" />
-      </SettingsField>
-      <SettingsField label="머리말" :hint="chunkHint">
-        <Segmented v-model="header" :options="headerOptions" label="머리말" :disabled="!loaded" data-field="helper-header" />
-        <small class="text-meta text-muted-foreground">구획 경로</small>
-      </SettingsField>
-    </SettingsGroup>
-    <SettingsGroup :icon="WandSparkles" title="질의 만들기 · 허락">
-      <SettingsField label="질의 수" :hint="queryHint">
-        <small class="text-meta text-muted-foreground">청크마다</small>
-        <Segmented v-model="perChunk" :options="perChunkOptions" label="청크마다 질의 수" :disabled="!loaded" data-field="helper-per-chunk" />
-        <small class="text-meta text-muted-foreground">개</small>
-      </SettingsField>
-      <SettingsField label="유형" :hint="costHint">
-        <input
-          v-model.number="form.question_share"
-          type="range"
-          min="0"
-          max="100"
-          :step="SHARE_STEP"
-          class="w-[110px] accent-[var(--primary)]"
-          aria-label="질문형 몫"
-          :disabled="!loaded"
-          data-field="helper-question-share"
-          @change="saveShare"
-        />
-        <span class="text-meta tabular-nums">질문형 {{ form.question_share }}% · 검색어형 {{ 100 - form.question_share }}%</span>
-      </SettingsField>
-    </SettingsGroup>
-  </SettingsCard>
+  <div class="space-y-3">
+    <section v-if="!llmConnected" class="space-y-3 rounded-xl border bg-card p-4 text-ui" data-retrieval-rules>
+      <h3 class="text-body font-semibold">AI 연결 없이 정리하기</h3>
+      <ol class="list-decimal space-y-1.5 pl-5">
+        <li>문서의 깨진 글자, HTML 태그와 불필요한 공백을 정리합니다.</li>
+        <li>같은 질문의 정답과 학습 글이 완전히 같은 오답만 연결 해제합니다. 문서와 직접 판정한 오답은 유지합니다.</li>
+      </ol>
+      <p class="text-muted-foreground">
+        문서 나누기, 질문 생성, 오답 찾기와 AI 판정은 건너뜁니다. 충돌이나 유사한 문서는 직접 검토하세요.
+      </p>
+      <p v-if="!startable" class="text-warning-ink">
+        새 실행으로 바뀝니다. 이전 실행을 되돌리려면 시작 전에 아래의 전체 되돌리기를 사용하세요.
+      </p>
+      <p v-if="ruleError" role="alert" class="text-danger-ink">{{ ruleError }}</p>
+      <div class="flex items-center gap-2">
+        <Button type="button" :disabled="startingRules" data-action="helper-rules-start" @click="startRules">
+          <LoaderCircle v-if="startingRules" class="animate-spin" /><Play v-else />규칙만 실행
+        </Button>
+        <Button type="button" variant="outline" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">{{ showAdvanced ? '설정 접기' : '고급 설정' }}</Button>
+        <Button v-if="closable" type="button" variant="outline" @click="emit('close')">닫기</Button>
+      </div>
+    </section>
+    <SettingsCard
+      v-if="llmConnected || showAdvanced"
+      :saving="saving"
+      :error="error"
+      :note="llmConnected ? '허락은 그 단계에서 따로' : '문서 나누기와 질문 생성 설정은 규칙 실행에 쓰이지 않습니다.'"
+      :startable="startable && llmConnected"
+      :can-start="canStart && loaded"
+      :closable="closable"
+      data-retrieval-helper-settings
+      @reset="reset"
+      @start="emit('start')"
+      @close="emit('close')"
+    >
+      <SettingsGroup :icon="Route" title="흐름 전체">
+        <SettingsField label="학습할 모델">
+          <Input
+            v-model="form.target_model"
+            placeholder="연결된 임베딩"
+            class="h-7 w-[200px] font-mono"
+            :disabled="!loaded"
+            data-field="helper-target-model"
+            @change="saveModel"
+          />
+        </SettingsField>
+      </SettingsGroup>
+      <SettingsGroup :icon="Scissors" title="문서 나누기 · 허락">
+        <SettingsField label="청크 크기">
+          <Segmented v-model="docMaxTokens" :options="sizeOptions" label="청크 크기" :disabled="!loaded" data-field="helper-chunk-size" />
+          <small class="text-meta text-muted-foreground">토큰</small>
+        </SettingsField>
+        <SettingsField label="오버랩">
+          <Segmented v-model="overlap" :options="overlapOptions" label="오버랩" :disabled="!loaded" data-field="helper-overlap" />
+        </SettingsField>
+        <SettingsField label="머리말" :hint="chunkHint">
+          <Segmented v-model="header" :options="headerOptions" label="머리말" :disabled="!loaded" data-field="helper-header" />
+          <small class="text-meta text-muted-foreground">구획 경로</small>
+        </SettingsField>
+      </SettingsGroup>
+      <SettingsGroup :icon="WandSparkles" title="질의 만들기 · 허락">
+        <SettingsField label="질의 수" :hint="queryHint">
+          <small class="text-meta text-muted-foreground">청크마다</small>
+          <Segmented v-model="perChunk" :options="perChunkOptions" label="청크마다 질의 수" :disabled="!loaded" data-field="helper-per-chunk" />
+          <small class="text-meta text-muted-foreground">개</small>
+        </SettingsField>
+        <SettingsField label="유형" :hint="costHint">
+          <input
+            v-model.number="form.question_share"
+            type="range"
+            min="0"
+            max="100"
+            :step="SHARE_STEP"
+            class="w-[110px] accent-[var(--primary)]"
+            aria-label="질문형 몫"
+            :disabled="!loaded"
+            data-field="helper-question-share"
+            @change="saveShare"
+          />
+          <span class="text-meta tabular-nums">질문형 {{ form.question_share }}% · 검색어형 {{ 100 - form.question_share }}%</span>
+        </SettingsField>
+      </SettingsGroup>
+    </SettingsCard>
+  </div>
 </template>

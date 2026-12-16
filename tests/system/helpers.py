@@ -1,5 +1,5 @@
 """시스템 테스트 도우미: 파일 올리기와 올린 파일 상태, 테스트용 엑셀·Parquet 내용, 가짜 허깅페이스,
-가짜 외부 모델 서버(임베딩 · 판정 모델), 학습한 모델 판 줄(make_trained_line). 임베딩은 연결 확인용(늘 같은 벡터)과 계산용(문장마다 다른 벡터) 두 가지다.
+가짜 외부 모델 서버(임베딩 · 판정 모델), 학습한 모델 버전 줄(make_trained_line). 임베딩은 연결 확인용(늘 같은 벡터)과 계산용(문장마다 다른 벡터) 두 가지다.
 
 모듈 테스트도 가져오기를 돌릴 때 이 도우미를 쓴다(원본을 읽는 것은 시스템의 일이므로).
 """
@@ -364,20 +364,20 @@ def busy_transport(
     return transport
 
 
-# 학습한 모델 판 파일의 크기(바이트)
+# 학습한 모델 체크포인트의 크기(바이트)
 FILE_BYTES = 10
 
 
 async def make_trained_line(
-    db_session: AsyncSession, name: str, specs: list[tuple[int, float, bool, bool]]
+    db_session: AsyncSession, name: str, specs: list[tuple[int, float, bool]]
 ) -> Dataset:
-    """데이터셋 하나와 판들: (번호, 점수, 쓰는 판, 파일 있음). 마지막 판 번호도 학습이 매긴 것처럼 적는다."""
+    """데이터셋 하나와 버전들: (번호, 점수, 파일 있음). 마지막 버전 번호도 학습이 매긴 것처럼 적는다."""
     settings = get_settings()
     last_number = max((number for number, *_ in specs), default=0)
     dataset = Dataset(module="classification", name=name, last_model_number=last_number)
     db_session.add(dataset)
     await db_session.flush()
-    for number, score, used, has_files in specs:
+    for number, score, has_files in specs:
         folder = None
         if has_files:
             model_dir = (
@@ -395,7 +395,6 @@ async def make_trained_line(
                 base_model=training.BASE_MODEL_NAME,
                 device="cpu",
                 score=score,
-                is_used=used,
                 folder=folder,
             )
         )
@@ -406,26 +405,24 @@ async def make_trained_line(
 async def link_parent(
     db_session: AsyncSession, *, child: tuple[int, int], parent: tuple[int, int]
 ) -> None:
-    """판 (데이터셋, 번호)를 다른 판에서 이어 학습한 것으로 잇는다(그래프)."""
+    """버전 (데이터셋, 번호)를 다른 버전에서 이어 학습한 것으로 잇는다(그래프)."""
     child_model = await training.get_model(db_session, dataset_id=child[0], number=child[1])
     parent_model = await training.get_model(db_session, dataset_id=parent[0], number=parent[1])
     child_model.parent_id = parent_model.id
     await db_session.commit()
 
 
-# ---------- 올린 판 (system/serving) ----------
+# ---------- 올린 버전 (system/serving) ----------
 
-# 시험 판의 라벨 이름(모델이 내는 칸 차례)
+# 시험 버전의 라벨 이름(모델이 내는 칸 차례)
 TRAINED_LABELS = ["인사", "환불", "배송"]
 
 
 async def make_loadable_line(
     db_session: AsyncSession, name: str = "고객 문의", *, labels: list[str] | None = TRAINED_LABELS
 ) -> Dataset:
-    """올릴 수 있는 판 #1(파일 · config.json · 라벨 이름 · 최대 길이 24)과 파일 없는 판 #2가 있는 데이터셋."""
-    dataset = await make_trained_line(
-        db_session, name, [(1, 0.95, True, True), (2, 0.90, False, False)]
-    )
+    """올릴 수 있는 버전 #1(파일 · config.json · 라벨 이름 · 최대 길이 24)과 파일 없는 버전 #2가 있는 데이터셋."""
+    dataset = await make_trained_line(db_session, name, [(1, 0.95, True), (2, 0.90, False)])
     model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
     folder = get_settings().storage_path / str(model.folder)
     (folder / "config.json").write_text(
@@ -442,7 +439,7 @@ async def make_loadable_line(
 def trained_server_transport(
     *, status: str = "ok", logits: list[float] | None = None
 ) -> httpx.MockTransport:
-    """가짜 판 모델 서버: /health 단계와 /v1/classify 답(문장마다 같은 logit · 확률, 환불이 가장 높음)."""
+    """가짜 버전 모델 서버: /health 단계와 /v1/classify 답(문장마다 같은 logit · 확률, 환불이 가장 높음)."""
     logits = logits or [0.1, 3.2, -1.0]
 
     def reply(request: httpx.Request) -> httpx.Response:
@@ -470,19 +467,45 @@ def trained_server_transport(
     return httpx.MockTransport(reply)
 
 
-def place_default_base(monkeypatch: Any, folder: Path) -> Path:
-    """기본 베이스 모델(bge-m3)을 받아 둔 것처럼 둔다: folder에 dent.json을 적고 그 폴더를 기본의 폴더로 본다.
+def search_server_transport(*, status: str = "ok") -> httpx.MockTransport:
+    """가짜 검색 버전 모델 서버: /health 단계와 /v1/search 답(질의마다 같은 위 문서들, 문서 번호는 요청의 hits로)."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            body = {
+                "app": "dent-model",
+                "status": status,
+                "device": "mps",
+                "memory_bytes": 1_200_000_000,
+            }
+            return httpx.Response(200, json=body)
+        body = json.loads(request.content)
+        hits = SEARCH_HITS[: int(body.get("top") or 10)]
+        rows = [{"tokens": 7, "cut": 0, "hits": hits} for _ in body["texts"]]
+        return httpx.Response(200, json={"rows": rows, "ms": 12.0, "max_len": 32, "documents": 3})
+
+    return httpx.MockTransport(reply)
+
+
+# 가짜 검색 버전이 내는 위 문서(번호 · 점수). 테스트가 이 번호의 문서를 만든다.
+SEARCH_HITS: list[list[float]] = [[1, 0.9], [2, 0.5], [3, 0.2]]
+
+
+def place_default_base(monkeypatch: Any, folder: Path, default: Any = None) -> Path:
+    """모듈의 기본 베이스 모델(없으면 분류의 kcbert-large)을 받아 둔 것처럼 둔다: folder에 dent.json을 적고
+    그 폴더를 그 모델의 폴더로 본다.
 
     테스트 storage를 건드리지 않으려고 폴더 자리만 바꾼다(monkeypatch가 테스트 끝에 되돌린다).
     """
     from dent.system import base_models
 
+    chosen = default or base_models.KCBERT_LARGE
     folder.mkdir(parents=True, exist_ok=True)
-    model_type, layers, hidden, max_tokens = base_models.DEFAULT_SHAPE
+    model_type, layers, hidden, max_tokens = chosen.shape
     manifest = {
-        "name": training.BASE_MODEL_NAME,
-        "revision": training.BASE_MODEL_REVISION,
-        "weight_bytes": base_models.DEFAULT_WEIGHT_BYTES,
+        "name": chosen.name,
+        "revision": chosen.revision,
+        "weight_bytes": chosen.weight_bytes,
         "model_type": model_type,
         "layers": layers,
         "hidden": hidden,
@@ -493,7 +516,7 @@ def place_default_base(monkeypatch: Any, folder: Path) -> Path:
     real = base_models.base_folder
 
     def base_folder(settings: Any, name: str) -> Path:
-        return folder if name == training.BASE_MODEL_NAME else real(settings, name)
+        return folder if name == chosen.name else real(settings, name)
 
     monkeypatch.setattr(base_models, "base_folder", base_folder)
     return folder

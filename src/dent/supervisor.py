@@ -128,8 +128,8 @@ MODEL_LOG_LABELS = {
 # 모델 서버를 종료하라고 한 뒤 기다리는 최대 시간(초). 서버의 정리 시간(5초)보다 길게.
 MODEL_STOP_TIMEOUT_S = 10.0
 
-# 로드한 판(학습한 판)의 모델 서버: 로그 줄 앞의 이름 머리. 이 이름으로 시작하는 줄은 모델 서버처럼 터미널에 보이지 않는다.
-TRAINED_LABEL_PREFIX = "판 "
+# 로드한 버전(학습한 버전)의 모델 서버: 로그 줄 앞의 이름 머리. 이 이름으로 시작하는 줄은 모델 서버처럼 터미널에 보이지 않는다.
+TRAINED_LABEL_PREFIX = "버전 "
 
 # 남은 프로세스를 종료하라고 한 뒤 기다리는 최대 시간(초). 넘으면 강제로 종료한다.
 LEFTOVER_STOP_TIMEOUT_S = 15.0
@@ -211,7 +211,7 @@ class ModelServers:
 
 @dataclass
 class TrainedServers:
-    """로드한 판마다 띄운 모델 서버. 원하는 상태는 API(로드한 판 목록)에서 읽는다."""
+    """로드한 버전마다 띄운 모델 서버. 원하는 상태는 API(로드한 버전 목록)에서 읽는다."""
 
     # 로드한 번호 → 프로세스 (멈추거나 언로드하면 빠진다)
     spawned: dict[int, subprocess.Popen[str]] = field(default_factory=dict)
@@ -1042,7 +1042,7 @@ def _watch(
     """종료 요청이 오거나 API 서버가 멈출 때까지 지켜본다. 멈춘 것의 이름, 종료 요청이면 None.
 
     작업 실행기는 몇 초마다 정한 수에 맞춰 늘리거나 줄이고, 멈춘 번호는 다시 띄운다.
-    로드한 판의 모델 서버도 같은 때 원하는 상태(로드한 판 목록)에 맞춰 띄우거나 종료한다.
+    로드한 버전의 모델 서버도 같은 때 원하는 상태(로드한 버전 목록)에 맞춰 띄우거나 종료한다.
     내장 모델의 서버도 같은 때 원하는 상태(choices.json)에 맞춘다. 진행이 바뀌면 한 줄씩 알린다.
     모델 서버가 멈추면 알리기만 하고 계속 지켜본다(모델 없이도 데이터를 보고 고칠 수 있다).
     """
@@ -1177,7 +1177,7 @@ def _follow_trained(
     settings: Settings,
     term: Terminal,
 ) -> None:
-    """로드한 판 목록을 읽어 서버를 맞춘다. 읽지 못하면(API가 잠깐 바쁨) 다음에 다시 본다."""
+    """로드한 버전 목록을 읽어 서버를 맞춘다. 읽지 못하면(API가 잠깐 바쁨) 다음에 다시 본다."""
     try:
         specs = client.get(f"{base_url}/api/v1/models/loaded/servers").json()
         wanted = {int(spec["loaded_id"]): spec for spec in specs}
@@ -1196,7 +1196,7 @@ def sync_trained(
     term: Terminal | None = None,
     spawn: Callable[..., subprocess.Popen[str]] | None = None,
 ) -> None:
-    """로드한 판마다 서버를 띄우고, 언로드한 판의 서버는 종료하라고 알린다(제때 끝나지 않으면 강제로). 멈춘 서버는 다시 띄우지 않는다.
+    """로드한 버전마다 서버를 띄우고, 언로드한 버전의 서버는 종료하라고 알린다(제때 끝나지 않으면 강제로). 멈춘 서버는 다시 띄우지 않는다.
 
     서버마다 도는지 · 멈췄는지를 상태 파일에 적는다(API가 '멈춤'을 보인다).
     """
@@ -1248,7 +1248,7 @@ def sync_trained(
 
 
 def stop_trained(trained: TrainedServers) -> None:
-    """로드한 판의 서버를 모두 종료한다. 제때 끝나지 않으면 강제로 종료한다."""
+    """로드한 버전의 서버를 모두 종료한다. 제때 끝나지 않으면 강제로 종료한다."""
     processes = [*trained.spawned.values(), *trained.stopping]
     for process in processes:
         _ask_to_stop(process)

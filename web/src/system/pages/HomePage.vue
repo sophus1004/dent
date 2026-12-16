@@ -19,7 +19,7 @@ const commands = modules.flatMap((module) => module.commands)
 </script>
 
 <template>
-  <TopBar :crumbs="[{ label: '홈', icon: House }]">
+  <TopBar :crumbs="[{ label: '홈', icon: House, to: '/' }, { label: '전체 현황' }]">
     <Button v-for="command in commands" :key="command.to" size="sm" as-child>
       <RouterLink :to="command.to"><component :is="command.icon" />{{ command.label }}</RouterLink>
     </Button>

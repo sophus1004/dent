@@ -1,8 +1,8 @@
 <!--
   모델 정리 (#/models/cleanup): 모델 파일을 비운다. 파일만 지우고 기록 · 점수는 남는다.
     결론    고른 것 n GB [정리 n GB] → 확인 한 줄(되돌릴 수 없음) → 지움 · 알림 '비움 n GB'
-    묶음    까닭별(남길 수를 넘은 판 · 학습이 남긴 폴더 · 받다 멈춘 파일), 묶음 · 줄마다 고르기(처음엔 모두 고름)
-    옆      지우지 않음(쓰는 판 · 남길 판 n/n · 로드됨 · 학습 중) · 앞으로 남기기(학습 준비 카드의 판 파일 수, 학습이 끝날 때 스스로)
+    묶음    까닭별(남길 수를 넘은 버전 · 학습이 남긴 폴더 · 받다 멈춘 파일), 묶음 · 줄마다 고르기(처음엔 모두 고름)
+    옆      지우지 않음(남길 버전 n/n · 로드됨 · 학습 중) · 앞으로 남기기(학습 준비 카드의 체크포인트 수, 학습이 끝날 때 스스로)
   GET · POST /api/v1/models/cleanup. 그사이 정리할 것이 아니게 된 것은 서버가 건너뛴다.
 -->
 <script setup lang="ts">
@@ -19,7 +19,7 @@ import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
 
 const plan = ref<CleanupPlanRead | null>(null)
-// 남길 판 수(지난번 학습 준비 카드에 적은 값). 못 읽었으면 null
+// 남길 버전 수(지난번 학습 준비 카드에 적은 값). 못 읽었으면 null
 const modelSettings = ref<ModelSettingsRead | null>(null)
 const picked = ref<Set<string>>(new Set())
 const error = ref<string | null>(null)
@@ -93,7 +93,7 @@ onMounted(load)
   <div class="space-y-4 px-6 py-5 xl:px-8">
     <div class="flex flex-wrap items-center gap-3">
       <span class="grid">
-        <b class="text-title font-semibold">정리</b>
+        <h1 class="work-title">모델 파일 정리</h1>
         <span class="text-meta text-muted-foreground">파일만 지움 · 기록 · 점수는 남음</span>
       </span>
       <span v-if="plan && items.length" class="ml-auto flex flex-wrap items-center gap-2">
@@ -124,7 +124,7 @@ onMounted(load)
       <div class="grid gap-3">
         <div v-if="plan.groups.length === 0" class="card flex items-center gap-2.5 px-[18px] py-5 text-ui" data-cleanup-empty>
           <CircleCheck class="size-5 text-success" /><b class="font-semibold">정리할 것 없음</b>
-          <span class="text-muted-foreground">남길 판만 남아 있음</span>
+          <span class="text-muted-foreground">남길 버전만 남아 있음</span>
         </div>
         <section v-for="group in plan.groups" :key="group.key" class="card overflow-hidden" :data-cleanup-group="group.key">
           <button type="button" class="flex w-full items-center gap-3 border-b px-[18px] py-3 text-left" @click="toggleGroup(group)">
@@ -176,10 +176,10 @@ onMounted(load)
             <Settings2 class="size-4 text-muted-foreground" />앞으로 남기기<span class="text-meta font-normal text-muted-foreground">학습이 끝날 때</span>
           </div>
           <dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-[18px] py-3 text-ui">
-            <dt class="text-muted-foreground">판</dt>
-            <dd class="m-0 font-semibold">데이터셋마다 {{ modelSettings ? fmt(modelSettings.keep_files) : '—' }} · 쓰는 판 + 점수 높은 순 · 학습 준비에서 정함</dd>
+            <dt class="text-muted-foreground">버전</dt>
+            <dd class="m-0 font-semibold">데이터셋마다 정한 수(정하지 않으면 {{ modelSettings ? fmt(modelSettings.keep_files) : '—' }}) · 점수 높은 순 · 학습 준비 · 모델 화면에서 바꿈</dd>
             <dt class="text-muted-foreground">체크포인트</dt>
-            <dd class="m-0 font-semibold">판마다 마지막 모델 하나</dd>
+            <dd class="m-0 font-semibold">버전마다 마지막 모델 하나</dd>
           </dl>
         </section>
       </div>

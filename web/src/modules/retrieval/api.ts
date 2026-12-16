@@ -2,10 +2,23 @@
 // 모두 /api/v1/retrieval 아래에 있다. 실패하면 system/http.ts의 ApiError(한국어 문장)를 던진다.
 // 파일 올리기·허깅페이스 미리 보기·가져오기 기록·작업·도우미 실행·내보낸 파일은 system/api.ts에 있다.
 import { request } from '@/system/http'
-import type { ExampleRead, ExportRead, HelperLeftRead, HelperRunRead, ImportRead } from '@/system/types'
+import { makeModelEvalApi } from '@/system/model-evals/api'
+import { makeSplitApi } from '@/system/splits/api'
+import type {
+  ExampleRead,
+  ExportRead,
+  HelperLeftRead,
+  HelperRunRead,
+  ImportRead,
+  VersionAgreementRead,
+  VersionCompareRead,
+  VersionItemsRead,
+} from '@/system/types'
 
 import type {
   AnalysisStateRead,
+  AnswerQueryListQuery,
+  AnswerQueryPageRead,
   ChangedRead,
   DatasetRead,
   DatasetSummaryRead,
@@ -13,6 +26,7 @@ import type {
   DocumentDetailRead,
   DocumentListQuery,
   DocumentPageRead,
+  DocumentSplitPreviewRead,
   DocumentUpdate,
   ExportCreate,
   ExportPreviewRead,
@@ -24,6 +38,10 @@ import type {
   JudgmentRead,
   MappingSuggestCreate,
   MapPointsRead,
+  OriginGraphRead,
+  CorpusListQuery,
+  OriginPageRead,
+  OriginSummaryRead,
   OverviewRead,
   QueryBulkUpdate,
   QueryDetailRead,
@@ -35,10 +53,21 @@ import type {
   RepeatListRead,
   RepeatRead,
   RepeatSampleRead,
+  ResultDetailRead,
+  ResultFilter,
+  ResultGroupBy,
+  ResultGroupRead,
+  ResultPageRead,
+  SearchAnswerRead,
   SettingsRead,
   SettingsUpdate,
   SuggestionListQuery,
   SuggestionPageRead,
+  TrainedModelRead,
+  TrainingCreate,
+  TrainingPlanRead,
+  TrainingSettingKey,
+  TrainingStateRead,
 } from '@/modules/retrieval/types'
 
 const BASE = '/api/v1/retrieval'
@@ -135,9 +164,49 @@ export function updateQuery(queryId: number, data: QueryUpdate): Promise<QueryDe
   return request('PATCH', `${BASE}/queries/${queryId}`, { body: data })
 }
 
-/** 여러 질의에 한 번에(빼기 · 넣기 · 휴지통 · 되살리기). */
+/** 여러 질의에 한 번에(빼기 · 넣기 · 휴지통 · 되살리기 · 학습으로 · 평가로). */
 export function bulkUpdateQueries(datasetId: number, data: QueryBulkUpdate): Promise<ChangedRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/queries/bulk`, { body: data })
+}
+
+// ---------- 학습 · 평가 분할 ----------
+
+/** 질의의 학습 · 평가 분할 요약. */
+/** 분할 탭 · 나누기 · 질의 패널의 [옮기기]가 쓰는 분할 API (/datasets/{id}/splits…). */
+export const splitApi = makeSplitApi(BASE)
+
+// 모델 모드 평가 탭(버전 × 대상 표 · 평가 시작 · 멈추기 · 칸 자세히 · 다른 데이터셋 열)
+export const modelEvalApi = makeModelEvalApi(BASE)
+
+// ---------- 코퍼스 탭 ----------
+
+/** 코퍼스 탭 머리: 원문 · 문서 · 같은 글 · 원문 속성. */
+export function getOriginSummary(datasetId: number, signal?: AbortSignal): Promise<OriginSummaryRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/origins/summary`, { signal })
+}
+
+/** 원문 한 쪽. 거르기 · 정렬은 query로. */
+export function listOrigins(datasetId: number, query: CorpusListQuery = {}, signal?: AbortSignal): Promise<OriginPageRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/origins`, { query: { ...query }, signal })
+}
+
+/** 정답이 있는 질의 한 쪽과 정답 모양별 수 (흩어진 것부터). */
+export function listAnswerQueries(
+  datasetId: number,
+  query: AnswerQueryListQuery = {},
+  signal?: AbortSignal,
+): Promise<AnswerQueryPageRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/origins/queries`, { query: { ...query }, signal })
+}
+
+/** 고른 원문의 그림. */
+export function getOriginGraph(datasetId: number, origin: number, signal?: AbortSignal): Promise<OriginGraphRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/origins/${origin}/graph`, { signal })
+}
+
+/** 고른 질의의 그림 (정답 조각이 든 원문들). */
+export function getQueryGraph(queryId: number, signal?: AbortSignal): Promise<OriginGraphRead> {
+  return request('GET', `${BASE}/queries/${queryId}/graph`, { signal })
 }
 
 // ---------- 문서 ----------
@@ -167,8 +236,12 @@ export function bulkUpdateDocuments(datasetId: number, data: DocumentBulkUpdate)
 }
 
 /** 문서 하나를 청크로 나눈다(원문은 가리고 청크를 더한다). changed는 만든 청크 수. 길지 않으면 422. */
-export function splitDocument(documentId: number): Promise<ChangedRead> {
-  return request('POST', `${BASE}/documents/${documentId}/split`)
+export function splitDocument(documentId: number, previewKey: string): Promise<ChangedRead> {
+  return request('POST', `${BASE}/documents/${documentId}/split`, { query: { preview_key: previewKey } })
+}
+
+export function previewDocumentSplit(documentId: number, signal?: AbortSignal): Promise<DocumentSplitPreviewRead> {
+  return request('GET', `${BASE}/documents/${documentId}/split/preview`, { signal })
 }
 
 /** 나누기 되돌리기: 청크를 지우고 원문을 되살린다. changed는 지운 청크 수. */
@@ -179,8 +252,8 @@ export function unsplitDocument(documentId: number): Promise<ChangedRead> {
 // ---------- 판정 ----------
 
 /** 판정 두기(등급 0 = 오답 · 1~3 = 정답). */
-export function setJudgment(queryId: number, documentId: number, grade: number): Promise<JudgmentRead> {
-  return request('PUT', `${BASE}/queries/${queryId}/judgments/${documentId}`, { body: { grade } })
+export function setJudgment(queryId: number, documentId: number, grade: number, restoreConflict = false): Promise<JudgmentRead> {
+  return request('PUT', `${BASE}/queries/${queryId}/judgments/${documentId}`, { body: { grade, restore_conflict: restoreConflict } })
 }
 
 /** 판정 떼기(모름으로). */
@@ -267,6 +340,11 @@ export function startHelper(datasetId: number): Promise<HelperRunRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/helper`)
 }
 
+/** 모델·뜻 분석 없이 명시적으로 선택한 두 가지 규칙만 실행한다. */
+export function startRuleHelper(datasetId: number): Promise<HelperRunRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/helper`, { query: { rules_only: true } })
+}
+
 /** 도우미가 끝난 뒤 남은 것 (지금 진단으로 센다) */
 export function getHelperLeft(datasetId: number, signal?: AbortSignal): Promise<HelperLeftRead> {
   return request('GET', `${BASE}/datasets/${datasetId}/helper/left`, { signal })
@@ -333,4 +411,92 @@ export function listExamples(signal?: AbortSignal): Promise<ExampleRead[]> {
 /** 내장 예시를 새 데이터셋으로 가져오기 시작. 이미 넣었으면 409. */
 export function installExample(key: string): Promise<ImportRead> {
   return request('POST', `${BASE}/examples/${key}`)
+}
+
+// ---------- 학습 (검색 임베딩) ----------
+
+/** 학습 · 모델 모드의 상태: 계획 · 버전 · 도는 학습 · 베이스 점수 · 데이터가 바뀌었는지 */
+export function getTraining(datasetId: number, signal?: AbortSignal): Promise<TrainingStateRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training`, { signal })
+}
+
+/** 직접 정한 칸 · 고른 베이스 모델과 장치로 다시 잰 계획. 범위를 넘으면 422 */
+export function getTrainingPlan(
+  datasetId: number,
+  settings: Partial<Record<TrainingSettingKey, number>>,
+  signal?: AbortSignal,
+  base?: string | null,
+  splits?: string[] | null,
+  device?: string | null,
+): Promise<TrainingPlanRead> {
+  // splits: 분할마다 자리 '분할 번호:자리'(없으면 분할 이름으로 짐작)
+  return request('GET', `${BASE}/datasets/${datasetId}/training/plan`, {
+    query: { ...settings, base, splits: splits ?? undefined, device },
+    signal,
+  })
+}
+
+/** 학습 시작(한 번 학습). 조건이 맞지 않으면 422, 도우미가 도는 중이면 409 */
+export function startTraining(datasetId: number, data: TrainingCreate): Promise<HelperRunRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/training`, { body: data })
+}
+
+/** 학습 도우미의 가장 최근 실행 (학습 모드의 도우미 창) */
+export function getTrainingHelper(datasetId: number, signal?: AbortSignal): Promise<HelperStateRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/helper`, { signal })
+}
+
+/** 검색 버전 하나 */
+export function getTrainedModel(datasetId: number, number: number, signal?: AbortSignal): Promise<TrainedModelRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}`, { signal })
+}
+
+/** 버전의 평가 결과(나쁜 순): 모두 · 1위 아님 · 위 10 밖 */
+export function listModelResults(
+  datasetId: number,
+  number: number,
+  query: { result?: ResultFilter; limit?: number; offset?: number },
+  signal?: AbortSignal,
+): Promise<ResultPageRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}/results`, { query, signal })
+}
+
+/** 버전의 평가 질의 하나 자세히(위 10 · 정답들의 순위) */
+export function getModelResult(datasetId: number, number: number, queryId: number, signal?: AbortSignal): Promise<ResultDetailRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}/results/${queryId}`, { signal })
+}
+
+/** 버전의 평가 결과를 묶음마다(질의 길이 · 정답 문서의 뜻 분석 무리) */
+export function listModelGroups(datasetId: number, number: number, by: ResultGroupBy, signal?: AbortSignal): Promise<ResultGroupRead[]> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}/groups`, { query: { by }, signal })
+}
+
+/** 써 보기: 로드한 버전으로 질의 하나 찾기. 로드되어 있지 않으면 409 */
+export function searchWithModel(datasetId: number, number: number, text: string, top = 10): Promise<SearchAnswerRead> {
+  return request('POST', `${BASE}/datasets/${datasetId}/training/models/${number}/search`, { body: { text, top } })
+}
+
+/** 두 버전 견주기(1위 기준 네 칸 · 부호 검정) */
+export function compareTrainedModels(datasetId: number, a: number, b: number, signal?: AbortSignal): Promise<VersionCompareRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/compare`, { query: { a, b }, signal })
+}
+
+/** 버전들을 기준 버전과 견준다(리더보드의 권함) */
+export function trainedModelAgreement(
+  datasetId: number,
+  against: number,
+  numbers: number[],
+  signal?: AbortSignal,
+): Promise<VersionAgreementRead[]> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/agreement`, { query: { against, numbers }, signal })
+}
+
+/** 버전들이 평가 질의마다 1위로 고른 문서(k/N · 판정 의심 · 흔들림) */
+export function trainedModelItems(
+  datasetId: number,
+  numbers: number[],
+  query: { eval: boolean; kind: string; limit: number; offset: number },
+  signal?: AbortSignal,
+): Promise<VersionItemsRead> {
+  return request('GET', `${BASE}/datasets/${datasetId}/training/items`, { query: { numbers, ...query }, signal })
 }

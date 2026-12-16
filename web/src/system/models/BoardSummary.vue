@@ -1,7 +1,7 @@
 <!--
   리더보드 위 결론: 1위 · 권함.
-    1위   주 지표(분류는 F1)가 가장 큰 판(같으면 빠른 판)
-    권함  1위와 우연과 가를 수 없는 판(1위 포함) 가운데 다시 만드는 시간이 가장 짧은 판(이어 학습은 부모 판까지 더한 시간).
+    1위   주 지표(분류는 F1 · 검색은 nDCG@10)가 가장 큰 버전(같으면 빠른 버전)
+    권함  1위와 우연과 가를 수 없는 버전(1위 포함) 가운데 다시 만드는 시간이 가장 짧은 버전(이어 학습은 부모 버전까지 더한 시간).
           가를 수 있는지는 모듈이 평가셋 항목마다 견줘 정한다(useAgreement). 견주기가 없는 모듈은 1위만.
 -->
 <script setup lang="ts">
@@ -9,14 +9,14 @@ import { BadgeCheck, Trophy } from '@lucide/vue'
 import { computed } from 'vue'
 
 import { fmt } from '@/system/format'
-import { boardColumns, type DataGroup, defaultSort, recommendOf, shortBase, topOf, totalSeconds, valueOf } from '@/system/models/board'
+import { type DataGroup, mainColumn, recommendOf, shortBase, topOf, totalSeconds, valueOf } from '@/system/models/board'
 import { scoreText, secondsText } from '@/system/models/words'
 import type { GraphVersionRead } from '@/system/types'
 
 const props = defineProps<{
   group: DataGroup
   byId: Map<number, GraphVersionRead>
-  // 견주기가 있는 모듈인지 · 판마다 1위와 비슷한지(useAgreement) · 견주지 못한 까닭
+  // 견주기가 있는 모듈인지 · 버전마다 1위와 비슷한지(useAgreement) · 견주지 못한 까닭
   canCompare: boolean
   verdicts: Map<number, boolean> | null
   error: string | null
@@ -26,13 +26,12 @@ const emit = defineEmits<{
   pick: [id: number]
 }>()
 
-const column = computed(() => defaultSort(boardColumns(props.group.versions)).column)
+const column = computed(() => mainColumn(props.group.versions))
 const top = computed(() => topOf(props.group, props.byId))
 const sameNumbers = computed(() =>
   props.verdicts ? new Set([...props.verdicts].filter(([, same]) => same).map(([number]) => number)) : null,
 )
 const recommended = computed(() => (top.value && sameNumbers.value ? recommendOf(top.value, sameNumbers.value, props.group, props.byId) : null))
-const used = computed(() => props.group.versions.find((version) => version.is_used) ?? null)
 
 function nameOf(version: GraphVersionRead): string {
   return `${shortBase(version.base_model)} #${version.number}`
@@ -49,7 +48,7 @@ function valueText(version: GraphVersionRead): string {
       <span class="flex items-center gap-1.5 text-meta text-muted-foreground"><Trophy class="size-3.5" />1위</span>
       <b class="text-body font-semibold tabular-nums">{{ nameOf(top) }} · {{ valueText(top) }}</b>
       <span class="text-meta text-muted-foreground">
-        {{ [top.is_used ? '쓰는 중' : used ? `쓰는 판 #${used.number}` : '쓰는 판 없음', `평가 ${fmt(top.eval_count)}`].join(' · ') }}
+        평가 {{ fmt(top.eval_count) }}
       </span>
     </button>
     <button

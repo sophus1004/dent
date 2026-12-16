@@ -20,6 +20,7 @@ import { fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import type { ExportRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
+import ExportPurpose from '@/system/exports/ExportPurpose.vue'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/system/ui/dialog'
 
 import { createExport, previewExport } from '@/modules/evaluation/api'
@@ -33,13 +34,55 @@ const props = defineProps<{
 const open = defineModel<boolean>('open', { required: true })
 
 // 파일 모양: 갈래 · 이름 · 칸 · 쓰는 곳
+const PURPOSES: { name: string; formats: ExportFormat[] }[] = [
+  { name: '성능 평가', formats: ['eval_jsonl', 'report_md'] },
+  { name: '채점기 학습', formats: ['steps_jsonl', 'judge_sft_jsonl'] },
+  { name: '에이전트 학습', formats: ['agent_sft_jsonl', 'agent_dpo_jsonl'] },
+]
+
 const FORMATS: { key: ExportFormat; group: string; name: string; columns: string[]; note: string }[] = [
-  { key: 'eval_jsonl', group: '평가셋', name: '평가셋 · jsonl', columns: ['task', 'messages', 'gold'], note: '학습 금지 · 다시 재기' },
-  { key: 'report_md', group: '평가셋', name: '신뢰도 보고 · md', columns: ['네 수', '질문마다'], note: '채점기를 믿어도 되나' },
-  { key: 'steps_jsonl', group: '채점기 학습', name: '단계 판정 · jsonl', columns: ['state', 'questions', 'answer'], note: '판정 모델 학습 모양' },
-  { key: 'judge_sft_jsonl', group: '채점기 학습', name: '판정기 SFT · jsonl', columns: ['messages', 'source'], note: '까닭 + 판정 · 생성형' },
-  { key: 'agent_sft_jsonl', group: '에이전트 학습', name: '에이전트 SFT · jsonl', columns: ['messages', 'tools'], note: '성공 실행 · TRL SFTTrainer' },
-  { key: 'agent_dpo_jsonl', group: '에이전트 학습', name: '단계 쌍 DPO · jsonl', columns: ['prompt', 'chosen', 'rejected'], note: '만든 실패에서 · TRL DPOTrainer' },
+  {
+    key: 'eval_jsonl',
+    group: '평가셋',
+    name: '평가셋 · jsonl',
+    columns: ['task', 'messages', 'gold'],
+    note: '학습 금지 · 다시 재기',
+  },
+  {
+    key: 'report_md',
+    group: '평가셋',
+    name: '신뢰도 보고 · md',
+    columns: ['네 수', '질문마다'],
+    note: '채점기를 믿어도 되나',
+  },
+  {
+    key: 'steps_jsonl',
+    group: '채점기 학습',
+    name: '단계 판정 · jsonl',
+    columns: ['state', 'questions', 'answer'],
+    note: '판정 모델 학습 모양',
+  },
+  {
+    key: 'judge_sft_jsonl',
+    group: '채점기 학습',
+    name: '판정기 SFT · jsonl',
+    columns: ['messages', 'source'],
+    note: '까닭 + 판정 · 생성형',
+  },
+  {
+    key: 'agent_sft_jsonl',
+    group: '에이전트 학습',
+    name: '에이전트 SFT · jsonl',
+    columns: ['messages', 'tools'],
+    note: '성공 실행 · TRL SFTTrainer',
+  },
+  {
+    key: 'agent_dpo_jsonl',
+    group: '에이전트 학습',
+    name: '단계 쌍 DPO · jsonl',
+    columns: ['prompt', 'chosen', 'rejected'],
+    note: '만든 실패에서 · TRL DPOTrainer',
+  },
 ]
 
 // 줄의 단위 낱말
@@ -63,11 +106,7 @@ const warnings = computed(() => preview.value?.checks.filter((check) => check.gr
 const hasRows = computed(() => (preview.value?.files ?? []).every((file) => file.rows > 0))
 const canCreate = computed(
   () =>
-    choice.formats.length > 0 &&
-    !creating.value &&
-    preview.value !== null &&
-    !preview.value.blocked &&
-    hasRows.value,
+    choice.formats.length > 0 && !creating.value && preview.value !== null && !preview.value.blocked && hasRows.value,
 )
 
 watch(open, (isOpen) => {
@@ -135,42 +174,60 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
     >
       <DialogHeader class="flex-row items-center gap-2 border-b px-[18px] py-3.5 pr-12 text-left">
         <Download class="size-4 text-muted-foreground" />
-        <DialogTitle class="text-title font-semibold">내보내기</DialogTitle>
+        <DialogTitle class="text-[19px] font-bold">내보내기</DialogTitle>
         <span class="truncate text-ui text-muted-foreground">{{ dataset.name }}</span>
         <DialogDescription class="sr-only">평가셋 · 채점기 학습 · 에이전트 학습 파일 만들기</DialogDescription>
       </DialogHeader>
 
       <template v-if="!made.length">
-        <div :class="ROW">
-          <span :class="LABEL">파일 모양</span>
-          <div class="grid gap-2 sm:grid-cols-2">
-            <button
-              v-for="format in FORMATS"
-              :key="format.key"
-              type="button"
-              class="grid gap-1.5 rounded-[10px] border p-2.5 text-left text-ui transition-shadow"
-              :class="choice.formats.includes(format.key) ? 'border-primary shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)]' : 'hover:border-border-strong'"
-              :aria-pressed="choice.formats.includes(format.key)"
-              :data-format="format.key"
-              @click="toggle(choice.formats, format.key)"
-            >
-              <span class="flex items-center gap-1.5 font-[650]">
-                <span
-                  class="grid size-[15px] place-items-center rounded-[4px]"
-                  :class="choice.formats.includes(format.key) ? 'bg-primary text-primary-foreground' : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'"
-                >
-                  <Check v-if="choice.formats.includes(format.key)" class="size-[11px]" :stroke-width="3" />
+        <ExportPurpose v-model="choice.formats" :presets="PURPOSES">
+          <div :class="ROW">
+            <span :class="LABEL">파일 모양</span>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <button
+                v-for="format in FORMATS"
+                :key="format.key"
+                type="button"
+                class="grid gap-1.5 rounded-[10px] border p-2.5 text-left text-ui transition-shadow"
+                :class="
+                  choice.formats.includes(format.key)
+                    ? 'border-primary shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)]'
+                    : 'hover:border-border-strong'
+                "
+                :aria-pressed="choice.formats.includes(format.key)"
+                :data-format="format.key"
+                @click="toggle(choice.formats, format.key)"
+              >
+                <span class="flex items-center gap-1.5 font-[650]">
+                  <span
+                    class="grid size-[15px] place-items-center rounded-[4px]"
+                    :class="
+                      choice.formats.includes(format.key)
+                        ? 'bg-primary text-primary-foreground'
+                        : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'
+                    "
+                  >
+                    <Check v-if="choice.formats.includes(format.key)" class="size-[11px]" :stroke-width="3" />
+                  </span>
+                  {{ format.name }}
+                  <span class="ml-auto text-meta font-medium text-muted-foreground">{{ format.group }}</span>
                 </span>
-                {{ format.name }}
-                <span class="ml-auto text-meta font-medium text-muted-foreground">{{ format.group }}</span>
-              </span>
-              <span class="flex flex-wrap gap-1">
-                <span v-for="column in format.columns" :key="column" :class="COLUMN_CHIP">{{ column }}</span>
-              </span>
-              <span class="text-meta text-muted-foreground">{{ format.note }}</span>
-            </button>
+                <span class="flex flex-wrap gap-1">
+                  <span v-for="column in format.columns" :key="column" :class="COLUMN_CHIP">{{ column }}</span>
+                </span>
+                <span class="text-meta text-muted-foreground">{{ format.note }}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        </ExportPurpose>
+        <p class="border-b px-5 py-3 text-ui text-muted-foreground" aria-live="polite">
+          선택한 파일
+          <b class="ml-2 font-semibold text-foreground">{{
+            FORMATS.filter((f) => choice.formats.includes(f.key))
+              .map((f) => f.name)
+              .join(' / ') || '없음'
+          }}</b>
+        </p>
 
         <div :class="ROW">
           <span :class="LABEL">넣지 않음</span>
@@ -185,7 +242,8 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
           <pre
             class="max-h-40 overflow-auto rounded-lg bg-[color-mix(in_oklab,var(--muted)_70%,var(--card))] px-3 py-2 font-mono text-[11.5px] leading-[1.55] break-all whitespace-pre-wrap"
             data-export-line
-          >{{ preview?.line || '—' }}</pre>
+            >{{ preview?.line || '—' }}</pre
+          >
         </div>
 
         <div :class="ROW">
@@ -218,7 +276,8 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
               class="inline-flex h-6 items-center gap-1 rounded-md px-2 font-semibold text-danger-ink shadow-[inset_0_0_0_1px_var(--border-strong)]"
               :data-check="check.key"
             >
-              <component :is="checkWords(check.key).icon" class="size-3.5" />{{ checkWords(check.key).name }} {{ fmt(check.count) }}
+              <component :is="checkWords(check.key).icon" class="size-3.5" />{{ checkWords(check.key).name }}
+              {{ fmt(check.count) }}
             </span>
             <span class="text-muted-foreground">시험지 심각 · 고친 뒤 내보냄 · 보고는 그대로</span>
           </span>
@@ -233,13 +292,18 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
               class="inline-flex h-6 items-center gap-1 rounded-md px-2 font-semibold text-warning-ink shadow-[inset_0_0_0_1px_var(--border-strong)]"
               :data-check="check.key"
             >
-              <component :is="checkWords(check.key).icon" class="size-3.5" />{{ checkWords(check.key).name }} {{ fmt(check.count) }}
+              <component :is="checkWords(check.key).icon" class="size-3.5" />{{ checkWords(check.key).name }}
+              {{ fmt(check.count) }}
             </span>
             <span class="text-muted-foreground">그대로 넣음</span>
           </span>
         </div>
 
-        <div v-if="previewError || createError" class="flex items-start gap-2 border-b px-[18px] py-3 text-ui" role="alert">
+        <div
+          v-if="previewError || createError"
+          class="flex items-start gap-2 border-b px-[18px] py-3 text-ui"
+          role="alert"
+        >
           <TriangleAlert class="mt-0.5 size-4 shrink-0 text-danger" />
           <span class="font-semibold text-danger-ink">실패</span>
           <span class="text-muted-foreground">{{ createError ?? previewError }}</span>
@@ -258,7 +322,9 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
         <ExportFiles :items="made" />
         <div class="flex items-center gap-2 border-t px-[18px] py-3">
           <span class="text-meta text-muted-foreground">7일 보관</span>
-          <Button type="button" variant="quiet" class="ml-auto" data-action="export-again" @click="made = []">다른 파일 만들기</Button>
+          <Button type="button" variant="quiet" class="ml-auto" data-action="export-again" @click="made = []"
+            >다른 파일 만들기</Button
+          >
           <Button type="button" variant="outline" @click="open = false">닫기</Button>
         </div>
       </template>

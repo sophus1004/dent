@@ -29,6 +29,7 @@ const props = defineProps<{
   api: HelperApi
   // 도는 중이거나 보내는 중이면 고치기를 막는다
   disabled: boolean
+  manualOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -102,7 +103,7 @@ function addTotal(item: HelperLeftItem): number {
 }
 
 function fix(): void {
-  if (!chosen.value.length || props.disabled) return
+  if (!chosen.value.length || props.disabled || props.manualOnly) return
   // 고친 줄만 모든 칸을 보낸다(고치지 않은 줄은 모듈이 계획대로 한다).
   const adds: FixAdds = {}
   for (const item of chosen.value) {
@@ -164,7 +165,22 @@ const BOXES = [
     <div v-else-if="!items.length" class="rounded-[10px] border border-dashed px-3 py-2.5 text-ui text-muted-foreground">
       없음
     </div>
-    <template v-for="box in BOXES" :key="box.key">
+    <div v-if="manualOnly && items.length" class="mb-2 overflow-hidden rounded-[11px] border bg-card" data-manual-left>
+      <div class="bg-muted/40 px-3 py-2 text-ui">지금은 항목을 눌러 직접 검토하세요. AI로 고치려면 언어 모델 연결을 확인하세요.</div>
+      <RouterLink
+        v-for="item in items" :key="item.key"
+        :to="api.leftRoute(datasetId, item)"
+        class="flex items-center gap-3 border-t px-3 py-2 text-ui hover:bg-accent"
+      >
+        <span class="min-w-0 flex-1">
+          <b class="font-semibold">{{ item.name }}</b>
+          <small class="block text-meta text-muted-foreground">{{ item.sub }}</small>
+        </span>
+        <b :class="GRADES[item.grade].textClass">{{ item.value }}{{ item.unit }}</b>
+        <ArrowRight class="size-4 text-accent-foreground" />
+      </RouterLink>
+    </div>
+    <template v-for="box in manualOnly ? [] : BOXES" :key="box.key">
       <div
         v-if="groups[box.key].length"
         class="mb-2 overflow-hidden rounded-[11px] border"
@@ -269,7 +285,7 @@ const BOXES = [
       </div>
     </template>
     <div
-      v-if="groups.ai.length || groups.direct.length"
+      v-if="!manualOnly && (groups.ai.length || groups.direct.length)"
       class="sticky bottom-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[11px] border bg-card px-3 py-2 text-ui shadow-[0_-8px_16px_-12px_rgba(17,17,24,0.25)]"
       data-left-fix
     >

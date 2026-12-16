@@ -1,8 +1,8 @@
 <!--
   곁 패널의 '그래프' 칸: 넓은 그래프 화면으로 들어가는 곳.
-    학습한 모델  고른 판의 길(베이스 모델 → … → 이 판, 판마다 처음부터 · 이어 학습 · 점수) · 자식 n · 같은 나무 판 n · [그래프 보기 →]
-    베이스 모델  이 모델에서 학습한 판 n · 이어 학습 n · 데이터셋 n · [그래프 보기 →]
-  [그래프 보기]는 #/models/graph?tree=<베이스 모델>&pick=(v:<판 번호> · r:<베이스 모델>)로 간다. 그래프는 부모(ModelPanel)가 읽어 넘긴다.
+    학습한 모델  고른 버전의 길(베이스 모델 → … → 이 버전, 버전마다 처음부터 · 이어 학습 · 점수) · 자식 n · 같은 나무 버전 n · [그래프 보기 →]
+    베이스 모델  이 모델에서 학습한 버전 n · 이어 학습 n · 데이터셋 n · [그래프 보기 →]
+  [그래프 보기]는 #/models/graph?tree=<베이스 모델>&pick=(v:<버전 번호> · r:<베이스 모델>)로 간다. 그래프는 부모(ModelPanel)가 읽어 넘긴다.
 -->
 <script setup lang="ts">
 import { ArrowRight, GitFork } from '@lucide/vue'
@@ -17,7 +17,7 @@ import { Button } from '@/system/ui/button'
 
 const props = defineProps<{
   graph: GraphRead
-  // 학습한 모델이면 데이터셋과 고른 판, 베이스 모델이면 저장소
+  // 학습한 모델이면 데이터셋과 고른 버전, 베이스 모델이면 저장소
   datasetId?: number | null
   number?: number | null
   repo?: string | null
@@ -27,7 +27,7 @@ const version = computed(
   () => props.graph.versions.find((item) => item.dataset_id === props.datasetId && item.number === props.number) ?? null,
 )
 const pickKey = computed(() => (version.value ? versionKey(version.value.id) : props.repo ? rootKey(props.repo) : null))
-// 접지 않은 줄로 길을 찾는다(고른 판이 접힌 줄에 들지 않게)
+// 접지 않은 줄로 길을 찾는다(고른 버전이 접힌 줄에 들지 않게)
 const rows = computed(() => buildRows(props.graph, pickKey.value, new Set(), false))
 const byKey = computed(() => rowMap(rows.value))
 const chain = computed<GraphRow[]>(() =>
@@ -43,13 +43,13 @@ const tree = computed(() => {
     datasets: new Set(versions.map((item) => item.dataset_id)).size,
   }
 })
-// [그래프 보기]: 이 판이 든 나무(길의 맨 위 베이스 모델)를 열고 이 판을 고른다
+// [그래프 보기]: 이 버전이 든 나무(길의 맨 위 베이스 모델)를 열고 이 버전을 고른다
 const link = computed(() => ({
   path: '/models/graph',
   query: { tree: chain.value[0]?.root ?? props.repo ?? undefined, pick: pickKey.value ?? undefined },
 }))
 
-// 판이 어떻게 생겼는지 한 낱말: 베이스 모델 · 처음부터(부모가 베이스 모델) · 이어 학습
+// 버전이 어떻게 생겼는지 한 낱말: 베이스 모델 · 처음부터(부모가 베이스 모델) · 이어 학습
 function wayOf(row: GraphRow): string {
   if (row.kind === 'root') return '베이스 모델'
   return row.parent !== null && byKey.value.get(row.parent)?.kind === 'root' ? '처음부터' : '이어 학습'
@@ -65,7 +65,7 @@ function wayOf(row: GraphRow): string {
       </Button>
     </div>
 
-    <!-- 학습한 모델: 고른 판의 길 -->
+    <!-- 학습한 모델: 고른 버전의 길 -->
     <template v-if="version">
       <div class="px-3 py-2">
         <div v-for="(row, index) in chain" :key="row.key" class="relative flex min-h-7 items-center gap-2">
@@ -82,24 +82,24 @@ function wayOf(row: GraphRow): string {
             <span
               v-if="index === chain.length - 1"
               class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-accent-foreground"
-            >이 판</span>
+            >이 버전</span>
           </span>
           <span class="shrink-0 text-meta text-muted-foreground">{{ wayOf(row) }}</span>
           <b class="w-11 shrink-0 text-right text-ui font-semibold tabular-nums">{{ row.version ? scoreText(row.version.score) : '' }}</b>
         </div>
       </div>
       <div class="border-t px-3 py-1.5 text-meta text-muted-foreground">
-        자식 {{ fmt(childCount) }} · 같은 나무 판 {{ fmt(tree.versions) }} · 이어 학습 {{ fmt(tree.continued) }}
+        자식 {{ fmt(childCount) }} · 같은 나무 버전 {{ fmt(tree.versions) }} · 이어 학습 {{ fmt(tree.continued) }}
       </div>
     </template>
 
-    <!-- 베이스 모델: 이 모델에서 학습한 판 -->
+    <!-- 베이스 모델: 이 모델에서 학습한 버전 -->
     <div v-else class="px-3 py-2 text-ui">
       <template v-if="tree.versions > 0">
-        <b class="font-semibold">판 {{ fmt(tree.versions) }}</b>
+        <b class="font-semibold">버전 {{ fmt(tree.versions) }}</b>
         <span class="text-muted-foreground"> · 처음부터 {{ fmt(childCount) }} · 이어 학습 {{ fmt(tree.continued) }} · 데이터셋 {{ fmt(tree.datasets) }}</span>
       </template>
-      <span v-else class="text-muted-foreground">학습한 판 없음</span>
+      <span v-else class="text-muted-foreground">학습한 버전 없음</span>
     </div>
   </section>
 </template>

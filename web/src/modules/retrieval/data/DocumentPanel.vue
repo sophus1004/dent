@@ -2,11 +2,13 @@
   문서 패널 (데이터 탭 오른쪽): 문서 표 · 지도 · 질의 패널에서 문서를 누르면 열린다.
     머리     문서 #번호 · 이전(K) · 다음(J) · 닫기(Esc)
     본문     제목 · 본문(최대 토큰에서 자르는 곳 표시, 뒤는 흐리게) · [본문 고치기]
-    사실     청크(원문의 몇째) · 머리말 · 묶음 · 질의 만들기 · 쓰임 · 상태 · 표시
+    사실     청크(원문 #번호 · 차례 k / n) · 머리말 · 원문(원문 칸 원문만: #번호 · k / n · 값) · 원문 속성
+             · 세 층(코퍼스 탭에서 이 원문의 그림) · 질의 만들기 · 쓰임 · 상태 · 표시
     쓰는 질의       이 문서를 정답 · 오답으로 쓰는 질의 (누르면 그 질의를 연다)
     가까운 질의     판정 없이 기준 검색 상위에 이 문서가 뜨는 질의 · [정답으로]
     만든 질의       이 문서로 만든 합성 질의
-    같은 원문 청크  나누기로 생긴 형제 청크
+    같은 원문의 조각  같은 원문(원문 칸 · 나누기 전 원문)의 다른 조각, 차례대로
+    같은 글         본문이 같은 다른 코퍼스 문서 (운영 검색이 한 줄로 접는 것)
     고치기   [나누기](긴 문서 · 확인 한 번, 나눈 원문이면 [나누기 되돌리기]) · [질의 안 만듦 | 만들기에 넣기]
              · [휴지통으로 | 되살리기]
   GET /retrieval/documents/{id}로 스스로 읽는다. 바꾸면 changed를 알린다.
@@ -18,6 +20,7 @@ import {
   ChevronDown,
   ChevronUp,
   FileQuestion,
+  GitFork,
   ListFilter,
   ListPlus,
   LoaderCircle,
@@ -37,10 +40,10 @@ import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/system/ui/tooltip'
 
-import { getDocument, setJudgment, splitDocument, unsplitDocument, updateDocument } from '@/modules/retrieval/api'
+import { getDocument, previewDocumentSplit, setJudgment, splitDocument, unsplitDocument, updateDocument } from '@/modules/retrieval/api'
 import Marks from '@/modules/retrieval/data/Marks.vue'
 import GradeChip from '@/modules/retrieval/GradeChip.vue'
-import type { DocumentDetailRead, JudgedQueryRead } from '@/modules/retrieval/types'
+import type { DocumentDetailRead, DocumentSplitPreviewRead, JudgedQueryRead } from '@/modules/retrieval/types'
 
 const props = defineProps<{
   documentId: number
@@ -70,12 +73,14 @@ const busy = ref<string | number | null>(null)
 const actionError = ref<string | null>(null)
 const editing = ref(false)
 const draft = ref('')
-const confirmSplit = ref(false)
+const preview = ref<DocumentSplitPreviewRead | null>(null)
+const previewError = ref<string | null>(null)
 let controller: AbortController | null = null
 
 const document = computed(() => detail.value?.document ?? null)
+// 원문 속성 {칸: 값} (가져올 때 고른 칸)
+const attributeEntries = computed(() => Object.entries(document.value?.attributes ?? {}))
 const isLong = computed(() => (document.value?.token_count ?? 0) > props.maxTokens)
-const expectedPieces = computed(() => Math.ceil((document.value?.token_count ?? 0) / props.maxTokens))
 
 // 최대 토큰에서 자르는 자리 (글자 번호). 넘지 않으면 null
 const cutAt = computed(() => {
@@ -101,7 +106,8 @@ async function load(): Promise<void> {
   detail.value = null
   missing.value = false
   editing.value = false
-  confirmSplit.value = false
+  preview.value = null
+  previewError.value = null
   actionError.value = null
   try {
     detail.value = await getDocument(props.documentId, current.signal)
@@ -114,22 +120,28 @@ async function load(): Promise<void> {
 
 async function reload(): Promise<void> {
   try {
-    detail.value = await getDocument(props.documentId)
+    const id = props.documentId
+    const next = await getDocument(id)
+    if (id === props.documentId) detail.value = next
   } catch {
     // 못 읽으면 앞의 값을 그대로 보인다.
   }
 }
 
 async function run(key: string | number, action: () => Promise<unknown>): Promise<boolean> {
+  const id = props.documentId
   busy.value = key
   actionError.value = null
   try {
     await action()
-    await reload()
-    emit('changed', props.documentId)
+    if (id === props.documentId) {
+      preview.value = null
+      await reload()
+    }
+    emit('changed', id)
     return true
   } catch (error) {
-    actionError.value = errorMessage(error)
+    if (id === props.documentId) actionError.value = errorMessage(error)
     return false
   } finally {
     busy.value = null
@@ -137,6 +149,8 @@ async function run(key: string | number, action: () => Promise<unknown>): Promis
 }
 
 function startEdit(): void {
+  preview.value = null
+  previewError.value = null
   draft.value = document.value?.text ?? ''
   editing.value = true
 }
@@ -164,19 +178,36 @@ function toggleTrash(): void {
   void run('trash', () => updateDocument(current.id, { trashed: !current.is_trashed, row_version: current.row_version }))
 }
 
+async function previewSplit(): Promise<void> {
+  const id = props.documentId
+  busy.value = 'preview'
+  previewError.value = null
+  try {
+    const result = await previewDocumentSplit(id, controller?.signal)
+    if (id === props.documentId) preview.value = result
+  } catch (error) {
+    if (id === props.documentId && !isAbortError(error)) previewError.value = errorMessage(error)
+  } finally {
+    busy.value = null
+  }
+}
+
 async function split(): Promise<void> {
   const current = document.value
-  if (!current) return
+  if (!current || !preview.value) return
   busy.value = 'split'
   actionError.value = null
   try {
-    const result = await splitDocument(current.id)
-    confirmSplit.value = false
+    const result = await splitDocument(current.id, preview.value.preview_key)
+    if (current.id === props.documentId) preview.value = null
     emit('changed', current.id)
     pushToast({ tone: 'done', title: '나누기', detail: `청크 ${fmt(result.changed)}`, actions: [] })
-    await reload()
+    if (current.id === props.documentId) await reload()
   } catch (error) {
-    actionError.value = errorMessage(error)
+    if (current.id === props.documentId) {
+      previewError.value = errorMessage(error)
+      preview.value = null
+    }
   } finally {
     busy.value = null
   }
@@ -258,6 +289,38 @@ function markPositive(item: JudgedQueryRead): void {
             {{ fmt(document.token_count) }}토큰
           </span>
         </div>
+        <div v-if="isLong && !document.is_replaced && !document.is_trashed && !editing" class="mb-2 rounded-lg border border-primary/30 bg-accent/40 p-3 text-ui">
+          <template v-if="preview">
+            <div class="font-semibold" data-confirm="split">문서 1개 → {{ fmt(preview.pieces.length) }}개로 나누기</div>
+            <p class="mt-1 text-muted-foreground">
+              기준 {{ fmt(preview.limit) }}토큰 · 겹침 {{ fmt(preview.overlap) }}토큰 · {{ preview.tokenizer || '글자 수로 추정' }}
+            </p>
+            <p class="mt-1">정답은 답이 포함된 조각으로, 근거가 없으면 질문과 가장 많이 겹치는 조각으로 옮깁니다. 원문에서 되돌릴 수 있습니다.</p>
+            <ol class="my-2 max-h-52 divide-y overflow-y-auto rounded-md border bg-card" aria-label="나눌 문서 미리보기">
+              <li v-for="(piece, i) in preview.pieces" :key="i" class="p-2">
+                <div class="flex flex-wrap items-center gap-1.5 font-semibold">
+                  <span>{{ i + 1 }}. {{ piece.section || '본문' }}</span>
+                  <span class="text-meta text-muted-foreground">{{ fmt(piece.tokens) }}토큰</span>
+                  <span v-if="piece.positives" class="text-success-ink">정답 {{ fmt(piece.positives) }}건</span>
+                </div>
+                <p class="line-clamp-2 text-muted-foreground">{{ piece.snippet }}</p>
+              </li>
+            </ol>
+            <div class="flex justify-end gap-1.5">
+              <Button type="button" variant="outline" size="sm" :disabled="busy !== null" @click="preview = null">취소</Button>
+              <Button type="button" size="sm" :disabled="busy !== null" data-action="split-document" @click="split">
+                <LoaderCircle v-if="busy === 'split'" class="animate-spin" /><Scissors v-else />나누기 적용
+              </Button>
+            </div>
+          </template>
+          <template v-else>
+            <p>문서 길이가 {{ fmt(maxTokens) }}토큰을 넘어 뒷부분이 잘릴 수 있습니다.<template v-if="cutAt"> 아래 표시는 예상 위치입니다.</template></p>
+            <p v-if="previewError" role="alert" class="text-danger-ink">{{ previewError }}</p>
+            <Button type="button" variant="outline" size="sm" class="mt-2" :disabled="busy !== null" data-action="open-split" @click="previewSplit">
+              <LoaderCircle v-if="busy === 'preview'" class="animate-spin" /><Scissors v-else />나누기 미리보기
+            </Button>
+          </template>
+        </div>
         <template v-if="editing">
           <textarea
             v-model="draft"
@@ -278,7 +341,7 @@ function markPositive(item: JudgedQueryRead): void {
           <template v-if="cutAt === null">{{ document.text }}</template>
           <template v-else>{{ document.text.slice(0, cutAt) }}<span
               class="mx-1 inline-flex items-center gap-1 text-[11px] font-[650] text-warning-ink"
-            ><Scissors class="size-3" />{{ maxTokens }}</span><span class="text-subtle-foreground">{{ document.text.slice(cutAt) }}</span></template>
+            ><Scissors class="size-3" />약 {{ maxTokens }}토큰</span><span class="text-subtle-foreground">{{ document.text.slice(cutAt) }}</span></template>
         </p>
       </section>
 
@@ -300,7 +363,11 @@ function markPositive(item: JudgedQueryRead): void {
             >
               원문 #{{ document.source_document_id }}
             </button>
-            · {{ (document.chunk_index ?? 0) + 1 }}째
+            <!-- 나누기로 정한 원문이면 원문 안 차례 / 조각 수, 원문 칸 원문의 청크면 나눈 원문의 몇째 -->
+            <template v-if="detail.layers?.origin_by === 'split'">
+              · {{ fmt(detail.layers.order + 1) }} / {{ fmt(detail.layers.parts) }}
+            </template>
+            <template v-else>· {{ (document.chunk_index ?? 0) + 1 }}째</template>
           </template>
           <span v-else class="text-subtle-foreground">원문</span>
         </dd>
@@ -310,9 +377,53 @@ function markPositive(item: JudgedQueryRead): void {
             {{ [document.header, document.section].filter(Boolean).join(' › ') }}
           </dd>
         </template>
-        <template v-if="document.group_key">
-          <dt class="text-muted-foreground">묶음</dt>
-          <dd class="min-w-0 truncate font-mono text-meta">{{ document.group_key }}</dd>
+        <template v-if="detail.layers?.origin_by === 'group'">
+          <dt class="text-muted-foreground">원문</dt>
+          <dd class="flex min-w-0 items-center gap-1" data-field="origin">
+            <button
+              v-if="detail.layers.origin !== document.id"
+              type="button"
+              class="shrink-0 font-mono text-meta text-accent-foreground hover:underline"
+              data-action="open-origin"
+              @click="emit('openDocument', detail.layers.origin)"
+            >
+              #{{ detail.layers.origin }}
+            </button>
+            <span v-else class="shrink-0 font-mono text-meta">#{{ detail.layers.origin }}</span>
+            <span class="shrink-0">· {{ fmt(detail.layers.order + 1) }} / {{ fmt(detail.layers.parts) }}</span>
+            <span v-if="document.group_key" class="min-w-0 truncate font-mono text-meta text-muted-foreground" :title="document.group_key">
+              · {{ document.group_key }}
+            </span>
+          </dd>
+        </template>
+        <template v-if="attributeEntries.length">
+          <dt class="text-muted-foreground">원문 속성</dt>
+          <dd class="flex min-w-0 flex-wrap items-center gap-1" data-field="attributes">
+            <span
+              v-for="[name, value] in attributeEntries"
+              :key="name"
+              class="inline-flex h-5 max-w-full items-center gap-1 truncate rounded-md bg-muted px-1.5 text-meta"
+              :title="`${name}: ${value}`"
+            >
+              <span class="text-muted-foreground">{{ name }}</span>{{ value }}
+            </span>
+          </dd>
+        </template>
+        <template v-if="detail.layers">
+          <dt class="text-muted-foreground">세 층</dt>
+          <dd>
+            <RouterLink
+              :to="{
+                name: 'retrieval-corpus',
+                params: { datasetId: document.dataset_id },
+                query: { pick: `o${detail.layers.origin}`, open: `d${document.id}` },
+              }"
+              class="inline-flex items-center gap-1 text-meta text-accent-foreground hover:underline [&>svg]:size-3.5"
+              data-action="open-corpus-graph"
+            >
+              <GitFork />원문 #{{ detail.layers.origin }} 그림
+            </RouterLink>
+          </dd>
         </template>
         <dt class="text-muted-foreground">질의 만들기</dt>
         <dd>{{ document.skip_generation ? '안 만듦' : '만듦' }}</dd>
@@ -379,7 +490,7 @@ function markPositive(item: JudgedQueryRead): void {
       </section>
 
       <section v-if="detail.siblings.length">
-        <div :class="FIELD_LABEL_CLASS">같은 원문의 청크<span class="count-pill">{{ fmt(detail.siblings.length) }}</span></div>
+        <div :class="FIELD_LABEL_CLASS">같은 원문의 조각<span class="count-pill">{{ fmt(detail.siblings.length) }}</span></div>
         <ul class="divide-y overflow-hidden rounded-lg border">
           <li v-for="item in detail.siblings" :key="item.id">
             <button type="button" class="flex w-full items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted/60" @click="emit('openDocument', item.id)">
@@ -390,20 +501,20 @@ function markPositive(item: JudgedQueryRead): void {
         </ul>
       </section>
 
+      <section v-if="detail.layers?.same_body.length" data-section="same-body">
+        <div :class="FIELD_LABEL_CLASS">같은 글<span class="count-pill">{{ fmt(detail.layers.same_body.length) }}</span></div>
+        <ul class="divide-y overflow-hidden rounded-lg border">
+          <li v-for="item in detail.layers.same_body" :key="item.id">
+            <button type="button" class="flex w-full items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted/60" @click="emit('openDocument', item.id)">
+              <span class="min-w-0 flex-1 truncate">{{ item.title || '제목 없음' }}</span>
+              <span class="shrink-0 font-mono text-meta text-subtle-foreground">#{{ item.id }}</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
       <section>
         <div :class="FIELD_LABEL_CLASS">고치기</div>
-        <div v-if="confirmSplit" class="mb-2 rounded-lg border border-primary/40 bg-accent/50 px-3 py-2.5 text-ui" data-confirm="split">
-          <div class="font-semibold">나누기 · 청크 약 {{ fmt(expectedPieces) }}</div>
-          <div class="mt-0.5 text-muted-foreground">
-            문단 → 문장 경계 · 최대 {{ maxTokens }}토큰 · 판정은 답이 든 청크로 · 되돌리기는 원문에서
-          </div>
-          <div class="mt-2 flex justify-end gap-1.5">
-            <Button type="button" variant="outline" size="sm" @click="confirmSplit = false">취소</Button>
-            <Button type="button" size="sm" :disabled="busy === 'split'" data-action="split-document" @click="split">
-              <LoaderCircle v-if="busy === 'split'" class="animate-spin" /><Scissors v-else />나누기
-            </Button>
-          </div>
-        </div>
         <div class="grid grid-cols-2 gap-1.5 [&>button]:justify-start">
           <Button type="button" variant="outline" size="sm" :disabled="busy !== null || document.is_trashed" data-action="edit-document" @click="startEdit">
             <Pencil />본문 고치기
@@ -418,17 +529,6 @@ function markPositive(item: JudgedQueryRead): void {
             @click="unsplit"
           >
             <LoaderCircle v-if="busy === 'unsplit'" class="animate-spin" /><Undo2 v-else />나누기 되돌리기
-          </Button>
-          <Button
-            v-else
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="busy !== null || !isLong || document.is_trashed"
-            data-action="open-split"
-            @click="confirmSplit = true"
-          >
-            <Scissors />나누기
           </Button>
           <Button type="button" variant="outline" size="sm" :disabled="busy !== null || document.is_trashed" data-action="toggle-generation" @click="toggleGeneration">
             <template v-if="document.skip_generation"><ListPlus />만들기에 넣기</template>

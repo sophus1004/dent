@@ -1,7 +1,7 @@
 <!--
   스튜디오 · 새 워크플로우 요청(/studio/#/new): 사람은 하고 싶은 일을 말로 쓰고, LLM이 워크플로우를 짠다.
     왼쪽  요청(말로 한 칸) · 시험 데이터(선택) · [만들기] · LLM 연결 상태
-    오른쪽 LLM이 쓰는 것: 판 후보(LLM에 보이는 목록 그대로: 파일 · 라벨 이름이 있는 판, 점수가 높은 6개 · 외 n은 모델 탭) · 단계 일곱 · 누가 무엇을(LLM · 규칙 · 사람)
+    오른쪽 LLM이 쓰는 것: 버전 후보(LLM에 보이는 목록 그대로: 파일 · 라벨 이름이 있는 버전, 점수가 높은 6개 · 외 n은 모델 탭) · 단계 일곱 · 누가 무엇을(LLM · 규칙 · 사람)
   [만들기]는 워크플로우를 만들고 LLM이 짜기 시작한 그 워크플로우 화면으로 간다. 시험 데이터 넣기는 아직 없어 버튼만 둔다(data-todo).
 -->
 <script setup lang="ts">
@@ -22,11 +22,11 @@ import type { CandidateRead } from '@/studio/types'
 const STEP_KINDS = ['입구', '다듬기', '분류', '갈림', '바꾸기', '사람 확인', '출구']
 // 누가 무엇을 하나
 const ROLES = [
-  { who: 'LLM', what: '요청 읽기 · 판 고르기 · 단계 짜기 · 표 채우기 · 물어보기 · 보고' },
-  { who: '규칙', what: '모양 검사 · 판 막기(파일 · 장치) · 시험 · 문턱 계산 · 웹훅 시험' },
+  { who: 'LLM', what: '요청 읽기 · 버전 고르기 · 단계 짜기 · 표 채우기 · 물어보기 · 보고' },
+  { who: '규칙', what: '모양 검사 · 버전 막기(파일 · 장치) · 시험 · 문턱 계산 · 웹훅 시험' },
   { who: '사람', what: '요청 · 물으면 답하기 · [배포] · [되돌리기]' },
 ]
-// 판 후보를 이만큼만 보이고 나머지는 모델 탭에서 본다(점수가 높은 것부터)
+// 버전 후보를 이만큼만 보이고 나머지는 모델 탭에서 본다(점수가 높은 것부터)
 const SHOWN_CANDIDATES = 6
 // 요청 칸에 보이는 예시
 const PLACEHOLDER = '예: 고객 문의가 API로 들어오면 유형을 나눠서 담당 팀 웹훅으로 보내 줘. 헷갈리는 문의는 사람이 먼저 보게 해 줘.'
@@ -114,10 +114,10 @@ async function make(): Promise<void> {
       <section class="card overflow-hidden" aria-label="LLM이 쓰는 것">
         <div class="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 border-b py-2 pr-3.5 pl-[18px]">
           <h2 class="text-body font-semibold">LLM이 쓰는 것</h2>
-          <span class="text-meta text-muted-foreground">DENT와 같은 판 · 단계 일곱</span>
+          <span class="text-meta text-muted-foreground">DENT와 같은 버전 · 단계 일곱</span>
         </div>
         <div class="grid gap-3 px-[18px] py-3">
-          <span class="text-meta text-muted-foreground">판 후보 {{ usable?.length ?? 0 }}</span>
+          <span class="text-meta text-muted-foreground">버전 후보 {{ usable?.length ?? 0 }}</span>
           <div v-if="error" class="text-ui text-danger-ink">{{ error }}</div>
           <Skeleton v-else-if="!usable" class="h-16 w-full" />
           <span v-else-if="usable.length === 0" class="text-ui text-muted-foreground">없음 · DENT에서 학습</span>

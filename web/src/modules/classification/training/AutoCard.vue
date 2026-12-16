@@ -1,8 +1,8 @@
 <!--
   학습 상태 카드 (학습 모드 · 진행 탭 맨 위, 진단의 종합 상태와 같은 틀):
     왼쪽      학습: 도는 중이면 걸린 분 / 상한 · 끝났으면 끝남 · 멈춤 · 실패
-    수        쓰는 모델 F1(학습 전 기준) · 모델 수(나아짐 · 되돌림) · 고친 데이터(라벨 바꾸기 · 사람 확인)
-    오른쪽    장치 · 평가셋 · 시작 시각, [지금 끝내기](가장 좋은 판으로 끝냄) · [멈추기] 또는 [새 학습]
+    수        가장 좋은 F1 · 모델 수(나아짐 · 되돌림) · 고친 데이터(라벨 바꾸기 · 사람 확인)
+    오른쪽    장치 · 평가셋 · 시작 시각, [지금 끝내기](가장 좋은 버전으로 끝냄) · [멈추기] 또는 [새 학습]
     아래 줄   지금 회차의 고리: (메모리 확인 · 설정 찾기 →) 학습 #n → 평가셋 → 틀린 것 나누기 → 데이터 탓 고치기 → 다음 모델 (지금 칸 강조)
 -->
 <script setup lang="ts">
@@ -27,7 +27,7 @@ import { dateTimeText, fmt } from '@/system/format'
 import { Button } from '@/system/ui/button'
 
 import { trainingClock } from '@/modules/classification/training/useTraining'
-import { baselineOf, scoreText } from '@/modules/classification/training/words'
+import { scoreText } from '@/modules/classification/training/words'
 import type { TrainingStateRead } from '@/modules/classification/types'
 
 const props = defineProps<{
@@ -45,8 +45,7 @@ const emit = defineEmits<{
 
 const run = computed(() => props.state.run)
 const running = computed(() => run.value?.status === 'running')
-const used = computed(() => props.state.models.find((model) => model.number === props.state.used) ?? null)
-const baseline = computed(() => baselineOf(props.state.models))
+const best = computed(() => props.state.models.find((model) => model.number === props.state.best) ?? null)
 const doneModels = computed(() => props.state.models.filter((model) => model.status === 'done'))
 const reverted = computed(() => doneModels.value.filter((model) => model.kept === false).length)
 const improved = computed(() => doneModels.value.length - reverted.value)
@@ -57,7 +56,7 @@ const status = computed(() => {
   const value = run.value?.status
   if (value === 'failed') return { word: '실패', icon: OctagonAlert, tone: 'text-danger-ink', spin: false }
   if (value === 'stopped') return { word: '멈춤', icon: TriangleAlert, tone: 'text-warning-ink', spin: false }
-  if (used.value) return { word: `#${used.value.number} 쓰는 중`, icon: CircleCheck, tone: 'text-success-ink', spin: false }
+  if (best.value) return { word: '끝남', icon: CircleCheck, tone: 'text-success-ink', spin: false }
   return { word: '아직 없음', icon: CircleDashed, tone: 'text-muted-foreground', spin: false }
 })
 
@@ -71,7 +70,7 @@ const loopNow = computed(() => {
   if (current.plan === '판정 모델') return 'blame'
   return 'train'
 })
-// 첫 판 전 단계(메모리 확인 · 설정 찾기): 있으면 고리 앞에 한 칸. 도는 동안은 그 단계의 이름과 지금 후보 · 배치
+// 첫 버전 전 단계(메모리 확인 · 설정 찾기): 있으면 고리 앞에 한 칸. 도는 동안은 그 단계의 이름과 지금 후보 · 배치
 const searchStep = computed(() => {
   const steps = (run.value?.steps ?? []).filter((step) => step.key === 'probe' || step.key === 'search')
   return steps.find((step) => step.status === 'running') ?? steps[steps.length - 1] ?? null
@@ -97,7 +96,7 @@ const STAGES = [
   <section class="@container card overflow-hidden" aria-label="학습 상태" data-training-status>
     <div class="flex flex-wrap items-center gap-x-8 gap-y-4 px-6 py-5">
       <div class="min-w-0">
-        <div class="caps">{{ running && state.progress?.params.mode === 'auto' ? '자동 개선' : '학습' }}</div>
+        <div class="caps">{{ running && state.progress?.params.mode === 'auto' ? '되풀이 학습' : '학습' }}</div>
         <div class="mt-1 flex items-center gap-2.5" :class="status.tone">
           <component :is="status.icon" class="size-7" :class="status.spin ? 'animate-spin' : ''" :stroke-width="2" />
           <span class="text-kpi font-bold tracking-[-0.03em] whitespace-nowrap" data-training-word>{{ status.word }}</span>
@@ -108,9 +107,9 @@ const STAGES = [
       <div class="hidden w-px self-stretch bg-border @min-[56rem]:block" />
       <div class="flex flex-wrap gap-x-6 gap-y-3" data-kpi>
         <div>
-          <div class="flex items-center gap-1.5 text-ui text-muted-foreground"><Target class="size-3.5" />쓰는 모델 F1</div>
-          <div class="text-kpi font-semibold tracking-[-0.02em]">{{ scoreText(used?.score) }}</div>
-          <div class="text-meta text-muted-foreground">학습 전 <s class="text-subtle-foreground">{{ scoreText(baseline) }}</s></div>
+          <div class="flex items-center gap-1.5 text-ui text-muted-foreground"><Target class="size-3.5" />가장 좋은 F1</div>
+          <div class="text-kpi font-semibold tracking-[-0.02em]">{{ scoreText(best?.score) }}</div>
+          <div v-if="best" class="text-meta text-muted-foreground">#{{ best.number }}</div>
         </div>
         <div>
           <div class="flex items-center gap-1.5 text-ui text-muted-foreground"><Boxes class="size-3.5" />모델</div>
@@ -126,7 +125,7 @@ const STAGES = [
       <div class="hidden w-px self-stretch bg-border @min-[56rem]:block" />
       <dl class="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-ui">
         <dt class="text-muted-foreground">장치</dt>
-        <dd class="font-semibold">{{ state.progress?.params.device ?? used?.device ?? '—' }}</dd>
+        <dd class="font-semibold">{{ state.progress?.params.device ?? best?.device ?? '—' }}</dd>
         <dt class="text-muted-foreground">평가셋</dt>
         <dd class="font-semibold">{{ fmt(state.plan.eval_rows) }} · 데이터의 분할</dd>
         <dt class="text-muted-foreground">시작</dt>

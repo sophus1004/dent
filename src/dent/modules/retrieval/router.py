@@ -4,44 +4,73 @@
 도메인 예외는 잡지 않는다. api/error_handlers.py가 상태 코드로 바꾼다.
 """
 
+from collections import Counter
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dent.modules.retrieval import comparing as comparing_service
+from dent.modules.retrieval import edits, helper_changes
+from dent.modules.retrieval import evaluating as evaluating_service
 from dent.modules.retrieval import examples as examples_service
 from dent.modules.retrieval import exporting as exporting_service
 from dent.modules.retrieval import generation as generation_service
 from dent.modules.retrieval import helper as helper_service
-from dent.modules.retrieval import helper_changes
 from dent.modules.retrieval import mapping as mapping_service
 from dent.modules.retrieval import mining as mining_service
+from dent.modules.retrieval import model_evals as model_evals_service
+from dent.modules.retrieval import origins as origins_service
 from dent.modules.retrieval import overview as overview_service
 from dent.modules.retrieval import records as records_service
 from dent.modules.retrieval import repeats as repeats_service
 from dent.modules.retrieval import semantic as semantic_service
 from dent.modules.retrieval import service as retrieval_service
+from dent.modules.retrieval import splitting as splitting_service
 from dent.modules.retrieval import suggestions as suggestions_service
-from dent.modules.retrieval.models import ItemKind, QuerySource, SuggestionKind
+from dent.modules.retrieval import training as training_service
+from dent.modules.retrieval.models import EvalRun, ItemKind, QuerySource, SuggestionKind
 from dent.modules.retrieval.schemas import (
     CHUNK_OVERLAP_RANGE,
     MAX_TOKENS_RANGE,
     QUERIES_PER_CHUNK_RANGE,
     AnalysisRead,
     AnalysisStateRead,
+    AnswerQueryPageRead,
+    AnswerQueryRead,
+    AnswerShapeName,
+    BaseScoreRead,
     ChangedRead,
     DatasetRead,
     DatasetSummaryRead,
     DocumentBulkUpdate,
     DocumentDetailRead,
+    DocumentLayersRead,
     DocumentPageRead,
     DocumentProblem,
     DocumentRead,
+    DocumentSplitPreviewRead,
     DocumentUpdate,
     DocumentUse,
+    EvalFoundRead,
+    EvalHitRead,
+    EvalKindRead,
+    EvalPreviewCreate,
+    EvalPreviewRead,
+    EvalResultDetailRead,
+    EvalResultPageRead,
+    EvalResultRead,
+    EvalRunCreate,
+    EvalRunRead,
+    EvalSampleRead,
+    EvalSetCreate,
+    EvalSetRead,
     ExportCreate,
     ExportPreviewRead,
     FieldMappingRead,
+    GraphBodyRead,
+    GraphChunkRead,
+    GraphOriginRead,
     HelperEstimateRead,
     HelperPermission,
     HelperStateRead,
@@ -52,10 +81,21 @@ from dent.modules.retrieval.schemas import (
     JudgedQueryRead,
     JudgmentRead,
     JudgmentSet,
+    LabelOptionRead,
     MapMatchesRead,
     MappingSuggestCreate,
     MapPointsRead,
     MapTextRead,
+    ModelAgreementRead,
+    ModelCompareRead,
+    ModelItemRead,
+    ModelItemsRead,
+    OriginByName,
+    OriginGraphRead,
+    OriginPageRead,
+    OriginRead,
+    OriginSortName,
+    OriginSummaryRead,
     OverviewRead,
     QueryBulkUpdate,
     QueryDetailRead,
@@ -69,15 +109,38 @@ from dent.modules.retrieval.schemas import (
     RepeatRead,
     RepeatSampleRead,
     RepeatUpdate,
+    ResultDetailRead,
+    ResultDocumentRead,
+    ResultGroupRead,
+    ResultPageRead,
+    ResultPositiveRead,
+    ResultRowRead,
+    SearchAnswerRead,
+    SearchCreate,
+    SearchHitRead,
     SettingsRead,
     SettingsUpdate,
+    SplitPieceRead,
     StatusFilter,
     SuggestionPageRead,
     SuggestionRead,
+    TrainedModelRead,
+    TrainingCreate,
+    TrainingPlanQuery,
+    TrainingPlanRead,
+    TrainingSettingsRead,
+    TrainingStateRead,
 )
+from dent.system import base_models
 from dent.system import helper as system_helper
+from dent.system import model_evals as evals_service
+from dent.system import training as system_training
+from dent.system.config import get_settings
 from dent.system.db import get_db
+from dent.system.models import TrainedModel
 from dent.system.schemas import (
+    BaseModelRead,
+    DeviceFitRead,
     ExampleRead,
     ExportRead,
     HelperFixCreate,
@@ -85,6 +148,20 @@ from dent.system.schemas import (
     HelperLeftRead,
     HelperRunRead,
     ImportRead,
+    ModelEvalBoardRead,
+    ModelEvalColumnCreate,
+    ModelEvalCreate,
+    ModelEvalDatasetOptionRead,
+    ModelEvalPlanCreate,
+    ModelEvalPlanRead,
+    ModelEvalScoreRead,
+    SplitCreate,
+    SplitPreviewRead,
+    SplitRead,
+    SplitRequestCreate,
+    SplitsRead,
+    SplitUpdate,
+    TrainingProgressRead,
 )
 
 router = APIRouter(prefix=f"/{retrieval_service.MODULE_NAME}", tags=["검색"])
@@ -95,6 +172,9 @@ DEFAULT_PAGE_SIZE = 50
 # 검색어의 최대 길이
 SEARCH_MAX_LENGTH = 200
 
+# 분할 거르기 값(분할 번호 · none)의 최대 길이
+SPLIT_FILTER_MAX_LENGTH = 20
+
 Db = Annotated[AsyncSession, Depends(get_db)]
 PageLimit = Annotated[int, Query(ge=1, le=records_service.MAX_PAGE_SIZE)]
 PageOffset = Annotated[int, Query(ge=0)]
@@ -102,6 +182,11 @@ Search = Annotated[str | None, Query(max_length=SEARCH_MAX_LENGTH)]
 
 # 휴지통 비우기의 대상
 TrashKind = Literal["queries", "documents"]
+
+# 학습한 버전의 평가 결과 거르기 · 묶음 · 질의로 보기의 거르기
+TrainingResultFilter = Literal["all", "not_first", "miss"]
+TrainingGroupBy = Literal["length", "cluster"]
+TrainingItemFilter = Literal["wrong", "all_right", "split", "suspect", "mixed", "shaky"]
 
 
 # ---------- 데이터셋 · 설정 ----------
@@ -188,10 +273,12 @@ async def list_queries(
     source: QuerySource | None = None,
     status_filter: Annotated[StatusFilter, Query(alias="status")] = "active",
     problem: QueryProblem | None = None,
+    split: Annotated[str | None, Query(max_length=SPLIT_FILTER_MAX_LENGTH)] = None,
+    answer: AnswerShapeName | None = None,
     limit: PageLimit = DEFAULT_PAGE_SIZE,
     offset: PageOffset = 0,
 ) -> QueryPageRead:
-    """질의 한 쪽. 거르기: 검색어 · 출처 · 상태 · 문제."""
+    """질의 한 쪽. 거르기: 검색어 · 출처 · 상태 · 문제 · 분할 · 정답 모양."""
     rows, total = await records_service.list_queries(
         db,
         dataset_id=dataset_id,
@@ -201,10 +288,103 @@ async def list_queries(
         problem=problem,
         limit=limit,
         offset=offset,
+        split=split,
+        answer=answer,
     )
     return QueryPageRead(
         items=[_query_read(row) for row in rows], total=total, limit=limit, offset=offset
     )
+
+
+@router.get("/datasets/{dataset_id}/origins/summary")
+async def get_origin_summary(dataset_id: int, db: Db) -> OriginSummaryRead:
+    """코퍼스 탭 머리: 원문 · 문서 · 같은 글 · 원문 속성 · 정답 모양."""
+    summary = await origins_service.origin_summary(db, dataset_id=dataset_id)
+    return OriginSummaryRead(
+        origins=summary.origins,
+        by_group=summary.by_group,
+        by_split=summary.by_split,
+        by_single=summary.by_single,
+        documents=summary.documents,
+        max_parts=summary.max_parts,
+        same_groups=summary.same_groups,
+        same_documents=summary.same_documents,
+        attribute_columns=summary.attribute_columns,
+        with_attributes=summary.with_attributes,
+        answer_shapes=summary.answer_shapes,
+    )
+
+
+@router.get("/datasets/{dataset_id}/origins")
+async def list_origins(
+    dataset_id: int,
+    db: Db,
+    q: Search = None,
+    by: OriginByName | None = None,
+    sort: OriginSortName = "parts",
+    limit: PageLimit = DEFAULT_PAGE_SIZE,
+    offset: PageOffset = 0,
+) -> OriginPageRead:
+    """원문 한 쪽. 거르기: 검색어(제목 · 원문 칸 · 원문 속성) · 정한 방법. 정렬: 조각 · 정답 질의 · 번호."""
+    rows, total = await origins_service.list_origins(
+        db, dataset_id=dataset_id, q=q, by=by, sort=sort, limit=limit, offset=offset
+    )
+    return OriginPageRead(
+        items=[
+            OriginRead(
+                id=row.id,
+                title=row.title,
+                snippet=row.snippet,
+                origin_by=row.origin_by,  # type: ignore[arg-type]
+                group_key=row.group_key,
+                parts=row.parts,
+                same_body=row.same_body,
+                queries=row.queries,
+                attributes=row.attributes,
+            )
+            for row in rows
+        ],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/datasets/{dataset_id}/origins/queries")
+async def list_answer_queries(
+    dataset_id: int,
+    db: Db,
+    q: Search = None,
+    shape: AnswerShapeName | None = None,
+    limit: PageLimit = DEFAULT_PAGE_SIZE,
+    offset: PageOffset = 0,
+) -> AnswerQueryPageRead:
+    """정답이 있는 학습에 쓰는 질의 한 쪽과 정답 모양별 수. 흩어진 것부터."""
+    rows, total, counts = await origins_service.list_answer_queries(
+        db, dataset_id=dataset_id, shape=shape, q=q, limit=limit, offset=offset
+    )
+    return AnswerQueryPageRead(
+        items=[_answer_query_read(row) for row in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+        counts=counts,
+    )
+
+
+@router.get("/datasets/{dataset_id}/origins/{number}/graph")
+async def get_origin_graph(dataset_id: int, number: int, db: Db) -> OriginGraphRead:
+    """고른 원문의 그림: 조각 · 같은 글로 이어진 다른 원문 · 정답 질의."""
+    graph = await origins_service.origin_graph(db, dataset_id=dataset_id, number=number)
+    return _origin_graph_read(graph)
+
+
+@router.get("/queries/{query_id}/graph")
+async def get_query_graph(query_id: int, db: Db) -> OriginGraphRead:
+    """고른 질의의 그림: 정답 조각과 그 같은 글이 든 원문들."""
+    query = await records_service.get_query(db, query_id=query_id)
+    graph = await origins_service.query_graph(db, query=query)
+    return _origin_graph_read(graph)
 
 
 @router.get("/queries/{query_id}")
@@ -234,7 +414,71 @@ async def bulk_update_queries(dataset_id: int, data: QueryBulkUpdate, db: Db) ->
     return ChangedRead(changed=changed)
 
 
-# ---------- 문서 ----------
+# ---------- 분할 (분할 탭) ----------
+
+
+@router.get("/datasets/{dataset_id}/splits")
+async def get_splits(dataset_id: int, db: Db) -> SplitsRead:
+    """분할 탭: 분할 카드 · 출처 × 분할 · 누수 · 기록 · 나누기에서 고를 것. 없으면 404."""
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/splits", status_code=status.HTTP_201_CREATED)
+async def create_split(dataset_id: int, data: SplitCreate, db: Db) -> SplitRead:
+    """빈 분할 만들기. 없으면 404, 이름이 겹치면 409."""
+    return await splitting_service.create_split(db, dataset_id=dataset_id, data=data)
+
+
+@router.patch("/datasets/{dataset_id}/splits/{split_id}")
+async def update_split(dataset_id: int, split_id: int, data: SplitUpdate, db: Db) -> SplitsRead:
+    """분할 이름 바꾸기. 없으면 404, 이름이 겹치면 409."""
+    await splitting_service.update_split(db, dataset_id=dataset_id, split_id=split_id, data=data)
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.delete("/datasets/{dataset_id}/splits/{split_id}")
+async def delete_split(
+    dataset_id: int, split_id: int, db: Db, merge_into: int | None = None
+) -> SplitsRead:
+    """분할 지우기: merge_into를 주면 그 분할에 합치고, 아니면 질의를 분할 없음으로. 없으면 404, 같은 분할이면 422."""
+    await splitting_service.delete_split(
+        db, dataset_id=dataset_id, split_id=split_id, merge_into=merge_into
+    )
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/splits/preview")
+async def preview_split(dataset_id: int, data: SplitRequestCreate, db: Db) -> SplitPreviewRead:
+    """나누기 미리 보기(바꾸지 않음). 없으면 404, 입력이 틀리면 422 · 409."""
+    return await splitting_service.preview(db, dataset_id=dataset_id, request=data)
+
+
+@router.post("/datasets/{dataset_id}/splits/apply")
+async def apply_split(dataset_id: int, data: SplitRequestCreate, db: Db) -> SplitsRead:
+    """나누기 적용(새 분할 · 옮기기 · 기록). 없으면 404, 입력이 틀리면 422 · 409."""
+    await splitting_service.apply(db, dataset_id=dataset_id, request=data)
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.get("/datasets/{dataset_id}/splits/fix-leaks/preview")
+async def preview_fix_split_leaks(
+    dataset_id: int, db: Db, protect_eval: bool = True
+) -> SplitPreviewRead:
+    return await splitting_service.preview_fix(db, dataset_id=dataset_id, protect_eval=protect_eval)
+
+
+@router.post("/datasets/{dataset_id}/splits/fix-leaks")
+async def fix_split_leaks(dataset_id: int, db: Db, protect_eval: bool = False) -> SplitsRead:
+    """누수 묶음(분할 둘 이상에 걸침)을 한 분할로 맞춘다. 없으면 404."""
+    await splitting_service.fix_leaks(db, dataset_id=dataset_id, protect_eval=protect_eval)
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/splits/logs/{log_id}/undo")
+async def undo_split(dataset_id: int, log_id: int, db: Db) -> SplitsRead:
+    """가장 최근의 나누기 · 옮기기 되돌리기. 없으면 404, 가장 최근 일이 아니면 409."""
+    await splitting_service.undo(db, dataset_id=dataset_id, log_id=log_id)
+    return await splitting_service.summary(db, dataset_id=dataset_id)
 
 
 @router.get("/datasets/{dataset_id}/documents")
@@ -266,14 +510,24 @@ async def list_documents(
 
 @router.get("/documents/{document_id}")
 async def get_document(document_id: int, db: Db) -> DocumentDetailRead:
-    """문서 패널: 문서와 쓰는 질의 · 가까운 질의 · 만든 질의 · 같은 원문의 청크."""
+    """문서 패널: 문서와 쓰는 질의 · 가까운 질의 · 만든 질의 · 같은 원문의 조각 · 세 층."""
     detail = await records_service.get_document_detail(db, document_id=document_id)
+    layers = detail.layers
     return DocumentDetailRead(
         document=_document_read(detail.row),
         uses=[_judged_query_read(item) for item in detail.uses],
         nearby=[_judged_query_read(item) for item in detail.nearby],
         synthetic=[_judged_query_read(item) for item in detail.synthetic],
         siblings=[records_service.brief(document) for document in detail.siblings],
+        layers=DocumentLayersRead(
+            origin=layers.origin,
+            order=layers.order,
+            parts=layers.parts,
+            origin_by=layers.origin_by,  # type: ignore[arg-type]
+            same_body=[records_service.brief(document) for document in layers.same_body],
+        )
+        if layers
+        else None,
     )
 
 
@@ -356,7 +610,11 @@ async def scan_repeats(dataset_id: int, db: Db) -> JobStartedRead:
 async def set_judgment(query_id: int, document_id: int, data: JudgmentSet, db: Db) -> JudgmentRead:
     """판정 두기 (등급 0 = 오답 · 1~3 = 정답). 이 쌍의 대기 중인 제안은 닫는다."""
     judgment = await records_service.set_judgment(
-        db, query_id=query_id, document_id=document_id, grade=data.grade
+        db,
+        query_id=query_id,
+        document_id=document_id,
+        grade=data.grade,
+        restore_conflict=data.restore_conflict,
     )
     return JudgmentRead.model_validate(judgment)
 
@@ -378,10 +636,34 @@ async def empty_trash(
     return ChangedRead(changed=changed)
 
 
+@router.get("/documents/{document_id}/split/preview")
+async def preview_document_split(document_id: int, db: Db) -> DocumentSplitPreviewRead:
+    """저장하기 전, 나눠질 문서 조각과 정답 배치를 확인한다."""
+    plan = await edits.prepare_split(db, document_id=document_id)
+    positives = Counter(index for row, index in plan.assignments if row.grade >= 1)
+    return DocumentSplitPreviewRead(
+        preview_key=plan.fingerprint,
+        limit=plan.limit,
+        overlap=plan.overlap,
+        tokenizer=plan.tokenizer,
+        pieces=[
+            SplitPieceRead(
+                section=chunk.section,
+                snippet=chunk.text[: records_service.SNIPPET_LENGTH],
+                tokens=chunk.tokens,
+                positives=positives[i],
+            )
+            for i, chunk in enumerate(plan.chunks)
+        ],
+    )
+
+
 @router.post("/documents/{document_id}/split")
-async def split_document(document_id: int, db: Db) -> ChangedRead:
+async def split_document(document_id: int, db: Db, preview_key: str | None = None) -> ChangedRead:
     """문서 나누기: 원문을 가리고 청크를 더한다. changed는 만든 청크 수. 길지 않으면 422."""
-    pieces = await records_service.split_document(db, document_id=document_id)
+    pieces = await records_service.split_document(
+        db, document_id=document_id, preview_key=preview_key
+    )
     return ChangedRead(changed=pieces)
 
 
@@ -519,9 +801,9 @@ async def get_helper(dataset_id: int, db: Db) -> HelperStateRead:
 
 
 @router.post("/datasets/{dataset_id}/helper", status_code=status.HTTP_201_CREATED)
-async def start_helper(dataset_id: int, db: Db) -> HelperRunRead:
-    """도우미 시작. LLM이 없으면 422, 이미 도는 중이면 409."""
-    run = await helper_service.start_helper(db, dataset_id=dataset_id)
+async def start_helper(dataset_id: int, db: Db, rules_only: bool = False) -> HelperRunRead:
+    """기본 도우미 또는 모델을 사용하지 않는 규칙 정리를 시작한다."""
+    run = await helper_service.start_helper(db, dataset_id=dataset_id, rules_only=rules_only)
     return HelperRunRead.model_validate(run)
 
 
@@ -631,6 +913,7 @@ def _dataset_summary_read(summary: retrieval_service.DatasetSummary) -> DatasetS
         description=dataset.description,
         query_count=summary.query_count,
         document_count=summary.document_count,
+        split_count=summary.split_count,
         judgment_count=summary.judgment_count,
         positive_count=summary.positive_count,
         negative_count=summary.negative_count,
@@ -653,6 +936,8 @@ def _query_read(row: records_service.QueryRow) -> QueryRead:
         source_document_id=query.source_document_id,
         answer=query.answer,
         exclude_reason=query.exclude_reason,  # type: ignore[arg-type]
+        split_id=query.split_id,
+        split_name=row.split_name,
         is_trashed=query.trashed_at is not None,
         trashed_at=query.trashed_at,
         row_version=query.row_version,
@@ -678,6 +963,7 @@ def _document_read(row: records_service.DocumentRow) -> DocumentRead:
         header=document.header,
         section=document.section,
         group_key=document.group_key,
+        attributes=document.attributes,
         training_text=document.training_text,
         token_count=document.token_count,
         source_document_id=document.source_document_id,
@@ -701,6 +987,7 @@ def _ranked_read(item: records_service.RankedItem) -> RankedDocumentRead:
     return RankedDocumentRead(
         document=records_service.brief(item.document),
         grade=item.grade,
+        conflict=item.conflict,
         source=item.source,  # type: ignore[arg-type]
         rank=item.rank,
         similarity=item.similarity,
@@ -718,3 +1005,548 @@ def _judged_query_read(item: records_service.JudgedQuery) -> JudgedQueryRead:
         similarity=item.similarity,
         decision_model_probability=item.decision_model_probability,
     )
+
+
+# ---------- 학습 (검색 임베딩) ----------
+
+
+@router.get("/datasets/{dataset_id}/training")
+async def get_training(dataset_id: int, db: Db) -> TrainingStateRead:
+    """학습 · 모델 모드의 상태: 계획 · 버전 · 도는 학습 · 베이스 점수 · 데이터가 바뀌었는지. 없으면 404."""
+    plan = await training_service.training_plan(db, dataset_id=dataset_id)
+    models = await system_training.list_models(db, dataset_id=dataset_id)
+    run = await training_service.latest_training_run(db, dataset_id=dataset_id)
+    progress = await training_service.job_progress(db, run=run)
+    bases = await training_service.base_scores(db, dataset_id=dataset_id)
+    best = system_training.best_of(models)
+    return TrainingStateRead(
+        plan=_training_plan_read(plan),
+        models=[_trained_model_read(model) for model in models],
+        best=best.number if best is not None else None,
+        run=HelperRunRead.model_validate(run) if run is not None else None,
+        progress=TrainingProgressRead(**progress) if progress is not None else None,
+        bases=[BaseScoreRead.model_validate(item) for item in bases],
+        data_changed=best is not None and best.data_key != plan.data_key,
+    )
+
+
+@router.get("/datasets/{dataset_id}/training/plan")
+async def get_training_plan(
+    dataset_id: int, db: Db, query: Annotated[TrainingPlanQuery, Query()]
+) -> TrainingPlanRead:
+    """직접 정한 설정 · 고른 베이스 모델 · 분할 자리로 다시 잰 계획. 데이터셋 · 베이스 모델 · 고른 분할이 없으면 404,
+    범위를 넘거나 분할 자리가 틀리면 422."""
+    plan = await training_service.training_plan(
+        db,
+        dataset_id=dataset_id,
+        manual=query.model_dump(exclude_none=True, exclude={"base", "splits", "device"}),
+        device=query.device,
+        base=query.base,
+        chosen_splits=query.splits,
+    )
+    return _training_plan_read(plan)
+
+
+@router.post("/datasets/{dataset_id}/training", status_code=status.HTTP_201_CREATED)
+async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> HelperRunRead:
+    """학습 시작(한 번 학습). 베이스 모델 · 질의 · 평가셋이 모자라거나 장치가 맞지 않거나 범위를 넘거나
+    분할 자리가 틀리면 422, 고른 분할이 없으면 404, 도우미가 도는 중이면 409."""
+    run = await training_service.start_training(
+        db,
+        dataset_id=dataset_id,
+        device=data.device,
+        manual=data.settings.model_dump(exclude_none=True) if data.settings else None,
+        base=data.base,
+        keep_files=data.keep_files,
+        chosen_splits=data.splits,
+    )
+    return HelperRunRead.model_validate(run)
+
+
+@router.get("/datasets/{dataset_id}/training/helper")
+async def get_training_helper(dataset_id: int, db: Db) -> HelperStateRead:
+    """학습 도우미의 가장 최근 실행 (학습 모드의 도우미 창). 데이터셋이 없으면 404."""
+    await retrieval_service.get_dataset(db, dataset_id=dataset_id)
+    run = await training_service.latest_training_run(db, dataset_id=dataset_id)
+    if run is None:
+        return HelperStateRead(run=None, undone_events=[])
+    return HelperStateRead(run=HelperRunRead.model_validate(run), undone_events=[])
+
+
+@router.get("/datasets/{dataset_id}/training/models/{number}")
+async def get_trained_model(dataset_id: int, number: int, db: Db) -> TrainedModelRead:
+    """검색 버전 하나. 데이터셋 · 버전이 없으면 404."""
+    model = await training_service.get_version(db, dataset_id=dataset_id, number=number)
+    return _trained_model_read(model)
+
+
+@router.get("/datasets/{dataset_id}/training/models/{number}/results")
+async def list_model_results(
+    dataset_id: int,
+    number: int,
+    db: Db,
+    result: TrainingResultFilter = "all",
+    limit: Annotated[int, Query(ge=1, le=training_service.MAX_RESULT_PAGE)] = DEFAULT_PAGE_SIZE,
+    offset: PageOffset = 0,
+) -> ResultPageRead:
+    """버전의 평가 결과(나쁜 순): 모두 · 1위 아님 · 위 10 밖. 버전이 없으면 404."""
+    page = await training_service.model_results(
+        db, dataset_id=dataset_id, number=number, result=result, limit=limit, offset=offset
+    )
+    return ResultPageRead(
+        rows=[ResultRowRead(**vars(row)) for row in page.rows],
+        total=page.total,
+        counts=page.counts,
+    )
+
+
+@router.get("/datasets/{dataset_id}/training/models/{number}/results/{query_id}")
+async def get_model_result(dataset_id: int, number: int, query_id: int, db: Db) -> ResultDetailRead:
+    """버전의 평가 질의 하나 자세히(위 10 · 정답들의 순위). 버전이나 그 질의의 결과가 없으면 404."""
+    detail = await training_service.result_detail(
+        db, dataset_id=dataset_id, number=number, query_id=query_id
+    )
+    return ResultDetailRead(
+        query_id=detail.query_id,
+        text=detail.text,
+        rank=detail.rank,
+        base_rank=detail.base_rank,
+        ndcg=detail.ndcg,
+        top=[ResultDocumentRead(**vars(item)) for item in detail.top],
+        positives=[
+            ResultPositiveRead(document_id=doc, grade=grade, rank=rank, text=text)
+            for doc, grade, rank, text in detail.positives
+        ],
+    )
+
+
+@router.get("/datasets/{dataset_id}/training/models/{number}/groups")
+async def list_model_groups(
+    dataset_id: int, number: int, db: Db, by: TrainingGroupBy = "length"
+) -> list[ResultGroupRead]:
+    """버전의 평가 결과를 묶음마다(질의 길이 · 정답 문서의 뜻 분석 무리). 버전이 없으면 404."""
+    rows = await training_service.result_groups(db, dataset_id=dataset_id, number=number, by=by)
+    return [ResultGroupRead(**vars(row)) for row in rows]
+
+
+@router.post("/datasets/{dataset_id}/training/models/{number}/search")
+async def search_with_model(
+    dataset_id: int, number: int, data: SearchCreate, db: Db
+) -> SearchAnswerRead:
+    """써 보기: 로드한 버전으로 질의 하나를 찾는다. 버전이 없으면 404, 검색 버전이 아니면 422,
+    로드되어 있지 않거나 준비 전이면 409, 모델 서버가 답하지 않으면 502."""
+    answer = await training_service.search(
+        db, dataset_id=dataset_id, number=number, text=data.text, top=data.top
+    )
+    return SearchAnswerRead(
+        text=answer.text,
+        hits=[SearchHitRead(**vars(hit)) for hit in answer.hits],
+        tokens=answer.tokens,
+        cut=answer.cut,
+        ms=answer.ms,
+        max_len=answer.max_len,
+        documents=answer.documents,
+        documents_now=answer.documents_now,
+        query_id=answer.query_id,
+        split=answer.split,
+    )
+
+
+@router.get("/datasets/{dataset_id}/training/compare")
+async def compare_trained_models(dataset_id: int, a: int, b: int, db: Db) -> ModelCompareRead:
+    """두 버전 견주기(1위 기준 네 칸 · 부호 검정). 버전이 없으면 404, 같은 버전 · 다 학습하지 않음 · 데이터가 다르면 422."""
+    await retrieval_service.get_dataset(db, dataset_id=dataset_id)
+    comparison = await comparing_service.compare(db, dataset_id=dataset_id, a=a, b=b)
+    return ModelCompareRead.model_validate(comparison)
+
+
+@router.get("/datasets/{dataset_id}/training/agreement")
+async def trained_model_agreement(
+    dataset_id: int,
+    against: int,
+    db: Db,
+    numbers: Annotated[list[int], Query(max_length=comparing_service.MAX_AGREEMENT_VERSIONS)],
+) -> list[ModelAgreementRead]:
+    """버전들을 기준 버전과 견준다(리더보드의 권함). 기준 버전이 없으면 404, 다 학습하지 않았으면 422."""
+    await retrieval_service.get_dataset(db, dataset_id=dataset_id)
+    results = await comparing_service.agreement(
+        db, dataset_id=dataset_id, against=against, numbers=numbers
+    )
+    return [ModelAgreementRead.model_validate(result) for result in results]
+
+
+@router.get("/datasets/{dataset_id}/training/items")
+async def trained_model_items(
+    dataset_id: int,
+    db: Db,
+    numbers: Annotated[list[int], Query(max_length=comparing_service.MAX_AGREEMENT_VERSIONS)],
+    in_eval: Annotated[bool, Query(alias="eval")] = True,
+    kind: TrainingItemFilter = "wrong",
+    limit: Annotated[int, Query(ge=1, le=comparing_service.MAX_ITEM_PAGE)] = DEFAULT_PAGE_SIZE,
+    offset: PageOffset = 0,
+) -> ModelItemsRead:
+    """버전들이 평가 질의마다 1위로 고른 문서(k/N · 판정 의심 · 흔들림). 버전이 없으면 404, 다 학습하지 않았거나
+    데이터가 다르면 422."""
+    await retrieval_service.get_dataset(db, dataset_id=dataset_id)
+    result = await comparing_service.items(
+        db,
+        dataset_id=dataset_id,
+        numbers=numbers,
+        in_eval=in_eval,
+        kind=kind,
+        limit=limit,
+        offset=offset,
+    )
+    return ModelItemsRead(
+        numbers=result.numbers,
+        eval=result.in_eval,
+        total=result.total,
+        counts=result.counts,
+        filtered_total=result.filtered_total,
+        items=[ModelItemRead.model_validate(item) for item in result.items],
+        labels=[LabelOptionRead(id=document_id, name=name) for document_id, name in result.labels],
+    )
+
+
+def _training_plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
+    """학습 계획을 응답 모양으로."""
+    return TrainingPlanRead(
+        base_model=plan.base_model,
+        base_ready=plan.base_ready,
+        bases=[_base_model_read(model) for model in plan.bases],
+        missing_packages=plan.missing_packages,
+        train_queries=plan.train_queries,
+        dev_queries=plan.dev_queries,
+        eval_queries=plan.eval_queries,
+        documents=plan.documents,
+        dropped=plan.dropped,
+        negatives=plan.negatives,
+        short_negatives=plan.short_negatives,
+        synthetic_eval=plan.synthetic_eval,
+        split_leaks=plan.split_leaks,
+        splits=plan.splits,
+        settings=TrainingSettingsRead(**vars(plan.settings)),
+        auto=TrainingSettingsRead(**vars(plan.auto)),
+        manual=plan.manual,
+        device_auto={
+            key: TrainingSettingsRead(**vars(value)) for key, value in plan.device_auto.items()
+        },
+        choices={key: list(values) for key, values in training_service.SETTING_CHOICES.items()},
+        ranges={key: list(values) for key, values in training_service.SETTING_RANGES.items()},
+        longest_query=plan.longest_query,
+        longest_doc=plan.longest_doc,
+        tokens_by=plan.tokens_by,
+        devices=[DeviceFitRead(**vars(row)) for row in plan.devices],
+        has_base_score=plan.has_base_score,
+        base_seconds=plan.base_seconds,
+        data_key=plan.data_key,
+        blocked=plan.blocked,
+        keep_files=plan.keep_files,
+        keep_files_range=list(system_training.KEEP_FILES_RANGE),
+    )
+
+
+def _base_model_read(model: base_models.BaseModel) -> BaseModelRead:
+    """베이스 모델 한 줄."""
+    return BaseModelRead(
+        name=model.name,
+        source=model.source,
+        ready=model.ready,
+        revision=model.revision,
+        weight_bytes=model.weight_bytes,
+        model_type=model.model_type,
+        layers=model.layers,
+        hidden=model.hidden,
+        max_tokens=model.max_tokens,
+    )
+
+
+def _trained_model_read(model: TrainedModel) -> TrainedModelRead:
+    """버전 한 줄. 체크포인트가 남아 있는지 함께 본다."""
+    has_files = model.folder is not None and (get_settings().storage_path / model.folder).is_dir()
+    return TrainedModelRead(
+        number=model.number,
+        status=model.status,
+        score=model.score,
+        kept=model.kept,
+        base_model=model.base_model,
+        device=model.device,
+        settings=model.settings,
+        metrics=model.metrics,
+        train_count=model.train_count,
+        eval_count=model.eval_count,
+        has_files=has_files,
+        error=model.error,
+        data_key=model.data_key,
+        created_at=model.created_at,
+        started_at=model.started_at,
+        finished_at=model.finished_at,
+    )
+
+
+def _answer_query_read(row: origins_service.AnswerQuery) -> AnswerQueryRead:
+    return AnswerQueryRead(
+        id=row.id,
+        text=row.text,
+        shape=row.shape,  # type: ignore[arg-type]
+        pieces=row.pieces,
+        origins=row.origins,
+    )
+
+
+def _origin_graph_read(graph: origins_service.OriginGraph) -> OriginGraphRead:
+    return OriginGraphRead(
+        origins=[
+            GraphOriginRead(
+                id=origin.id,
+                title=origin.title,
+                snippet=origin.snippet,
+                origin_by=origin.origin_by,  # type: ignore[arg-type]
+                group_key=origin.group_key,
+                parts=origin.parts,
+                attributes=origin.attributes,
+                selected=origin.selected,
+                hidden=origin.hidden,
+            )
+            for origin in graph.origins
+        ],
+        chunks=[
+            GraphChunkRead(
+                document=records_service.brief(chunk.document),
+                origin=chunk.origin,
+                order=chunk.order,
+                body=chunk.body,
+                mark=chunk.mark,  # type: ignore[arg-type]
+                piece=chunk.piece,
+                positives=chunk.positives,
+            )
+            for chunk in graph.chunks
+        ],
+        bodies=[
+            GraphBodyRead(id=body.id, documents=body.documents, piece=body.piece)
+            for body in graph.bodies
+        ],
+        hidden_documents=graph.hidden_documents,
+        queries=[_answer_query_read(row) for row in graph.queries],
+        query_total=graph.query_total,
+        query=_answer_query_read(graph.query) if graph.query else None,
+    )
+
+
+# ---------- 평가 데이터 (모델 모드) ----------
+
+
+@router.post("/datasets/{dataset_id}/eval-sets/preview")
+async def preview_eval_file(dataset_id: int, data: EvalPreviewCreate, db: Db) -> EvalPreviewRead:
+    """평가 데이터 미리 보기(칸 짐작 · 수 · 정답 종류마다 찾은 몫). 데이터셋 · 파일이 없으면 404, 읽을 수 없으면 422."""
+    preview = await evaluating_service.preview_file(
+        db,
+        dataset_id=dataset_id,
+        upload_id=data.upload_id,
+        sheet=data.sheet,
+        query_column=data.query_column,
+        answer_column=data.answer_column,
+    )
+    parsed = preview.parsed
+    return EvalPreviewRead(
+        columns=parsed.columns,
+        query_column=parsed.query_column,
+        answer_column=parsed.answer_column,
+        rows=parsed.rows,
+        skipped=parsed.skipped,
+        queries=len(parsed.queries),
+        answers=sum(len(answers) for _query, answers in parsed.queries),
+        sample=[EvalSampleRead(**row) for row in parsed.sample],
+        kinds=[EvalKindRead(**vars(kind)) for kind in preview.kinds],
+        suggested=preview.suggested,
+    )
+
+
+@router.post("/datasets/{dataset_id}/eval-sets", status_code=status.HTTP_201_CREATED)
+async def create_eval_set(dataset_id: int, data: EvalSetCreate, db: Db) -> EvalSetRead:
+    """평가 데이터 넣기(올린 파일은 지운다). 데이터셋 · 파일이 없으면 404, 칸 · 질의가 틀리면 422."""
+    eval_set = await evaluating_service.create_eval_set(
+        db,
+        dataset_id=dataset_id,
+        upload_id=data.upload_id,
+        sheet=data.sheet,
+        query_column=data.query_column,
+        answer_column=data.answer_column,
+        answer_by=data.answer_by,
+    )
+    return _eval_set_read(evaluating_service.EvalSetSummary(eval_set=eval_set, runs=[]))
+
+
+@router.get("/datasets/{dataset_id}/eval-sets")
+async def list_eval_sets(dataset_id: int, db: Db) -> list[EvalSetRead]:
+    """데이터셋의 평가 데이터(새것부터)와 잰 기록. 데이터셋이 없으면 404."""
+    summaries = await evaluating_service.list_eval_sets(db, dataset_id=dataset_id)
+    return [_eval_set_read(summary) for summary in summaries]
+
+
+@router.delete(
+    "/datasets/{dataset_id}/eval-sets/{eval_set_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_eval_set(dataset_id: int, eval_set_id: int, db: Db) -> None:
+    """평가 데이터와 잰 기록 지우기. 없으면 404, 재는 중이면 409."""
+    await evaluating_service.delete_eval_set(db, dataset_id=dataset_id, eval_set_id=eval_set_id)
+
+
+@router.post(
+    "/datasets/{dataset_id}/eval-sets/{eval_set_id}/runs", status_code=status.HTTP_202_ACCEPTED
+)
+async def start_eval_run(
+    dataset_id: int, eval_set_id: int, data: EvalRunCreate, db: Db
+) -> EvalRunRead:
+    """평가 데이터를 로드한 버전으로 잰다(작업). 없으면 404, 검색 · 다 학습한 버전이 아니면 422,
+    로드되어 있지 않거나 같은 버전으로 재는 중이면 409."""
+    run = await evaluating_service.start_eval_run(
+        db, dataset_id=dataset_id, eval_set_id=eval_set_id, number=data.number
+    )
+    return _eval_run_read(run, data.number)
+
+
+@router.get("/datasets/{dataset_id}/eval-runs/{run_id}")
+async def get_eval_run(dataset_id: int, run_id: int, db: Db) -> EvalRunRead:
+    """잰 한 번(상태 · 점수). 없으면 404."""
+    run, number = await evaluating_service.get_eval_run(db, dataset_id=dataset_id, run_id=run_id)
+    return _eval_run_read(run, number)
+
+
+@router.delete("/datasets/{dataset_id}/eval-runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_eval_run(dataset_id: int, run_id: int, db: Db) -> None:
+    """잰 기록 하나 지우기. 없으면 404, 재는 중이면 409."""
+    await evaluating_service.delete_eval_run(db, dataset_id=dataset_id, run_id=run_id)
+
+
+@router.get("/datasets/{dataset_id}/eval-runs/{run_id}/results")
+async def list_eval_results(
+    dataset_id: int,
+    run_id: int,
+    db: Db,
+    result: Annotated[Literal["all", "not_first", "miss", "missing"], Query()] = "all",
+    limit: Annotated[int, Query(ge=1, le=evaluating_service.MAX_PAGE_SIZE)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> EvalResultPageRead:
+    """잰 한 번의 질의 결과(틀린 것 먼저) · 거르기마다 수. 없으면 404."""
+    rows, total, counts = await evaluating_service.list_results(
+        db, dataset_id=dataset_id, run_id=run_id, result=result, limit=limit, offset=offset
+    )
+    return EvalResultPageRead(
+        rows=[_eval_result_read(row) for row in rows], total=total, counts=counts
+    )
+
+
+@router.get("/datasets/{dataset_id}/eval-runs/{run_id}/results/{eval_query_id}")
+async def get_eval_result(
+    dataset_id: int, run_id: int, eval_query_id: int, db: Db
+) -> EvalResultDetailRead:
+    """질의 하나의 결과 자세히(정답마다 순위 · 위 10, 맞는 정답 표시). 없으면 404."""
+    detail = await evaluating_service.result_detail(
+        db, dataset_id=dataset_id, run_id=run_id, eval_query_id=eval_query_id
+    )
+    return EvalResultDetailRead(
+        **_eval_result_read(detail.row).model_dump(),
+        hits=[EvalHitRead(**vars(hit)) for hit in detail.hits],
+    )
+
+
+def _eval_run_read(run: EvalRun, number: int) -> EvalRunRead:
+    return EvalRunRead(
+        id=run.id,
+        eval_set_id=run.eval_set_id,
+        number=number,
+        status=run.status,
+        error=run.error,
+        metrics=run.metrics,
+        created_at=run.created_at,
+        finished_at=run.finished_at,
+    )
+
+
+def _eval_set_read(summary: evaluating_service.EvalSetSummary) -> EvalSetRead:
+    item = summary.eval_set
+    return EvalSetRead(
+        id=item.id,
+        name=item.name,
+        answer_by=item.answer_by,
+        columns=item.columns,
+        query_count=item.query_count,
+        answer_count=item.answer_count,
+        created_at=item.created_at,
+        runs=[_eval_run_read(run, number) for run, number in summary.runs],
+    )
+
+
+def _eval_result_read(row: evaluating_service.ResultRow) -> EvalResultRead:
+    result = row.result
+    return EvalResultRead(
+        eval_query_id=result.eval_query_id,
+        text=row.text,
+        answers=row.answers,
+        scored=result.scored,
+        rank=result.rank,
+        ndcg=result.ndcg,
+        recall=result.recall,
+        all_found=result.all_found,
+        found=[EvalFoundRead(**item) for item in result.found],
+        first_document_id=int(result.top[0][0]) if result.top else None,
+    )
+
+
+# ---------- 모델 평가 ----------
+
+
+@router.get("/datasets/{dataset_id}/model-evals")
+async def get_model_evals(dataset_id: int, db: Db) -> ModelEvalBoardRead:
+    """모델 모드 평가 탭: 줄(버전 + 베이스) × 열(대상) 표 · 칸마다 가장 최근 점수 · 진행. 없으면 404."""
+    return await model_evals_service.board(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/model-evals/plan")
+async def plan_model_evals(dataset_id: int, data: ModelEvalPlanCreate, db: Db) -> ModelEvalPlanRead:
+    """고른 칸의 어림(평가 수 · 대상 · 항목 수 · 장치마다 맞음 · 시간). 없으면 404."""
+    return await model_evals_service.plan(db, dataset_id=dataset_id, data=data)
+
+
+@router.post("/datasets/{dataset_id}/model-evals", status_code=status.HTTP_202_ACCEPTED)
+async def start_model_evals(dataset_id: int, data: ModelEvalCreate, db: Db) -> ModelEvalBoardRead:
+    """고른 칸을 줄마다 평가 한 번으로 넣는다(로드 → 대상마다 재기 → 언로드). 없으면 404,
+    없는 줄 · 대상 · 장치이거나 못 재는 줄이면 422, 같은 칸이 기다리거나 도는 중이거나 학습 중 GPU면 409."""
+    await model_evals_service.start(db, dataset_id=dataset_id, data=data)
+    return await model_evals_service.board(db, dataset_id=dataset_id)
+
+
+@router.post("/model-evals/{eval_id}/stop")
+async def stop_model_eval(eval_id: int, db: Db) -> ModelEvalBoardRead:
+    """평가를 멈춘다(도는 중이면 학습 프로세스를 끝내 언로드). 없으면 404."""
+    item = await evals_service.stop_eval(db, module=retrieval_service.MODULE_NAME, eval_id=eval_id)
+    return await model_evals_service.board(db, dataset_id=item.dataset_id)
+
+
+@router.get("/model-evals/scores/{score_id}")
+async def get_model_eval_score(score_id: int, db: Db) -> ModelEvalScoreRead:
+    """평가 칸 자세히(지표 · 사실 · 칸 · 틀린 것 먼저). 없으면 404."""
+    return await model_evals_service.score_detail(db, score_id=score_id)
+
+
+@router.get("/datasets/{dataset_id}/model-evals/options")
+async def get_model_eval_options(dataset_id: int, db: Db) -> list[ModelEvalDatasetOptionRead]:
+    """평가 표에 더할 데이터셋 밖 열 후보(다른 검색 데이터셋의 분할). 없으면 404."""
+    return await model_evals_service.options(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/model-evals/columns")
+async def add_model_eval_column(
+    dataset_id: int, data: ModelEvalColumnCreate, db: Db
+) -> ModelEvalBoardRead:
+    """평가 표에 데이터셋 밖 열을 더한다. 없는 데이터셋 · 분할이면 404, 이 데이터셋 · 검색이 아니면 422."""
+    await model_evals_service.add_column(db, dataset_id=dataset_id, target=data.target)
+    return await model_evals_service.board(db, dataset_id=dataset_id)
+
+
+@router.delete("/datasets/{dataset_id}/model-evals/columns/{target}")
+async def remove_model_eval_column(dataset_id: int, target: str, db: Db) -> ModelEvalBoardRead:
+    """평가 표에서 데이터셋 밖 열을 뺀다(잰 점수는 남는다). 없으면 404."""
+    await model_evals_service.remove_column(db, dataset_id=dataset_id, target=target)
+    return await model_evals_service.board(db, dataset_id=dataset_id)

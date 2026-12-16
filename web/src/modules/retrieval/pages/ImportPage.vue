@@ -16,23 +16,27 @@ import { fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import ImportRun from '@/system/sources/ImportRun.vue'
+import DatasetTile from '@/system/layout/DatasetTile.vue'
 import ImportSteps from '@/system/sources/ImportSteps.vue'
 import SourceCheck from '@/system/sources/SourceCheck.vue'
 import ExampleList from '@/system/sources/ExampleList.vue'
 import SourcePicker from '@/system/sources/SourcePicker.vue'
+import SplitPlanCard from '@/system/sources/SplitPlanCard.vue'
 import {
   defaultDatasetName,
   sourceKey,
   sourceName,
   sourceRowCount,
+  sourceSplitValues,
   toSourceCreate,
   type ImportPhase,
   type LoadedSource,
 } from '@/system/sources/source'
-import type { ImportRead, ImportSource } from '@/system/types'
+import { useSplitList } from '@/system/splits/useSplitList'
+import type { ImportRead, ImportSource, SplitPlanCreate } from '@/system/types'
 import { Input } from '@/system/ui/input'
 
-import { createImport, getDataset, installExample, listExamples } from '@/modules/retrieval/api'
+import { createImport, getDataset, installExample, listExamples, splitApi } from '@/modules/retrieval/api'
 import { loadDatasets } from '@/modules/retrieval/datasets'
 import MappingStep from '@/modules/retrieval/MappingStep.vue'
 import { SHAPES } from '@/modules/retrieval/shapes'
@@ -70,6 +74,13 @@ const targetId = computed(() => (route.params.datasetId ? Number(route.params.da
 const target = ref<DatasetRead | null>(null)
 const targetError = ref<string | null>(null)
 const isAdding = computed(() => targetId.value !== null)
+
+// 넣는 질의를 둘 분할(4단계의 분할 카드). 데이터 추가면 데이터셋의 분할들을 함께 고른다.
+const splitPlan = ref<SplitPlanCreate>({ mode: 'source', values: [], follow_groups: true })
+const targetSplits = useSplitList(splitApi, computed(() => targetId.value ?? 0))
+const splitValues = computed(() =>
+  source.value ? sourceSplitValues(source.value, mapping.value.split) : { values: [], hint: '' },
+)
 
 const pickedSource = computed<ImportSource | null>(() => {
   const picked = route.query.source
@@ -132,6 +143,8 @@ function emptyMapping(): FieldMapping {
     doc_key: null,
     header_columns: [],
     group_column: null,
+    attribute_columns: [],
+    split: null,
   }
 }
 
@@ -156,7 +169,7 @@ async function startImport(): Promise<ImportRead> {
   const loaded = source.value
   if (!loaded) throw new Error('가져올 원본을 먼저 고르세요.')
   if (targetId.value !== null) {
-    return createImport({ ...toSourceCreate(loaded), dataset_id: targetId.value, new_dataset_name: null, mapping: mapping.value })
+    return createImport({ ...toSourceCreate(loaded), dataset_id: targetId.value, new_dataset_name: null, mapping: mapping.value, split_plan: splitPlan.value })
   }
   const created = createdDataset.value
   const isRetryIntoCreated = created !== null && created.name === trimmedName.value
@@ -165,6 +178,7 @@ async function startImport(): Promise<ImportRead> {
     dataset_id: isRetryIntoCreated ? created.id : null,
     new_dataset_name: isRetryIntoCreated ? null : trimmedName.value,
     mapping: mapping.value,
+    split_plan: splitPlan.value,
   })
 }
 
@@ -221,6 +235,7 @@ const mappedColumns = computed(() => {
   <TopBar :crumbs="crumbs" />
 
   <div class="mx-auto w-full max-w-[1160px] space-y-6 px-5 py-7 md:px-8">
+    <h1 class="work-title flex items-center gap-3"><DatasetTile kind="retrieval"/>검색 데이터 {{isAdding?'추가':'가져오기'}}</h1>
     <ImportSteps :steps="STEPS" :current="step" />
 
     <template v-if="step === 1">
@@ -311,7 +326,7 @@ const mappedColumns = computed(() => {
             <dd class="truncate font-medium">{{ sourceName(source) }}</dd>
             <template v-if="source.source === 'huggingface'">
               <dt class="text-muted-foreground">가져올 분할</dt>
-              <dd class="truncate font-mono">{{ source.splits.join(' · ') }} <span class="font-sans text-muted-foreground">→ 하나로</span></dd>
+              <dd class="truncate font-mono">{{ source.splits.join(' · ') }} <span class="font-sans text-muted-foreground">→ 분할 그대로</span></dd>
             </template>
             <dt class="text-muted-foreground">줄 수</dt>
             <dd class="font-medium">{{ rowCount === null ? '—' : fmt(rowCount) }}</dd>
@@ -326,6 +341,14 @@ const mappedColumns = computed(() => {
             <dd class="truncate font-mono text-meta" :title="mappedColumns">{{ mappedColumns }}</dd>
           </dl>
         </div>
+        <SplitPlanCard
+          v-model:plan="splitPlan"
+          class="mt-4"
+          :values="splitValues.values"
+          :count-hint="splitValues.hint"
+          :existing="isAdding ? targetSplits.splits.value : []"
+          :disabled="LOCKED_PHASES.includes(phase)"
+        />
       </template>
 
       <template #result="{ read }">

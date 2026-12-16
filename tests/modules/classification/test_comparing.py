@@ -1,5 +1,5 @@
-"""판 견주기 API 테스트: 두 판의 평가셋 네 칸 · 부호 검정 · 칸마다 문장, 기준 판과 견주기(리더보드의 권함),
-문장으로 보기(k/N · 라벨 의심 · 애매 · 흔들림 · 거르기 · 쪽), 규칙 위반(같은 판 · 다 학습하지 않음 · 데이터가 다름 422, 없는 판 404)."""
+"""버전 견주기 API 테스트: 두 버전의 평가셋 네 칸 · 부호 검정 · 칸마다 문장, 기준 버전과 견주기(리더보드의 권함),
+문장으로 보기(k/N · 라벨 의심 · 애매 · 흔들림 · 거르기 · 쪽), 규칙 위반(같은 버전 · 다 학습하지 않음 · 데이터가 다름 422, 없는 버전 404)."""
 
 from fastapi import status
 
@@ -12,11 +12,11 @@ API = "/api/v1/classification"
 # 평가셋 문장 10개(모두 '역사')
 ROWS = [Row(f"평가 문장 {index}", "역사") for index in range(10)]
 
-# 판마다 문장별로 고른 라벨
-# 0~3 둘 다 맞음 · 4 앞 판만 · 5~7 뒤 판만 · 8 둘 다 같은 다른 라벨 · 9 둘 다 틀렸는데 다른 라벨
+# 버전마다 문장별로 고른 라벨
+# 0~3 둘 다 맞음 · 4 앞 버전만 · 5~7 뒤 버전만 · 8 둘 다 같은 다른 라벨 · 9 둘 다 틀렸는데 다른 라벨
 FIRST = ["역사"] * 5 + ["과학"] * 3 + ["지리", "과학"]
 SECOND = ["역사"] * 4 + ["과학"] + ["역사"] * 3 + ["지리", "지리"]
-# 앞 판이 맞힌 0~4를 모두 틀린 판
+# 앞 버전이 맞힌 0~4를 모두 틀린 버전
 WORSE = ["과학"] * 8 + ["지리", "과학"]
 
 
@@ -30,7 +30,7 @@ async def _model(
     state: TrainingStatus = TrainingStatus.DONE,
     settings: dict | None = None,
 ) -> TrainedModel:
-    """판 하나와 평가셋 문장마다 예측을 넣는다."""
+    """버전 하나와 평가셋 문장마다 예측을 넣는다."""
     model = TrainedModel(
         dataset_id=made.dataset.id,
         module="classification",
@@ -98,7 +98,7 @@ async def test_compare_returns_four_cells_chance_and_sentences(client, db_sessio
 
 
 async def test_compare_returns_422_when_the_data_differs(client, db_session, make_dataset):
-    # 준비: 라벨을 고친 뒤 학습한 판(지문이 다름)
+    # 준비: 라벨을 고친 뒤 학습한 버전(지문이 다름)
     made = await _made(make_dataset)
     await _model(db_session, made, 1, FIRST)
     await _model(db_session, made, 2, SECOND, data_key="other-data")
@@ -111,7 +111,7 @@ async def test_compare_returns_422_when_the_data_differs(client, db_session, mak
     # 확인
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json() == {
-        "detail": "데이터가 다른 판은 견줄 수 없습니다(라벨이나 분할이 바뀌었습니다)."
+        "detail": "데이터가 다른 버전은 견줄 수 없습니다(라벨이나 분할이 바뀌었습니다)."
     }
 
 
@@ -130,9 +130,9 @@ async def test_compare_returns_422_for_the_same_or_an_unfinished_version(
 
     # 확인
     assert same.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert same.json() == {"detail": "서로 다른 판 둘을 고르세요."}
+    assert same.json() == {"detail": "서로 다른 버전 둘을 고르세요."}
     assert failed.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert failed.json() == {"detail": "다 학습한 판만 견줄 수 있습니다."}
+    assert failed.json() == {"detail": "다 학습한 버전만 견줄 수 있습니다."}
 
 
 async def test_compare_returns_404_when_a_version_is_missing(client, db_session, make_dataset):
@@ -194,7 +194,7 @@ async def test_agreement_returns_404_when_the_base_version_is_missing(
 async def test_items_sort_sentences_by_how_many_versions_missed_them(
     client, db_session, make_dataset
 ):
-    # 준비: 같은 설정으로 두 번 학습한 판 #1 · #2(갈린 문장은 흔들림), 다른 설정의 #3(모두 맞힘)
+    # 준비: 같은 설정으로 두 번 학습한 버전 #1 · #2(갈린 문장은 흔들림), 다른 설정의 #3(모두 맞힘)
     made = await _made(make_dataset)
     await _model(db_session, made, 1, FIRST)
     await _model(db_session, made, 2, SECOND)
@@ -204,7 +204,7 @@ async def test_items_sort_sentences_by_how_many_versions_missed_them(
     made.records[8].label_id = made.labels["지리"].id
     await db_session.commit()
 
-    # 실행: 틀린 판이 있는 문장(기본 거르기), 앞 3개
+    # 실행: 틀린 버전이 있는 문장(기본 거르기), 앞 3개
     response = await client.get(
         f"{API}/datasets/{made.dataset.id}/training/items",
         params={"numbers": [1, 2], "limit": 3},
@@ -230,7 +230,7 @@ async def test_items_sort_sentences_by_how_many_versions_missed_them(
 async def test_items_filter_by_kind_and_mark_shaky_only_within_the_same_settings(
     client, db_session, make_dataset
 ):
-    # 준비: 설정이 다른 두 판(갈려도 흔들림이 아니다)
+    # 준비: 설정이 다른 두 버전(갈려도 흔들림이 아니다)
     made = await _made(make_dataset)
     await _model(db_session, made, 1, FIRST)
     await _model(db_session, made, 2, SECOND, settings={"lr": 3e-5, "epochs": 10, "batch": 16})

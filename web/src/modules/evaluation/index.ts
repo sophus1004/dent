@@ -1,23 +1,40 @@
 // 평가 모듈: 도구를 쓰는 에이전트의 실행 기록을 시험지(과제 · 사람 정답)와 채점기 학습 데이터로 정리한다.
 // system에 이 모양(DentModule)으로 내놓는다.
-import { Plus } from '@lucide/vue'
+import { ClipboardCheck, Plus } from '@lucide/vue'
 
+import { fmt } from '@/system/format'
 import type { DentModule } from '@/system/module'
 
 import { startAnalysis } from '@/modules/evaluation/api'
 import { ANALYSIS_PHASE_NAMES } from '@/modules/evaluation/analysis'
-import { loadDatasets } from '@/modules/evaluation/datasets'
+import { datasets, loadDatasets, loadFailed } from '@/modules/evaluation/datasets'
 import HomeSection from '@/modules/evaluation/HomeSection.vue'
 import { notifyJobFinished } from '@/modules/evaluation/jobEvents'
 import RecentCard from '@/modules/evaluation/RecentCard.vue'
 import { routes } from '@/modules/evaluation/routes'
-import SidebarSection from '@/modules/evaluation/SidebarSection.vue'
 
 const evaluation: DentModule = {
   id: 'evaluation',
   name: '평가',
+  workspace: {
+    icon: ClipboardCheck,
+    color: 'bg-blue-500/12 text-blue-600 dark:text-blue-300',
+    description: '에이전트의 실행 결과를 판정하고 채점기 검증',
+    failed: () => loadFailed.value,
+    reload: loadDatasets,
+    list: () =>
+      datasets.value?.map((d) => ({
+        ...d,
+        size: `과제 ${fmt(d.task_count)}건 · 실행 ${fmt(d.run_count)}건`,
+        hint: !d.run_count
+          ? '실행 기록 없음'
+          : d.problem_count
+            ? `검토할 실행 ${fmt(d.problem_count)}건`
+            : `사람 판정 ${fmt(d.judged_count)}건`,
+        ...(!d.run_count && { tab: 'add', action: '데이터 추가' }),
+      })) ?? null,
+  },
   routes,
-  SidebarSection,
   HomeSection,
   RecentCard,
   commands: [{ label: '평가 데이터셋 가져오기', icon: Plus, to: '/evaluation/new' }],

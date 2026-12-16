@@ -32,7 +32,7 @@ from dent.system import training as training_service
 from dent.system.config import get_settings as get_app_settings
 from dent.system.db import flush_or_conflict
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
-from dent.system.models import IMPORTING_STATUSES, Dataset, Import
+from dent.system.models import IMPORTING_STATUSES, Dataset, Import, Split
 from dent.system.splits import DEFAULT_EVAL_SHARE
 
 # 이 모듈의 이름. 데이터셋 목록의 module, 작업 대기열의 module, API 주소, 테이블 앞머리가 모두 이 이름이다.
@@ -76,6 +76,9 @@ class DatasetSummary:
 
     # 라벨 수
     label_count: int
+
+    # 분할 수
+    split_count: int
 
     # 가져오기가 대기 중이거나 실행 중인지
     importing: bool
@@ -161,20 +164,6 @@ async def get_settings(db: AsyncSession, *, dataset_id: int) -> DatasetSettings:
             eval_share=DEFAULT_EVAL_SHARE,
         )
     return settings
-
-
-async def set_eval_share(db: AsyncSession, *, dataset_id: int, share: int) -> None:
-    """평가셋 몫(%)을 적는다(줄이 없으면 만든다). 커밋은 부른 쪽이 한다(다시 나누기와 한 번에)."""
-    settings = await db.get(DatasetSettings, dataset_id)
-    if settings is None:
-        settings = DatasetSettings(
-            dataset_id=dataset_id,
-            balance_target=DEFAULT_BALANCE_TARGET,
-            eval_share=DEFAULT_EVAL_SHARE,
-        )
-        db.add(settings)
-    settings.eval_share = share
-    await db.flush()
 
 
 async def update_settings(
@@ -270,6 +259,8 @@ async def create_import(db: AsyncSession, *, data: ImportCreate) -> Import:
         raise InvalidInputError("기존 데이터셋 번호와 새 데이터셋 이름 가운데 하나만 주세요.")
     source_name, options = await sources.describe_source(db, data=data)
     options |= {"mapping": data.mapping.model_dump()}
+    if data.split_plan is not None:
+        options |= {"split_plan": data.split_plan.model_dump(mode="json")}
 
     if data.dataset_id is not None:
         dataset = await get_dataset(db, dataset_id=data.dataset_id)
@@ -316,6 +307,13 @@ async def _summarize(db: AsyncSession, datasets: list[Dataset]) -> list[DatasetS
     )
     label_counts = dict((await db.execute(label_query)).tuples().all())
 
+    split_query = (
+        select(Split.dataset_id, func.count())
+        .where(Split.dataset_id.in_(dataset_ids))
+        .group_by(Split.dataset_id)
+    )
+    split_counts = dict((await db.execute(split_query)).tuples().all())
+
     importing_query = select(Import.dataset_id).where(
         Import.dataset_id.in_(dataset_ids),
         Import.status.in_(IMPORTING_STATUSES),
@@ -333,6 +331,7 @@ async def _summarize(db: AsyncSession, datasets: list[Dataset]) -> list[DatasetS
                 excluded_count=excluded,
                 trash_count=trashed,
                 label_count=label_counts.get(dataset.id, 0),
+                split_count=split_counts.get(dataset.id, 0),
                 importing=dataset.id in importing_ids,
             )
         )

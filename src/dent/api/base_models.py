@@ -1,4 +1,4 @@
-"""학습 베이스 모델 API (/api/v1/base-models): 판을 학습할 때 처음 가중치를 가져오는 모델의 목록 · 살피기 · 받기.
+"""학습 베이스 모델 API (/api/v1/base-models): 버전을 학습할 때 처음 가중치를 가져오는 모델의 목록 · 살피기 · 받기.
 
 기본 kcbert-large와 허깅페이스에서 받은 인코더 모델. 받기는 수 GB라 작업 실행기의 작업으로 넣고, 화면은 작업 진행률을 묻는다.
 """
@@ -32,7 +32,7 @@ async def list_base_models() -> list[BaseModelRead]:
 
 @router.post("/inspect")
 async def inspect_base_model(data: BaseModelCreate) -> RepoPlanRead:
-    """받기 전에 저장소를 살핀다(판 · 모양 · 받을 파일). 없으면 404, 인코더가 아니거나 파일이 모자라면 422."""
+    """받기 전에 저장소를 살핀다(커밋 · 모양 · 받을 파일). 없으면 404, 인코더가 아니거나 파일이 모자라면 422."""
     plan = await base_service.inspect_repo(data.name)
     return RepoPlanRead(
         name=plan.name,

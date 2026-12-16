@@ -8,14 +8,16 @@
 - 쌍 · MRC: 질의 · 정답 문서 → 질의, 문서, 판정(등급 1). MRC의 답은 질의의 답 근거로 둔다.
 - 세 쌍: 질의 · 정답 · 오답 칸들 → 질의, 문서들, 판정(정답 1 · 오답 0). 빈 오답 칸은 건너뛴다.
 - 점수: 질의 · 문서 · 점수 → 질의, 문서, 판정(0~3 정수는 그대로, 0~1 실수는 0.5 이상이면 1).
-머리말 칸 · 묶음 칸(고른 경우)은 문서만이면 그 문서에, 질의가 있는 모양이면 정답 문서에 붙인다.
+머리말 칸 · 원문 칸 · 원문 속성 칸(고른 경우)은 문서만이면 그 문서에, 질의가 있는 모양이면 정답 문서에 붙인다.
 합치기
 - 문서: 문서만 모양은 학습 글(제목 · 머리말 칸 + 본문)이, 질의가 있는 모양은 본문이 같으면 하나로 합친다
   (같은 본문이 정답에는 제목과, 오답에는 제목 없이 나오기 때문). 데이터셋에 이미 있는 문서도 다시 넣지 않는다.
   이미 청크로 나눈 원문과 같은 문서도 다시 넣지 않는다(긴 원문이 다시 생기지 않게). 그 판정은 원문에 적고(되돌릴 때 쓴다),
   나누기와 같은 규칙으로 답이 든 청크(없으면 글자가 가장 많이 겹치는 청크)에도 적는다.
-- 질의: 글이 같으면 하나로 합치고 판정도 모은다. train · valid · test는 나누지 않는다(원본에 분할이 있어도
-  허깅페이스의 여러 분할을 가져와도 한 덩어리로 합친다).
+- 질의: 글이 같으면 하나로 합치고 판정도 모은다(처음 나온 줄의 분할을 쓴다). 질의의 분할은 가져오기의 분할 계획대로 정한다:
+  원본 분할(분할 칸 · 허깅페이스 분할 이름)은 이름 그대로 분할이 된다(계획에서 넣을 분할 이름을 고침). 먼저 있던 질의와 같은
+  묶음이면 그 분할을 따른다. 원본 분할이 없으면 다 넣은 뒤 같은 묶음에 먼저 든 질의의 분할, 그것도 없으면 규칙으로 정한다
+  (splitting.place_new). 문서는 나누지 않는다.
 - 판정: 같은 (질의, 문서)가 다시 나오면 높은 등급을 남기고, 정답 · 오답이 엇갈리면 '판정 충돌'로 적는다.
 건너뛰는 줄: 빈 질의 · 너무 긴 질의 · 빈 문서 · 너무 긴 문서 · 알 수 없는 점수 (줄 번호와 이유를 남긴다).
 다 넣으면 반복 구간을 살피고 모든 문서의 학습 글 · 표시를 만든다(repeats.scan_dataset).
@@ -32,8 +34,9 @@ from sqlalchemy import delete, insert, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.modules.retrieval import repeats
+from dent.modules.retrieval import repeats, splitting
 from dent.modules.retrieval.models import (
+    ATTRIBUTE_VALUE_MAX_LENGTH,
     DOC_KEY_MAX_LENGTH,
     DOCUMENT_MAX_LENGTH,
     GRADE_MAX,
@@ -59,11 +62,11 @@ from dent.modules.retrieval.text_rules import (
     skip_generation_reason,
 )
 from dent.system import imports as imports_service
-from dent.system import jobs, sources, tables
+from dent.system import jobs, sources, splits, tables
 from dent.system.db import get_engine
 from dent.system.exceptions import InvalidInputError
 from dent.system.models import Import
-from dent.system.schemas import CellValue
+from dent.system.schemas import CellValue, SplitPlanCreate
 from dent.system.text import make_text_hash
 
 # 한 번에 읽는 줄 수. 묶음마다 커밋하고 진행률을 적는다.
@@ -104,9 +107,10 @@ class DocText:
     title: str
     doc_key: str | None
 
-    # 머리말 칸 값 · 묶음 칸 값 · 남는 열 (문서만 모양)
+    # 머리말 칸 값 · 원문 칸 값 · 원문 속성 {칸 이름: 값} · 남는 열 (문서만 모양)
     header: str = ""
     group_key: str | None = None
+    attributes: dict[str, str] = field(default_factory=dict)
     extra: dict[str, CellValue] = field(default_factory=dict)
 
     def input_text(self) -> str:
@@ -130,6 +134,9 @@ class ParsedRow:
     # (문서, 등급) 판정들
     judged: list[tuple[DocText, int]] = field(default_factory=list)
 
+    # 원본의 분할 값(분할 칸 · 허깅페이스 분할 이름). 없으면 None(묶음 · 규칙으로 정한다).
+    split_value: str | None = None
+
     # 남는 열들
     extra: dict[str, CellValue] = field(default_factory=dict)
 
@@ -143,6 +150,12 @@ class _Counts:
     documents_merged: int = 0
     judgments_added: int = 0
     conflicts: int = 0
+
+    # 원본 분할 없이 넣은 질의 번호 (다 넣은 뒤 묶음 · 규칙으로 분할을 정한다)
+    unsplit_query_ids: list[int] = field(default_factory=list)
+
+    # 원본 분할로 넣은 질의 번호 (다 넣은 뒤 먼저 있던 묶음이 있으면 그 분할을 따른다)
+    sourced_query_ids: list[int] = field(default_factory=list)
 
 
 async def run_import(
@@ -162,6 +175,14 @@ async def run_import(
     options = import_row.options
     mapping = FieldMappingCreate.model_validate(options["mapping"])
     await _ensure_settings(db, dataset_id=dataset_id, shape=mapping.shape)
+    raw_plan = options.get("split_plan")
+    resolver = splits.PlanResolver(
+        SplitPlanCreate.model_validate(raw_plan) if raw_plan else None,
+        dataset_id=dataset_id,
+        note_of=lambda value: (
+            f"원본 칸 {mapping.split}" if mapping.split else f"허깅페이스 {value}"
+        ),
+    )
     counts = _Counts()
     async with sources.open_source(db, import_row, transport=transport) as source:
         _check_mapping(mapping, source.columns)
@@ -182,12 +203,21 @@ async def run_import(
                 query_ids=query_ids,
                 split_chunks=split_chunks,
                 counts=counts,
+                resolver=resolver,
             )
             done += len(batch)
             import_row.result = {name: getattr(counts, name) for name in RESULT_KEYS}
             await jobs.set_progress(db, job_id=job_id, done=done, total=source.total_rows)
             await db.commit()
 
+    await splitting.place_new(
+        db,
+        dataset_id=dataset_id,
+        query_ids=counts.unsplit_query_ids,
+        follow_ids=counts.sourced_query_ids if resolver.follow_groups else (),
+    )
+    await splitting.log_import(db, dataset_id=dataset_id, import_id=import_id, title="가져오기")
+    await db.commit()
     await repeats.scan_dataset(db, dataset_id=dataset_id, job_id=job_id)
     await imports_service.finish_import(db, import_row, job_id=job_id)
     await db.commit()
@@ -228,6 +258,12 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
         if mapping.group_column
         else None
     )
+    # 빈 값은 두지 않는다(속성이 없는 문서와 같게).
+    attributes = {
+        name: value[:ATTRIBUTE_VALUE_MAX_LENGTH]
+        for name in mapping.attribute_columns
+        if (value := tables.to_text(values.get(name)))
+    }
 
     if mapping.shape == Shape.DOCUMENTS:
         document = _document(
@@ -236,6 +272,7 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
             doc_key=_doc_key(values, mapping),
             header=header,
             group_key=group_key,
+            attributes=attributes,
             extra=extra,
         )
         if isinstance(document, str):
@@ -247,7 +284,9 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
         return SKIP_EMPTY_QUERY
     if len(query) > QUERY_MAX_LENGTH:
         return SKIP_TOO_LONG_QUERY
-    parsed = ParsedRow(query=query, extra=extra)
+    original_split = values.get(mapping.split) if mapping.split else row.split_name
+    split_value = None if original_split is None else str(original_split).strip() or None
+    parsed = ParsedRow(query=query, extra=extra, split_value=split_value)
     if mapping.shape == Shape.SCORED:
         document = _document(
             values.get(mapping.document),
@@ -255,6 +294,7 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
             doc_key=None,
             header=header,
             group_key=group_key,
+            attributes=attributes,
         )
         if isinstance(document, str):
             return document
@@ -265,7 +305,12 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
         return parsed
 
     positive = _document(
-        values.get(mapping.positive), title=title, doc_key=None, header=header, group_key=group_key
+        values.get(mapping.positive),
+        title=title,
+        doc_key=None,
+        header=header,
+        group_key=group_key,
+        attributes=attributes,
     )
     if isinstance(positive, str):
         return positive
@@ -301,6 +346,7 @@ def _document(
     doc_key: str | None,
     header: str = "",
     group_key: str | None = None,
+    attributes: dict[str, str] | None = None,
     extra: dict[str, CellValue] | None = None,
 ) -> DocText | str:
     """문서 칸 값 → 문서 글. 비었거나 너무 길면 건너뛰는 이유."""
@@ -315,6 +361,7 @@ def _document(
         doc_key=doc_key,
         header=header,
         group_key=group_key,
+        attributes=attributes or {},
         extra=extra or {},
     )
 
@@ -427,6 +474,7 @@ async def _insert_batch(
     query_ids: dict[str, int],
     split_chunks: dict[int, list[tuple[int, str]]],
     counts: _Counts,
+    resolver: splits.PlanResolver,
 ) -> None:
     """한 묶음을 질의 · 문서 · 판정으로 넣고 가져오기 기록의 수를 늘린다. 커밋은 부른 쪽이 한다."""
     parsed_rows: list[ParsedRow] = []
@@ -467,6 +515,10 @@ async def _insert_batch(
         if key not in query_ids and key not in new_queries:
             new_queries[key] = parsed
     if new_queries:
+        planned = {
+            key: await resolver.split_for(db, parsed.split_value)
+            for key, parsed in new_queries.items()
+        }
         inserted = await db.execute(
             insert(Query).returning(Query.text_hash, Query.id),
             [
@@ -477,12 +529,18 @@ async def _insert_batch(
                     "text_hash": key,
                     "answer": parsed.answer,
                     "extra": parsed.extra,
+                    "split_id": planned[key],
                 }
                 for key, parsed in new_queries.items()
             ],
         )
-        query_ids.update(dict(inserted.tuples().all()))
+        added = dict(inserted.tuples().all())
+        query_ids.update(added)
         counts.queries_added += len(new_queries)
+        counts.unsplit_query_ids.extend(added[key] for key in new_queries if planned[key] is None)
+        counts.sourced_query_ids.extend(
+            added[key] for key in new_queries if planned[key] is not None
+        )
 
     # 3) 판정: 같은 쌍은 묶음 안에서 먼저 합친다(한 문장이 같은 줄을 두 번 고칠 수 없다).
     #    나눈 원문의 판정은 원문과, 나누기처럼 답이 든 청크에 함께 적는다.
@@ -551,6 +609,7 @@ def _document_row(import_row: Import, doc: DocText) -> dict[str, Any]:
         "title": doc.title,
         "header": doc.header,
         "group_key": doc.group_key,
+        "attributes": doc.attributes,
         "text": doc.text,
         "text_hash": make_text_hash(doc.text),
         "input_text": None if training == doc.text else training,

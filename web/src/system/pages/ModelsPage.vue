@@ -2,13 +2,13 @@
   모델 (#/models): 이 PC의 학습 쪽 모델을 한 곳에서 본다 — 학습한 모델(모듈마다 묶음, 데이터셋마다 한 줄) · 학습 베이스 모델 · 받은 토크나이저.
     시스템 모델(임베딩 · 판정 모델)은 여기 두지 않는다: 받기 · 로드 · 지우기 모두 설정 › 시스템 모델에서 한다.
     결론    모델 n · 모두 n GB · 여유 n GB · 정리할 수 있음 n GB [정리]
-    로드됨  메모리에 로드한 판마다 한 줄(이름 · 베이스 모델 · 장치 · 단계 · [써 보기] [언로드]). 로드한 판이 없으면 없다. 목록 줄에도 '로드됨'.
+    로드됨  메모리에 로드한 버전마다 한 줄(이름 · 베이스 모델 · 장치 · 단계 · [써 보기] [언로드]). 로드한 버전이 없으면 없다. 목록 줄에도 '로드됨'.
     찾기    이름으로 거른다. [선택]은 선택 모드로 바꾼다.
-    선택    줄 · 묶음 머리 · [모두]로 고르고(학습 중 · 로드됨은 못 고름) 한꺼번에 지운다: 학습한 모델이 있으면 [파일만] · [기록까지],
+    선택    줄 · 묶음 머리 · [모두]로 고르고(학습 중 · 로드됨은 못 고름) 한꺼번에 지운다: 학습한 모델이 있으면 [체크포인트만] · [기록까지],
             없으면 [지우기](베이스 모델 · 토크나이저는 파일뿐). 확인 창을 거치고, 못 지운 줄은 고른 채 남긴다. [취소] · Esc로 끝낸다.
-    목록    묶음(모듈마다 '<모듈> · 학습한 모델'(앱의 모듈 차례) · 베이스 모델 · 토크나이저), 한 줄 = 이름 + 기본 하나(쓰는 판 · 점수) · 크기 · 마지막
-    곁 패널 줄을 누르면 ModelPanel(판 버튼 · 이름: 값 · 파일 · 할 일 · 지우기). 연 줄은 주소 뒤 ?model=에 둔다. Esc로 닫는다.
-            패널에서 바꾸거나 지우면 목록을 다시 읽고, 줄이 없어졌으면(마지막 판 기록 · 토크나이저를 지움) 패널을 닫는다.
+    목록    묶음(모듈마다 '<모듈> · 학습한 모델'(앱의 모듈 차례) · 베이스 모델 · 토크나이저), 한 줄 = 이름 + 기본 하나(가장 좋은 버전 · 점수) · 크기 · 마지막
+    곁 패널 줄을 누르면 ModelPanel(버전 버튼 · 이름: 값 · 파일 · 할 일 · 지우기). 연 줄은 주소 뒤 ?model=에 둔다. Esc로 닫는다.
+            패널에서 바꾸거나 지우면 목록을 다시 읽고, 줄이 없어졌으면(마지막 버전 기록 · 토크나이저를 지움) 패널을 닫는다.
 -->
 <script setup lang="ts">
 import { Box, Cpu, Download, FileX, GraduationCap, Layers, ListChecks, Plus, Search, Sparkles, Trash2, X } from '@lucide/vue'
@@ -90,7 +90,7 @@ const sections = computed(() => {
   return [...byModule, ...others].filter((section) => section.rows.length > 0)
 })
 
-// 로드한 판이 있는 데이터셋(목록 줄의 '로드됨')
+// 로드한 버전이 있는 데이터셋(목록 줄의 '로드됨')
 const loadedDatasets = computed(() => new Set(loadedItems.value.map((item) => item.dataset_id)))
 onMounted(startLoadedPolling)
 
@@ -218,6 +218,9 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 
   <div class="flex flex-1 items-start">
     <div class="min-w-0 flex-1 space-y-3 px-6 py-5 xl:px-8">
+      <div class="space-y-1"><h1 class="work-title">모델 관리</h1>
+        <p class="text-ui text-muted-foreground">이 컴퓨터에 저장된 모델을 확인하고, 사용할 버전을 메모리에 불러오세요.</p>
+      </div>
       <!-- 결론 -->
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2" data-models-summary>
         <span class="flex items-baseline gap-2">
@@ -270,7 +273,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
           <b class="text-ui font-semibold tabular-nums" data-picked-count>{{ fmt(pickedEntries.length) }} 선택</b>
           <span v-if="pickedEntries.length" class="text-ui tabular-nums text-muted-foreground">{{ fileSize(pickedBytes) }}</span>
         </template>
-        <span class="ml-auto flex items-center gap-2">
+        <span class="ml-auto flex flex-wrap items-center gap-2">
           <span class="relative">
             <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input v-model="query" placeholder="찾기" class="w-48 pl-8" aria-label="모델 찾기" />
@@ -278,7 +281,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
           <template v-if="picking">
             <template v-if="pickedHasTrained">
               <Button variant="outline" :class="DELETE_BUTTON_CLASS" data-action="models-delete-files" @click="askBulk('files')">
-                <FileX />파일만
+                <FileX />체크포인트만
               </Button>
               <Button variant="outline" :class="DELETE_BUTTON_CLASS" data-action="models-delete-records" @click="askBulk('records')">
                 <Trash2 />기록까지
@@ -308,7 +311,11 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 
       <div v-if="error" class="card p-4 text-ui text-danger-ink">{{ error }}</div>
       <div v-else-if="!catalog" class="space-y-3"><Skeleton class="h-28 w-full" /><Skeleton class="h-20 w-full" /></div>
-      <div v-else-if="sections.length === 0" class="card p-6 text-center text-ui text-muted-foreground">없음</div>
+      <div v-else-if="sections.length === 0" class="card space-y-3 p-8 text-center">
+        <h2 class="text-[17px] font-bold">{{ query ? '검색 결과가 없습니다' : '저장된 모델이 없습니다' }}</h2>
+        <Button v-if="query" variant="outline" @click="query=''">검색 초기화</Button>
+        <Button v-else as-child><RouterLink to="/datasets">학습할 데이터셋 선택</RouterLink></Button>
+      </div>
 
       <!-- 목록 -->
       <section v-for="section in sections" :key="section.key" class="card overflow-hidden" :data-models-section="section.key">

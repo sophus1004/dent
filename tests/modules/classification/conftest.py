@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dent.modules.classification.models import Label, Record
 from dent.modules.classification.service import MODULE_NAME
 from dent.system import splits
-from dent.system.models import Dataset
+from dent.system.models import Dataset, Split
 from dent.system.text import make_text_hash
 from tests.modules.classification.helpers import MadeDataset, Row
 
@@ -31,6 +31,13 @@ def make_dataset(db_session: AsyncSession) -> Callable[..., Awaitable[MadeDatase
         db_session.add(dataset)
         await db_session.flush()
         made = MadeDataset(dataset=dataset)
+        # 분할 'train' · 'test' (test는 'eval'로도 찾는다: 테스트의 Row(split="eval"))
+        for position, name_of_split in enumerate(("train", "test"), start=1):
+            split = Split(dataset_id=dataset.id, name=name_of_split, position=position)
+            db_session.add(split)
+            await db_session.flush()
+            made.splits[name_of_split] = split.id
+        made.splits["eval"] = made.splits["test"]
         for label_name in [*dict.fromkeys(row.label for row in rows), *extra_labels]:
             label = Label(dataset_id=dataset.id, name=label_name)
             db_session.add(label)
@@ -43,7 +50,7 @@ def make_dataset(db_session: AsyncSession) -> Callable[..., Awaitable[MadeDatase
                 label_id=made.labels[row.label].id,
                 text=row.text,
                 text_hash=text_hash,
-                split=row.split or splits.split_of_key(text_hash).value,
+                split_id=made.splits[row.split or splits.rule_name(text_hash)],
                 exclude_reason=row.exclude_reason,
                 trashed_at=datetime.now(UTC) if row.trashed else None,
             )

@@ -1,7 +1,7 @@
 """필드 맞춤 짐작: 원본의 열 이름을 보고 모양(문서만 · 쌍 · MRC · 세 쌍 · 점수)과 칸을 고른다.
 
 시스템의 미리 보기는 열 이름과 앞쪽 줄까지만 준다. 그 열을 검색의 칸에 어떻게 맞출지는 이 모듈의 규칙이다.
-머리말 칸 · 묶음 칸은 데이터마다 뜻이 달라 짐작하지 않는다(사람이 고른다).
+머리말 칸 · 원문 칸 · 원문 속성 칸은 데이터마다 뜻이 달라 짐작하지 않는다(사람이 고른다). 분할 칸은 이름으로 짐작한다(질의가 있는 모양만).
 """
 
 from dent.modules.retrieval.models import Shape
@@ -18,22 +18,39 @@ POSITIVE_NAMES = (
     "정답",
     "positive_passage",
     "sentence2",
+    "document",
+    "doc",
+    "문서",
 )
-DOCUMENT_NAMES = ("document", "doc", "passage", "text", "문서")
-SCORE_NAMES = ("score", "label", "relevance", "grade", "점수", "판정")
+SCORE_NAMES = ("score", "relevance", "grade", "점수", "판정", "관련도", "등급", "label")
 ANSWER_NAMES = ("answer", "answers", "answer_text", "답")
 TITLE_NAMES = ("title", "doc_title", "제목")
 DOC_KEY_NAMES = ("doc_id", "docid", "document_id", "_id", "id", "문서번호")
-TEXT_NAMES = ("text", "content", "body", "document", "본문", "내용")
+TEXT_NAMES = (
+    "text",
+    "content",
+    "body",
+    "document",
+    "본문",
+    "내용",
+    "문서",
+    "doc",
+    "passage",
+    "지문",
+)
+
+# 분할 열 이름 (train · test …를 질의의 학습 · 평가로 읽는다)
+SPLIT_NAMES = ("split", "분할", "subset")
 
 # 오답 열 이름의 앞머리 (negative_1, neg, hard_negative …)
 NEGATIVE_PREFIXES = ("negative", "neg", "hard_negative", "hard_neg", "오답")
 
 
 def suggest_mapping(columns: list[str]) -> FieldMappingRead:
-    """열 이름으로 모양과 칸을 짐작한다. 못 찾은 칸은 None. 분할 열은 쓰지 않는다(한 덩어리로 가져온다)."""
+    """열 이름으로 모양과 칸을 짐작한다. 못 찾은 칸은 None. 분할 열은 질의가 있는 모양에서만 고른다."""
     query = _find(columns, QUERY_NAMES)
-    positive = _find(columns, POSITIVE_NAMES, skip={query})
+    # 질문이 있으면 문서만 가져올 때 알던 본문 열도 정답 후보에 포함한다.
+    positive = _find(columns, POSITIVE_NAMES + TEXT_NAMES, skip={query})
     negatives = [
         column
         for column in columns
@@ -45,13 +62,10 @@ def suggest_mapping(columns: list[str]) -> FieldMappingRead:
 
     if query and positive and negatives:
         shape = Shape.TRIPLET
-    elif query and score and (positive or _find(columns, DOCUMENT_NAMES, skip={query})):
+    elif query and score and positive:
         shape = Shape.SCORED
     elif query and positive:
         shape = Shape.MRC if answer else Shape.PAIR
-    elif query and _find(columns, DOCUMENT_NAMES, skip={query}):
-        shape = Shape.PAIR
-        positive = _find(columns, DOCUMENT_NAMES, skip={query})
     else:
         shape = Shape.DOCUMENTS
 
@@ -73,7 +87,7 @@ def suggest_mapping(columns: list[str]) -> FieldMappingRead:
         )
     document = None
     if shape == Shape.SCORED:
-        document = positive or _find(columns, DOCUMENT_NAMES, skip={query})
+        document = positive
         positive = None
     return FieldMappingRead(
         shape=shape,
@@ -88,6 +102,7 @@ def suggest_mapping(columns: list[str]) -> FieldMappingRead:
         doc_key=None,
         header_columns=[],
         group_column=None,
+        split=_find(columns, SPLIT_NAMES, skip={query, positive, document, title, answer}),
     )
 
 

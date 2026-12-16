@@ -112,6 +112,29 @@ async def test_build_analysis_makes_points_rankings_and_kpi(client, db_session):
     assert response.json()["kpi"]["baseline_recall_at_10"] == done.checks["kpi"]["recall_at_10"]
 
 
+async def test_manual_judgment_visible_for_document_added_after_ranking(client, db_session):
+    dataset_id = await _dataset(db_session)
+    await connect_embedding(db_session)
+    await build_analysis(db_session, dataset_id=dataset_id, transport=vector_transport(dim=16))
+    query_id = await db_session.scalar(select(Query.id).order_by(Query.id))
+    await import_csv(
+        db_session,
+        header=["text"],
+        rows=[["나중에 추가한 정답 문서"]],
+        mapping={"shape": "documents", "text": "text"},
+        dataset_id=dataset_id,
+    )
+    results = await client.get(f"{API}/datasets/{dataset_id}/documents", params={"q": "나중에"})
+    [doc] = results.json()["items"]
+    path = f"{API}/queries/{query_id}"
+    result = await client.put(f"{path}/judgments/{doc['id']}", json={"grade": 1})
+    assert result.status_code == status.HTTP_200_OK
+    outside = (await client.get(path)).json()["outside"]
+    [manual] = [item for item in outside if item["document"]["id"] == doc["id"]]
+    assert manual["grade"] == 1 and manual["rank"] is None
+    assert manual["source"] == "human"
+
+
 async def test_build_analysis_for_documents_only_dataset(db_session):
     # 준비: 질의가 없는 문서만 데이터셋
     finished = await import_csv(

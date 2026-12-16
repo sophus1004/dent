@@ -13,12 +13,20 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
-from dent.modules.classification import exporting, helper, importing, semantic_map, training
+from dent.modules.classification import (
+    exporting,
+    helper,
+    importing,
+    model_evals,
+    semantic_map,
+    training,
+)
 from dent.modules.classification import service as classification_service
 from dent.system import exports as exports_service
 from dent.system import helper as helper_service
 from dent.system import imports as imports_service
 from dent.system import jobs
+from dent.system import model_evals as evals_service
 from dent.system.db import get_sessionmaker
 from dent.system.exceptions import AppError
 from dent.system.models import HelperRunStatus, Job
@@ -190,7 +198,7 @@ async def run_training_job(
     decision_model_transport: httpx.AsyncBaseTransport | None = None,
     command: list[str] | None = None,
 ) -> None:
-    """학습 도우미 실행 하나(한 번 학습 · 자동 개선)를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
+    """학습 도우미 실행 하나(한 번 학습 · 되풀이 학습)를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
 
     decision_model_transport · command는 테스트가 판정 모델 서버 · 학습 프로세스 대신 가짜를 줄 때만.
     """
@@ -207,7 +215,7 @@ async def run_training_job(
                 settings=dict(job.params["settings"]),
                 manual_keys=list(job.params.get("manual") or []),
                 base=job.params.get("base"),
-                keep_files=job.params.get("keep_files"),
+                split_roles=job.params.get("splits"),
                 decision_model_transport=decision_model_transport,
                 command=command,
             )
@@ -288,6 +296,40 @@ IMPORT_JOB = (classification_service.MODULE_NAME, imports_service.IMPORT_JOB_KIN
 MAP_JOB = (classification_service.MODULE_NAME, semantic_map.MAP_JOB_KIND)
 HELPER_JOB = (classification_service.MODULE_NAME, helper.HELPER_JOB_KIND)
 EXPORT_JOB = (classification_service.MODULE_NAME, exports_service.EXPORT_JOB_KIND)
+# ---------- 모델 평가 ----------
+
+
+async def run_model_eval_job(job: Job, *, command: list[str] | None = None) -> None:
+    """모델 평가 한 번(로드 → 대상마다 재기 → 언로드)을 처리하고, 평가 상태에 맞춰 작업을 끝낸다.
+
+    command는 테스트가 학습 프로세스 대신 가짜를 줄 때만.
+    """
+    eval_id = int(job.params["eval_id"])
+    try:
+        async with get_sessionmaker()() as session:
+            await model_evals.run_eval(session, eval_id=eval_id, job_id=job.id, command=command)
+    except Exception:
+        # 다시 던지지 않는다. 던지면 작업 실행기가 작업의 문장을 자기 문장으로 덮어쓴다.
+        logger.exception("분류 모델 평가 %d번이 뜻밖의 오류로 멈췄습니다.", eval_id)
+        async with get_sessionmaker()() as session:
+            await evals_service.fail_eval(
+                session, eval_id=eval_id, message=evals_service.UNEXPECTED_MESSAGE
+            )
+    async with get_sessionmaker()() as session:
+        await evals_service.settle_job(session, job_id=job.id, eval_id=eval_id)
+
+
+async def fail_interrupted_model_eval(job: Job) -> None:
+    """너무 여러 번 끊겨 실패로 둔 모델 평가를 실패로 맞춘다."""
+    async with get_sessionmaker()() as session:
+        await evals_service.fail_eval(
+            session,
+            eval_id=int(job.params["eval_id"]),
+            message=job.error or evals_service.UNEXPECTED_MESSAGE,
+        )
+
+
+MODEL_EVAL_JOB = (classification_service.MODULE_NAME, evals_service.MODEL_EVAL_JOB_KIND)
 TRAINING_JOB = (classification_service.MODULE_NAME, training.TRAINING_JOB_KIND)
 
 # (모듈 이름, 작업 종류)별 처리 함수. 작업 실행기의 HANDLERS에 그대로 더해진다.
@@ -297,6 +339,7 @@ HANDLERS: dict[tuple[str, str], Callable[[Job], Awaitable[None]]] = {
     HELPER_JOB: run_helper_job,
     EXPORT_JOB: run_export_job,
     TRAINING_JOB: run_training_job,
+    MODEL_EVAL_JOB: run_model_eval_job,
 }
 
 # (모듈 이름, 작업 종류)별 뒷정리 함수. 작업 실행기가 실행될 때, 너무 여러 번 끊겨 실패로 둔 작업을
@@ -307,4 +350,5 @@ FAILURE_HANDLERS: dict[tuple[str, str], Callable[[Job], Awaitable[None]]] = {
     HELPER_JOB: fail_interrupted_helper,
     EXPORT_JOB: fail_interrupted_export,
     TRAINING_JOB: fail_interrupted_training,
+    MODEL_EVAL_JOB: fail_interrupted_model_eval,
 }

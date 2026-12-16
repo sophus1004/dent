@@ -1,18 +1,18 @@
-// 로드한 판(메모리에 로드한 학습한 판)의 상태를 화면 어디서나 같은 값으로 읽는다: 사이드바 '모델' 점 · 모델 화면 · 판 자세히 ·
-// 그래프 · 스튜디오. 서버(GET /models/loaded)에 묻고, 띄우거나 불러오는 판이 있으면 1.5초, 없으면 10초마다 다시 묻는다.
+// 로드한 버전(메모리에 로드한 학습한 버전)의 상태를 화면 어디서나 같은 값으로 읽는다: 사이드바 '모델' 점 · 모델 화면 · 버전 자세히 ·
+// 그래프 · 스튜디오. 서버(GET /models/loaded)에 묻고, 띄우거나 불러오는 버전이 있으면 1.5초, 없으면 10초마다 다시 묻는다.
 // 처음 쓰는 곳이 묻기를 시작한다. 로드 · 언로드는 서버에 적은 뒤 바로 다시 읽는다(관리 프로세스가 몇 초 안에 서버를 띄움).
 import { computed, ref } from 'vue'
 
 import { getDevices, getLoaded, loadVersion, unloadVersion } from '@/system/api'
 import type { DeviceRead, LoadedRead, LoadPhase } from '@/system/types'
 
-// 띄우거나 불러오는 판이 있을 때 · 없을 때 다시 묻는 간격(밀리초)
+// 띄우거나 불러오는 버전이 있을 때 · 없을 때 다시 묻는 간격(밀리초)
 const BUSY_POLL_MS = 1500
 const IDLE_POLL_MS = 10_000
 // 곧 바뀔 단계(짧게 다시 묻는다)
 const BUSY_PHASES: LoadPhase[] = ['starting', 'loading']
 
-// 로드한 판(로드한 순서) · 로드할 수 있는 최대 수 · 이 PC의 장치
+// 로드한 버전(로드한 순서) · 로드할 수 있는 최대 수 · 이 PC의 장치
 export const loadedItems = ref<LoadedRead[]>([])
 export const maxLoaded = ref(0)
 export const deviceList = ref<DeviceRead[]>([])
@@ -44,24 +44,19 @@ export function startLoadedPolling(): void {
     .catch(() => undefined)
 }
 
-/** 판 기록 번호로 로드한 판을 찾는다. 로드되어 있지 않으면 null. */
-export function loadedOf(modelId: number): LoadedRead | null {
-  return loadedItems.value.find((item) => item.model_id === modelId) ?? null
-}
-
-/** 판을 로드하고 다시 읽는다. 실패하면 ApiError(한국어 문장)를 던진다. */
+/** 버전을 로드하고 다시 읽는다. 실패하면 ApiError(한국어 문장)를 던진다. */
 export async function loadModel(datasetId: number, number: number, device: string): Promise<void> {
   await loadVersion(datasetId, number, device)
   await refreshLoaded()
 }
 
-/** 판을 언로드하고 다시 읽는다. */
+/** 버전을 언로드하고 다시 읽는다. */
 export async function unloadModel(datasetId: number, number: number): Promise<void> {
   await unloadVersion(datasetId, number)
   await refreshLoaded()
 }
 
-// 로드한 판 수 · 장치 메모리 합(바이트, 아는 것만)
+// 로드한 버전 수 · 장치 메모리 합(바이트, 아는 것만)
 export const loadedCount = computed(() => loadedItems.value.length)
 export const loadedMemory = computed(() => loadedItems.value.reduce((sum, item) => sum + (item.memory_bytes ?? 0), 0))
 

@@ -56,7 +56,7 @@ MAPPINGS: dict[str, FieldMappingCreate] = {
         shape=Shape.DOCUMENTS, text="본문", title="제목", header_columns=["분야"]
     ),
     "reading": FieldMappingCreate(
-        shape=Shape.MRC, query="질문", positive="지문", answer="답", title="제목"
+        shape=Shape.MRC, query="질문", positive="지문", answer="답", title="제목", split="분할"
     ),
     "triplets": FieldMappingCreate(
         shape=Shape.TRIPLET, query="질의", positive="정답", negatives=["오답1", "오답2", "오답3"]

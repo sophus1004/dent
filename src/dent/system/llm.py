@@ -37,7 +37,7 @@ COMPLETE_BUSY_MAX_WAIT_S = 180.0
 # 서버에 붙을 때 기다리는 시간(초). 주소가 틀렸을 때 오래 멈춰 있지 않게 짧게 둔다.
 CONNECT_TIMEOUT_S = 5.0
 
-# Anthropic API가 요구하는 판(헤더 anthropic-version)
+# Anthropic API가 요구하는 버전(헤더 anthropic-version)
 ANTHROPIC_VERSION = "2023-06-01"
 
 # 1초 = 1000밀리초

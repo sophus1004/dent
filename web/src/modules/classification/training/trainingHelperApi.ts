@@ -1,5 +1,5 @@
 // 학습 도우미를 시스템의 도우미 창(HelperPanel)에 잇는 것. 학습 모드에서 [학습 도우미]가 연다.
-// 시작은 학습 도우미가 권한 장치 · 30분으로 자동 개선을 시작한다(학습 모드의 진행 탭에서 장치 · 시간을 고를 수 있다).
+// 시작은 학습 도우미가 권한 장치 · 30분으로 되풀이 학습을 시작한다(학습 모드의 진행 탭에서 장치 · 시간을 고를 수 있다).
 // 학습 도우미의 고치기도 데이터 도우미와 같은 변경 기록이라 되돌리기 API가 같다. 남은 것 · AI로 고치기는 없다.
 import type { HelperApi, PlanStep } from '@/system/helper/useHelper'
 import { ApiError } from '@/system/http'
@@ -26,7 +26,7 @@ export const trainingHelperApi: HelperApi = {
   hasLeft: false,
   intro: {
     does: '학습 → 틀린 것 나누기 → 데이터 탓 고치기 → 다시 학습',
-    applies: '판마다 · 나빠지면 되돌림 · 영구 삭제 없음',
+    applies: '버전마다 · 나빠지면 되돌림 · 영구 삭제 없음',
     connections: ['decision_model'],
   },
 }

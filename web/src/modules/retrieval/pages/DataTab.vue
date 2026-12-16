@@ -264,7 +264,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
       @change="changeFilters"
     />
 
-    <div v-else ref="card" class="card mt-3 overflow-clip">
+    <div v-else ref="card" class="card data-results mt-3 overflow-clip">
       <div class="flex h-11 items-center gap-2 border-b px-4">
         <Skeleton v-if="!page && !loadError" class="h-5 w-24" />
         <template v-else-if="page">

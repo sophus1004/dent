@@ -1,16 +1,16 @@
 """모델 목록 API (/api/v1/models): 이 PC의 모델(학습한 모델 · 내장 모델 · 토크나이저)을 한 곳에서 보고 파일을 정리한다.
 
-정리는 파일만 지우고 기록은 남긴다. 쓰는 판 · 가장 좋은 판 · 내장 모델 · 학습 중인 데이터셋은 지우지 않는다.
-하나씩: 판을 쓰는 모델로 두기 · 판 파일 지우기 · 받아 둔 내장 모델 지우기 · 토크나이저 지우기.
-그래프: 모든 판과 베이스 모델. 판 기록 지우기는 그래프 화면만 쓴다(끝 판만, 파일을 지워도 판은 그래프에 남는다).
-로드: 판을 메모리에 로드하고 언로드하고(관리 프로세스가 판마다 모델 서버를 띄움), 로드한 판으로 예측한다. DENT와 스튜디오가 함께 쓴다.
+정리는 파일만 지우고 기록은 남긴다. 남길 수 안의 버전 · 로드된 버전 · 학습 중인 데이터셋은 지우지 않는다.
+하나씩: 남길 체크포인트 수 바꾸기 · 체크포인트 지우기 · 받아 둔 내장 모델 지우기 · 토크나이저 지우기.
+그래프: 모든 버전과 베이스 모델. 버전 기록 지우기는 그래프 화면만 쓴다(끝 버전만, 파일을 지워도 버전은 그래프에 남는다).
+로드: 버전을 메모리에 로드하고 언로드하고(관리 프로세스가 버전마다 모델 서버를 띄움), 로드한 버전으로 예측한다. DENT와 스튜디오가 함께 쓴다.
 내장 모델: 설정 › 시스템 모델의 줄. 받기(작업) · 받기 멈추기 · 로드 · 언로드.
 """
 
 from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.system import devices, embedded_serving, serving
@@ -32,6 +32,10 @@ from dent.system.schemas import (
     GraphRead,
     GraphRootRead,
     GraphVersionRead,
+    KeepPlanRead,
+    KeepResultRead,
+    KeepUpdate,
+    KeepVersionRead,
     LoadCreate,
     LoadedListRead,
     LoadedRead,
@@ -57,7 +61,7 @@ router = APIRouter(prefix="/models", tags=["모델"])
 
 
 def get_http_transport() -> httpx.AsyncBaseTransport | None:
-    """로드한 판의 모델 서버에 붙을 때 쓸 전송 계층. 평소에는 None(실제 네트워크)이고 테스트가 가짜로 바꾼다."""
+    """로드한 버전의 모델 서버에 붙을 때 쓸 전송 계층. 평소에는 None(실제 네트워크)이고 테스트가 가짜로 바꾼다."""
     return None
 
 
@@ -79,13 +83,13 @@ async def get_catalog(db: Db) -> ModelCatalogRead:
 
 @router.get("/settings")
 async def get_model_settings(db: Db) -> ModelSettingsRead:
-    """학습한 모델 파일의 설정: 데이터셋마다 남길 판 수."""
+    """학습한 모델 파일의 설정: 지난번에 정한 남길 체크포인트 수(아직 정하지 않은 데이터셋이 쓴다)."""
     return _settings_read(await training_service.get_keep_files(db))
 
 
 @router.put("/settings")
 async def update_model_settings(data: ModelSettingsUpdate, db: Db) -> ModelSettingsRead:
-    """남길 판 수를 바꾼다(다음에 학습이 끝날 때부터, 넘는 판은 정리 화면에). 범위 밖이면 422."""
+    """아직 정하지 않은 데이터셋이 쓸 남길 체크포인트 수를 바꾼다. 범위 밖이면 422."""
     return _settings_read(await training_service.set_keep_files(db, count=data.keep_files))
 
 
@@ -96,14 +100,54 @@ def _settings_read(count: int) -> ModelSettingsRead:
 
 @router.get("/trained/{dataset_id}")
 async def get_trained_line(dataset_id: int, db: Db) -> TrainedLineRead:
-    """데이터셋 하나의 판 줄(새것부터). 데이터셋이 없으면 404."""
+    """데이터셋 하나의 버전 줄(새것부터). 데이터셋이 없으면 404."""
     line = await catalog_service.trained_line(db, settings=get_settings(), dataset_id=dataset_id)
     return _line_read(line)
 
 
+@router.get("/trained/{dataset_id}/keep")
+async def get_keep_plan(
+    dataset_id: int,
+    db: Db,
+    count: Annotated[
+        int | None,
+        Query(ge=training_service.KEEP_FILES_RANGE[0], le=training_service.KEEP_FILES_RANGE[1]),
+    ] = None,
+) -> KeepPlanRead:
+    """남길 체크포인트 수를 count(없으면 지금 정한 수)로 두면 남는 버전 · 지우는 버전. 데이터셋이 없으면 404."""
+    plan = await catalog_service.keep_plan(
+        db, settings=get_settings(), dataset_id=dataset_id, count=count
+    )
+    return KeepPlanRead(
+        dataset_id=plan.dataset_id,
+        count=plan.count,
+        saved=plan.saved,
+        keep_files_range=list(training_service.KEEP_FILES_RANGE),
+        keep=[_keep_version_read(item) for item in plan.keep],
+        held=[_keep_version_read(item) for item in plan.held],
+        remove=[_keep_version_read(item) for item in plan.remove],
+        freed_bytes=sum(item.size_bytes for item in plan.remove),
+        deferred=plan.deferred,
+    )
+
+
+@router.put("/trained/{dataset_id}/keep")
+async def update_keep_files(dataset_id: int, data: KeepUpdate, db: Db) -> KeepResultRead:
+    """남길 체크포인트 수를 바꾸고 수 밖의 체크포인트를 지운다(학습 중이면 끝날 때). 없으면 404, 범위 밖이면 422."""
+    result = await catalog_service.set_keep_files(
+        db, settings=get_settings(), dataset_id=dataset_id, count=data.keep_files
+    )
+    return KeepResultRead(
+        count=result.count,
+        removed=result.removed,
+        freed_bytes=result.freed_bytes,
+        deferred=result.deferred,
+    )
+
+
 @router.get("/graph")
 async def get_graph(db: Db) -> GraphRead:
-    """판 그래프: 베이스 모델 · 판(부모 · 데이터셋 · 점수) · 학습 중인 데이터셋."""
+    """버전 그래프: 베이스 모델 · 버전(부모 · 데이터셋 · 점수) · 학습 중인 데이터셋."""
     graph = await catalog_service.read_graph(db, settings=get_settings())
     return GraphRead(
         roots=[GraphRootRead(name=root.name, source=root.source) for root in graph.roots],
@@ -112,19 +156,10 @@ async def get_graph(db: Db) -> GraphRead:
     )
 
 
-@router.post("/trained/{dataset_id}/{number}/use")
-async def use_version(dataset_id: int, number: int, db: Db) -> TrainedLineRead:
-    """판을 쓰는 모델로 둔다. 없으면 404, 학습 중이거나 다 학습하지 않았으면 409."""
-    line = await catalog_service.use_version(
-        db, settings=get_settings(), dataset_id=dataset_id, number=number
-    )
-    return _line_read(line)
-
-
-# 아래 두 길은 /trained/{dataset_id}/{number}보다 먼저 둔다('files'를 판 번호로 읽지 않게)
+# 아래 두 길은 /trained/{dataset_id}/{number}보다 먼저 둔다('files'를 버전 번호로 읽지 않게)
 @router.delete("/trained/{dataset_id}/files")
 async def delete_model_files(dataset_id: int, db: Db) -> ModelRemovedRead:
-    """데이터셋의 모든 판의 파일을 지운다(기록 · 점수는 남는다). 없으면 404, 학습 중 · 로드된 판이 있으면 409."""
+    """데이터셋의 모든 버전의 체크포인트를 지운다(기록 · 점수는 남는다). 없으면 404, 학습 중 · 로드된 버전이 있으면 409."""
     freed = await catalog_service.delete_model_files(
         db, settings=get_settings(), dataset_id=dataset_id
     )
@@ -133,14 +168,14 @@ async def delete_model_files(dataset_id: int, db: Db) -> ModelRemovedRead:
 
 @router.delete("/trained/{dataset_id}")
 async def delete_model(dataset_id: int, db: Db) -> ModelRemovedRead:
-    """데이터셋의 모든 판을 기록까지 지운다. 없으면 404, 학습 중 · 로드된 판 · 다른 데이터셋의 자식 판이 있으면 409."""
+    """데이터셋의 모든 버전을 기록까지 지운다. 없으면 404, 학습 중 · 로드된 버전 · 다른 데이터셋의 자식 버전이 있으면 409."""
     freed = await catalog_service.delete_model(db, settings=get_settings(), dataset_id=dataset_id)
     return ModelRemovedRead(freed_bytes=freed)
 
 
 @router.delete("/trained/{dataset_id}/{number}/files")
 async def delete_version_files(dataset_id: int, number: int, db: Db) -> ModelRemovedRead:
-    """판의 모델 파일만 지운다(기록 · 점수는 남는다). 없으면 404, 학습 중이거나 쓰는 판이면 409."""
+    """버전의 모델 파일만 지운다(기록 · 점수는 남는다). 없으면 404, 학습 중이거나 로드된 버전이면 409."""
     freed = await catalog_service.delete_version_files(
         db, settings=get_settings(), dataset_id=dataset_id, number=number
     )
@@ -149,7 +184,7 @@ async def delete_version_files(dataset_id: int, number: int, db: Db) -> ModelRem
 
 @router.delete("/trained/{dataset_id}/{number}")
 async def delete_version(dataset_id: int, number: int, db: Db) -> ModelRemovedRead:
-    """판 기록까지 지운다(그래프 화면). 없으면 404, 학습 중 · 쓰는 판 · 자식 판이 있으면 409."""
+    """버전 기록까지 지운다(그래프 화면). 없으면 404, 학습 중 · 로드된 버전 · 자식 버전이 있으면 409."""
     freed = await catalog_service.delete_version(
         db, settings=get_settings(), dataset_id=dataset_id, number=number
     )
@@ -158,7 +193,7 @@ async def delete_version(dataset_id: int, number: int, db: Db) -> ModelRemovedRe
 
 @router.get("/devices")
 def list_devices() -> list[DeviceRead]:
-    """이 PC의 장치(판을 로드할 곳): GPU 다음에 CPU."""
+    """이 PC의 장치(버전을 로드할 곳): GPU 다음에 CPU."""
     return [
         DeviceRead(
             key=device.key,
@@ -174,7 +209,7 @@ def list_devices() -> list[DeviceRead]:
 
 @router.get("/loaded")
 async def list_loaded(db: Db, transport: Transport) -> LoadedListRead:
-    """로드한 판과 지금 단계(띄우는 중 · 불러오는 중 · 로드됨 · 실패 · 멈춤), 로드한 순서대로."""
+    """로드한 버전과 지금 단계(띄우는 중 · 불러오는 중 · 로드됨 · 실패 · 멈춤), 로드한 순서대로."""
     versions = await serving.list_loaded(db, settings=get_settings(), transport=transport)
     return LoadedListRead(
         items=[_loaded_read(version) for version in versions], max_loaded=serving.MAX_LOADED
@@ -183,7 +218,7 @@ async def list_loaded(db: Db, transport: Transport) -> LoadedListRead:
 
 @router.get("/loaded/servers")
 async def list_servers(db: Db, transport: Transport) -> list[ServerSpecRead]:
-    """관리 프로세스가 띄울 판 서버들(원하는 상태). 파일을 그사이 지운 판은 뺀다."""
+    """관리 프로세스가 띄울 버전 서버들(원하는 상태). 파일을 그사이 지운 버전은 뺀다."""
     settings = get_settings()
     versions = await serving.list_loaded(db, settings=settings, transport=transport)
     return [
@@ -203,7 +238,7 @@ async def list_servers(db: Db, transport: Transport) -> list[ServerSpecRead]:
 async def load_version(
     dataset_id: int, number: int, data: LoadCreate, db: Db, transport: Transport
 ) -> LoadedRead:
-    """판을 로드한다(관리 프로세스가 몇 초 안에 모델 서버를 띄운다). 없으면 404, 파일 · 라벨이 없거나 없는 장치면 422,
+    """버전을 로드한다(관리 프로세스가 몇 초 안에 모델 서버를 띄운다). 없으면 404, 파일 · 라벨이 없거나 없는 장치면 422,
     다른 장치에 로드되어 있거나 너무 많거나 학습 중 GPU면 409."""
     settings = get_settings()
     training_active = await catalog_service.training_active(db)
@@ -221,7 +256,7 @@ async def load_version(
 
 @router.delete("/trained/{dataset_id}/{number}/load")
 async def unload_version(dataset_id: int, number: int, db: Db) -> UnloadedRead:
-    """판을 언로드한다(관리 프로세스가 서버를 종료한다). 없으면 404. 이미 언로드되어 있으면 unloaded = false."""
+    """버전을 언로드한다(관리 프로세스가 서버를 종료한다). 없으면 404. 이미 언로드되어 있으면 unloaded = false."""
     unloaded = await serving.unload(db, dataset_id=dataset_id, number=number)
     return UnloadedRead(unloaded=unloaded)
 
@@ -230,7 +265,7 @@ async def unload_version(dataset_id: int, number: int, db: Db) -> UnloadedRead:
 async def predict(
     dataset_id: int, number: int, data: PredictCreate, db: Db, transport: Transport
 ) -> PredictRead:
-    """로드한 판으로 예측한다(토큰 · 잘림 · 라벨마다 logit · 확률). 없으면 404, 로드되어 있지 않거나 준비 전이면 409,
+    """로드한 버전으로 예측한다(토큰 · 잘림 · 라벨마다 logit · 확률). 없으면 404, 로드되어 있지 않거나 준비 전이면 409,
     모델 서버가 답하지 않으면 502."""
     result = await serving.predict(
         db,
@@ -394,8 +429,7 @@ def _entry_read(entry: catalog_service.ModelEntry) -> ModelEntryRead:
         size_bytes=entry.size_bytes,
         last_at=entry.last_at,
         versions=entry.versions,
-        used_number=entry.used_number,
-        used_score=entry.used_score,
+        best_score=entry.best_score,
         best_number=entry.best_number,
         running=entry.running,
         state=entry.state,
@@ -413,6 +447,17 @@ def _line_read(line: catalog_service.TrainedLine) -> TrainedLineRead:
         dataset_name=line.dataset.name,
         module=line.dataset.module,
         versions=[_version_read(version) for version in line.versions],
+        keep_files=line.keep_files,
+        keep_files_range=list(training_service.KEEP_FILES_RANGE),
+    )
+
+
+def _keep_version_read(item: catalog_service.TrainedVersion) -> KeepVersionRead:
+    return KeepVersionRead(
+        number=item.model.number,
+        score=item.model.score,
+        is_best=item.is_best,
+        size_bytes=item.size_bytes,
     )
 
 
@@ -444,7 +489,6 @@ def _version_read(version: catalog_service.TrainedVersion) -> TrainedVersionRead
         base_model=model.base_model,
         device=model.device,
         score=model.score,
-        is_used=model.is_used,
         is_best=version.is_best,
         kept=model.kept,
         train_count=model.train_count,

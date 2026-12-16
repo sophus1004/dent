@@ -295,7 +295,7 @@ def test_stop_asks_all_workers_at_once(tmp_path: Path, monkeypatch: pytest.Monke
     assert pool.spawned == {}
 
 
-# ---------- 로드한 판의 모델 서버 ----------
+# ---------- 로드한 버전의 모델 서버 ----------
 
 
 def _trained_spec(loaded_id: int, port: int) -> dict:

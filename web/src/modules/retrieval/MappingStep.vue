@@ -5,7 +5,8 @@
     칸 맞추기   모양마다 칸 줄이 다르다. 질의 · 정답 · 오답(여럿) · 문서 · 점수 · 답 · 제목 · 문서 번호 ·
                 머리말 칸(여럿, 학습 글 머리말에 붙음) · 묶음 칸(같은 값이면 한 묶음) · 나머지 칸.
     들어갈 모양 미리 보기 줄을 고른 칸대로 바꿔 보인다. 서버와 같은 규칙으로 건너뛸 줄(빈 질의 등)을 표시한다.
-  원본에 분할(분할 열 · 허깅페이스 분할)이 있어도 나누지 않고 한 덩어리로 가져온다(같은 질의는 하나로).
+  분할 칸(질의가 있는 모양, 선택)을 고르면 질의의 학습 · 평가를 그 값으로 정한다. 허깅페이스는 분할 이름으로 정하고,
+  없거나 모르는 값이면 같은 묶음 · 규칙으로 정한다(같은 질의는 하나로, 문서는 나누지 않음).
   고른 칸은 v-model:mapping으로 화면에 돌려준다. [이전]은 back, [다음]은 next.
 -->
 <script setup lang="ts">
@@ -64,6 +65,7 @@ type ColumnKey =
   | 'title'
   | 'doc_key'
   | 'group_column'
+  | 'split'
 interface RoleRow {
   key: ColumnKey
   name: string
@@ -76,32 +78,37 @@ const ROLES: Record<Shape, RoleRow[]> = {
     { key: 'text', name: '본문 칸', required: true, note: '' },
     { key: 'title', name: '문서 제목 칸', required: false, note: '' },
     { key: 'doc_key', name: '문서 번호 칸', required: false, note: '원래 번호 · 내보낼 때 씀' },
-    { key: 'group_column', name: '묶음 칸', required: false, note: '같은 값 → 한 묶음' },
+    { key: 'group_column', name: '원문 칸', required: false, note: '같은 값 → 한 원문의 조각' },
   ],
   pair: [
     { key: 'query', name: '질의 칸', required: true, note: '' },
     { key: 'positive', name: '정답 문서 칸', required: true, note: '' },
     { key: 'title', name: '문서 제목 칸', required: false, note: '' },
-    { key: 'group_column', name: '묶음 칸', required: false, note: '같은 값 → 한 묶음' },
+    { key: 'group_column', name: '원문 칸', required: false, note: '같은 값 → 한 원문의 조각' },
+    { key: 'split', name: '분할 칸', required: false, note: '값마다 분할 · 4단계에서 고름' },
   ],
   mrc: [
     { key: 'query', name: '질의 칸', required: true, note: '' },
     { key: 'positive', name: '정답 문서 칸', required: true, note: '지문 → 정답 문서 · 같은 지문은 하나로' },
     { key: 'answer', name: '답 칸', required: false, note: '답 근거' },
     { key: 'title', name: '문서 제목 칸', required: false, note: '' },
-    { key: 'group_column', name: '묶음 칸', required: false, note: '같은 값 → 한 묶음' },
+    { key: 'group_column', name: '원문 칸', required: false, note: '같은 값 → 한 원문의 조각' },
+    { key: 'split', name: '분할 칸', required: false, note: '값마다 분할 · 4단계에서 고름' },
   ],
   triplet: [
     { key: 'query', name: '질의 칸', required: true, note: '' },
     { key: 'positive', name: '정답 문서 칸', required: true, note: '' },
     { key: 'title', name: '문서 제목 칸', required: false, note: '' },
-    { key: 'group_column', name: '묶음 칸', required: false, note: '같은 값 → 한 묶음' },
+    { key: 'group_column', name: '원문 칸', required: false, note: '같은 값 → 한 원문의 조각' },
+    { key: 'split', name: '분할 칸', required: false, note: '값마다 분할 · 4단계에서 고름' },
   ],
   scored: [
     { key: 'query', name: '질의 칸', required: true, note: '' },
     { key: 'document', name: '문서 칸', required: true, note: '' },
     { key: 'score', name: '점수 칸', required: true, note: '0 → 오답 · 1 → 정답 · 0~3은 등급 그대로' },
-    { key: 'group_column', name: '묶음 칸', required: false, note: '같은 값 → 한 묶음' },
+    { key: 'title', name: '문서 제목 칸', required: false, note: '' },
+    { key: 'group_column', name: '원문 칸', required: false, note: '같은 값 → 한 원문의 조각' },
+    { key: 'split', name: '분할 칸', required: false, note: '값마다 분할 · 4단계에서 고름' },
   ],
 }
 
@@ -130,7 +137,7 @@ const missing = computed(() =>
 const used = computed(() => {
   const names = ROLES[shape.value].map((role) => mapping.value[role.key]).filter((name): name is string => !!name)
   if (shape.value === 'triplet') names.push(...mapping.value.negatives)
-  names.push(...mapping.value.header_columns)
+  names.push(...mapping.value.header_columns, ...mapping.value.attribute_columns)
   return names
 })
 const clashing = computed(() => {
@@ -144,6 +151,30 @@ const clashing = computed(() => {
 })
 const canGoNext = computed(() => missing.value.length === 0 && clashing.value.size === 0)
 const extraColumns = computed(() => columns.value.filter((column) => !used.value.includes(column)))
+// 모양을 바꾸거나 추천 칸을 해제했을 때 메타데이터로만 남는 핵심 열을 짚어 준다.
+const unlinked = computed(() => {
+  const query = pick(['query', 'question', 'anchor', '질의', '질문', '검색어', 'sentence1', 'q'])
+  const score = pick(['score', 'relevance', 'grade', '점수', '판정', '관련도', '등급', 'label'])
+  const split = pick(['split', '분할', 'subset'])
+  const negative = columns.value.filter((name) =>
+    /^(negative|neg|hard_negative|hard_neg|오답)/i.test(name.trim()) && !mapping.value.negatives.includes(name),
+  )
+  const warnings: string[] = []
+  if (query && !mapping.value.query) warnings.push(`‘${query}’ 열이 있어도 질문은 등록되지 않습니다.`)
+  if (score && !mapping.value.score && (query || hasQueries.value))
+    warnings.push(`‘${score}’ 열의 관련도를 사용하지 않습니다. 0점 문서도 정답으로 등록될 수 있습니다.`)
+  if (split && !mapping.value.split && (query || hasQueries.value))
+    warnings.push(`‘${split}’ 열의 원본 분할을 사용하지 않습니다.`)
+  if (negative.length && (query || hasQueries.value))
+    warnings.push(`오답 후보 열 ${negative.length}개를 오답으로 연결하지 않았습니다.`)
+  return warnings
+})
+const restoreSuggested = computed(() => {
+  const from = suggested.value
+  if (!from || from.shape === 'documents') return false
+  return !!((from.query && !mapping.value.query) || (from.split && !mapping.value.split) ||
+    (from.score && !mapping.value.score) || from.negatives.some((n) => !mapping.value.negatives.includes(n)))
+})
 const negativeChoices = computed(() =>
   columns.value.filter((column) => !mapping.value.negatives.includes(column) && !used.value.includes(column)),
 )
@@ -194,7 +225,8 @@ const mappedRows = computed<MappedRow[]>(() => {
 
 const skippedCount = computed(() => mappedRows.value.filter((row) => row.skip !== null).length)
 const kept = computed(() => mappedRows.value.filter((row) => row.skip === null))
-const distinctDocuments = computed(() => new Set(kept.value.map((row) => (shape.value === 'documents' ? row.cells[1] : row.cells[1]))).size)
+const distinctDocuments = computed(() => new Set(kept.value.map((row) => row.cells[1])).size)
+const distinctQueries = computed(() => new Set(kept.value.map((row) => row.cells[0])).size)
 
 /** 서버(importing._grade)와 같은 규칙: 0~3 정수는 그대로, 0~1 실수는 0.5 이상이면 1. 모르면 null. */
 function gradeOf(score: string): number | null {
@@ -233,17 +265,19 @@ function setShape(next: Shape): void {
   // 모양을 바꾸면 그 모양에 맞는 짐작 칸을 다시 채운다(질의 · 제목은 이어 간다).
   mapping.value = {
     shape: next,
-    text: next === 'documents' ? (mapping.value.text ?? from?.text ?? pick(['text', 'content', 'body', '본문'])) : null,
+    text: next === 'documents' ? (mapping.value.text ?? mapping.value.positive ?? mapping.value.document ?? from?.text ?? pick(['text', 'content', 'body', '본문'])) : null,
     query: next === 'documents' ? null : (mapping.value.query ?? from?.query ?? null),
-    positive: ['pair', 'mrc', 'triplet'].includes(next) ? (mapping.value.positive ?? from?.positive ?? null) : null,
+    positive: ['pair', 'mrc', 'triplet'].includes(next) ? (mapping.value.positive ?? mapping.value.text ?? mapping.value.document ?? from?.positive ?? null) : null,
     negatives: next === 'triplet' ? (mapping.value.negatives.length ? mapping.value.negatives : (from?.negatives ?? [])) : [],
-    document: next === 'scored' ? (mapping.value.document ?? from?.document ?? mapping.value.positive ?? from?.positive ?? null) : null,
+    document: next === 'scored' ? (mapping.value.document ?? from?.document ?? mapping.value.positive ?? mapping.value.text ?? from?.positive ?? null) : null,
     score: next === 'scored' ? (mapping.value.score ?? from?.score ?? null) : null,
     answer: next === 'mrc' ? (mapping.value.answer ?? from?.answer ?? null) : null,
     title: mapping.value.title ?? from?.title ?? null,
     doc_key: next === 'documents' ? (mapping.value.doc_key ?? from?.doc_key ?? null) : null,
     header_columns: mapping.value.header_columns,
     group_column: mapping.value.group_column,
+    attribute_columns: mapping.value.attribute_columns,
+    split: next === 'documents' ? null : (mapping.value.split ?? from?.split ?? null),
   }
 }
 
@@ -278,6 +312,18 @@ function removeHeader(column: string): void {
   }
 }
 
+function addAttribute(column: string | null | undefined): void {
+  if (!column) return
+  mapping.value = { ...mapping.value, attribute_columns: [...mapping.value.attribute_columns, column] }
+}
+
+function removeAttribute(column: string): void {
+  mapping.value = {
+    ...mapping.value,
+    attribute_columns: mapping.value.attribute_columns.filter((name) => name !== column),
+  }
+}
+
 function sample(column: string | null): string {
   if (!column) return ''
   for (const row of rows.value) {
@@ -300,7 +346,7 @@ async function suggest(): Promise<void> {
     const result = await suggestMapping({ columns: columns.value })
     if (controller.signal.aborted) return
     suggested.value = result
-    mapping.value = { ...result }
+    mapping.value = { ...result, attribute_columns: result.attribute_columns ?? [] }
   } catch {
     // 짐작은 돕는 일일 뿐이다. 실패하면 사용자가 직접 고른다.
   } finally {
@@ -325,6 +371,8 @@ onMounted(() => {
     doc_key: known(current.doc_key),
     header_columns: current.header_columns.filter((column) => columns.value.includes(column)),
     group_column: known(current.group_column),
+    attribute_columns: (current.attribute_columns ?? []).filter((column) => columns.value.includes(column)),
+    split: known(current.split ?? null),
   }
   const isUntouched = used.value.length === 0
   if (isUntouched) void suggest()
@@ -339,7 +387,7 @@ onBeforeUnmount(() => suggestController?.abort())
       <h2 class="text-body font-semibold">원본 모양</h2>
       <span class="ml-auto flex items-center gap-2 text-ui text-muted-foreground">
         <LoaderCircle v-if="isSuggesting" class="size-4 animate-spin" aria-label="짐작하는 중" />
-        입구 = 흐름의 몇 단계로 들어오나
+        원본에 들어 있는 정보에 따라 첫 작업이 달라집니다
       </span>
     </div>
     <div class="grid grid-cols-2 gap-2 px-4 pt-3 pb-3.5 md:grid-cols-3 xl:grid-cols-6">
@@ -391,6 +439,15 @@ onBeforeUnmount(() => suggestController?.abort())
     <div class="flex h-11 items-center gap-2 border-b px-4">
       <h2 class="text-body font-semibold">칸 맞추기</h2>
       <span class="ml-auto text-ui text-muted-foreground">원본 칸 {{ columns.length }}</span>
+    </div>
+    <div v-if="unlinked.length" role="alert" class="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 text-ui text-warning-ink">
+      <div>
+        <b>가져오기 전에 열 연결을 확인하세요</b>
+        <p v-for="message in unlinked" :key="message">{{ message }}</p>
+      </div>
+      <Button v-if="restoreSuggested && suggested" type="button" variant="outline" @click="mapping = { ...suggested }">
+        추천 설정 복원 · {{ SHAPES[suggested.shape].name }}
+      </Button>
     </div>
     <div class="divide-y">
       <div
@@ -478,6 +535,34 @@ onBeforeUnmount(() => suggestController?.abort())
         </span>
       </div>
 
+      <!-- 원문 속성 칸 여럿: 문서에 {칸: 값}으로 두고 코퍼스 내보내기의 metadata.attributes로 -->
+      <div class="grid items-center gap-x-4 gap-y-1.5 px-4 py-3 sm:grid-cols-[140px_minmax(0,1fr)]" data-map="attribute-columns">
+        <span class="text-ui font-[550]">원문 속성 칸</span>
+        <span class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span
+            v-for="column in mapping.attribute_columns"
+            :key="column"
+            class="inline-flex h-6 items-center gap-1 rounded-md bg-accent px-1.5 font-mono text-meta text-accent-foreground"
+          >
+            {{ column }}
+            <button type="button" class="grid place-items-center" :aria-label="`${column} 빼기`" @click="removeAttribute(column)">
+              <X class="size-3" />
+            </button>
+          </span>
+          <NativeSelect
+            v-if="headerChoices.length"
+            class="w-40 font-mono"
+            :model-value="null"
+            aria-label="원문 속성 칸 더하기"
+            @update:model-value="addAttribute($event as string | null)"
+          >
+            <option :value="null">+ 더하기</option>
+            <option v-for="column in headerChoices" :key="column" :value="column">{{ column }}</option>
+          </NativeSelect>
+          <span class="text-ui text-muted-foreground">시행일 · 버전 · 부서 → 코퍼스 거르기 조건</span>
+        </span>
+      </div>
+
       <div class="grid items-start gap-x-4 gap-y-1.5 px-4 py-3 sm:grid-cols-[140px_minmax(0,1fr)]">
         <span class="text-ui font-[550] sm:leading-6">나머지 칸 → 메타데이터</span>
         <span class="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -497,8 +582,8 @@ onBeforeUnmount(() => suggestController?.abort())
     <template v-if="!missing.length">
       <dl class="grid grid-cols-3 divide-x border-b">
         <div class="px-4 py-3">
-          <dt class="text-meta text-muted-foreground">{{ hasQueries ? '질의' : '문서' }} · 미리 보기</dt>
-          <dd class="mt-0.5 text-title font-semibold">{{ fmt(kept.length) }}</dd>
+          <dt class="text-meta text-muted-foreground">{{ hasQueries ? '질문 · 같은 글 합침' : '가져올 행' }}</dt>
+          <dd class="mt-0.5 text-title font-semibold">{{ fmt(hasQueries ? distinctQueries : kept.length) }}</dd>
         </div>
         <div class="px-4 py-3">
           <dt class="text-meta text-muted-foreground">문서 · 같은 글 합침</dt>

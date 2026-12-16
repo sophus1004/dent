@@ -1,7 +1,7 @@
-"""학습 베이스 모델(모든 모듈): 판을 학습할 때 처음 가중치를 가져오는 모델.
+"""학습 베이스 모델(모든 모듈): 버전을 학습할 때 처음 가중치를 가져오는 모델.
 
-기본 kcbert-large(판 고정, 받지 않았어도 목록 맨 앞)와, 사람이 허깅페이스 저장소 이름을 적어 받은 모델(bge-m3 등)이 있다.
-모두 storage/models/base/<소유자--이름>/에 파일 그대로 두고(허깅페이스 캐시를 쓰지 않는다), 받은 판(커밋) ·
+기본 kcbert-large(커밋 고정, 받지 않았어도 목록 맨 앞)와, 사람이 허깅페이스 저장소 이름을 적어 받은 모델(bge-m3 등)이 있다.
+모두 storage/models/base/<소유자--이름>/에 파일 그대로 두고(허깅페이스 캐시를 쓰지 않는다), 받은 커밋 ·
 층 수 · 숨은 크기 · 받는 가장 긴 입력 · 파일마다 크기를 dent.json에 적는다. dent.json이 있어야 받은 것으로 친다.
 시스템 모델(설정 › 시스템 모델의 임베딩 bge-m3)과는 파일을 같이 쓰지 않는다: 따로 받고 따로 지운다.
 
@@ -47,7 +47,7 @@ logger = logging.getLogger("dent.base_models")
 BASE_DIR_NAME = "base"
 MANIFEST_NAME = "dent.json"
 
-# 출처: 기본(kcbert-large, 판 고정) · 허깅페이스에서 이름을 적어 받음
+# 출처: 기본(모듈이 정한 기본 베이스 모델, 커밋 고정) · 허깅페이스에서 이름을 적어 받음
 SOURCE_DEFAULT = "default"
 SOURCE_HUB = "hub"
 
@@ -55,7 +55,7 @@ SOURCE_HUB = "hub"
 PHASE_PACKAGES = "packages"
 PHASE_DOWNLOADING = "downloading"
 
-# 저장소의 지금 판(기본 베이스 모델이 아니면 이 판을 받는다)
+# 저장소의 지금 커밋(기본 베이스 모델이 아니면 이 커밋을 받는다)
 LATEST_REVISION = "main"
 
 # 받기 작업의 종류(시스템 작업, 데이터셋 없음)
@@ -67,8 +67,9 @@ INFO_PATH = "/api/models/{name}/revision/{revision}"
 RESOLVE_PATH = "/{name}/resolve/{revision}/{file}"
 REQUEST_TIMEOUT_S = 60.0
 
-# 받을 파일: 설정 · 가중치(한 파일 또는 나눈 파일) · 토크나이저
+# 받을 파일: 설정 · 가중치(한 파일 또는 나눈 파일) · 토크나이저 · 풀링 설정(있으면, 검색 임베딩이 첫 토큰 · 평균을 가른다)
 CONFIG_FILE = "config.json"
+POOLING_FILE = "1_Pooling/config.json"
 WEIGHT_FILES = ("model.safetensors", "pytorch_model.bin")
 WEIGHT_INDEX_FILES = ("model.safetensors.index.json", "pytorch_model.bin.index.json")
 TOKENIZER_FILES = (
@@ -100,7 +101,7 @@ ENCODER_TYPES = (
 POSITION_OFFSET_TYPES = ("roberta", "xlm-roberta", "camembert")
 POSITION_OFFSET = 2
 
-# 기본 kcbert-large를 받기 전의 모양 · 가중치 크기(고정한 판의 config.json · model.safetensors): BERT large, 위치 임베딩 300
+# 기본 kcbert-large를 받기 전의 모양 · 가중치 크기(고정한 커밋의 config.json · model.safetensors): BERT large, 위치 임베딩 300
 DEFAULT_SHAPE = ("bert", 24, 1024, 300)
 DEFAULT_WEIGHT_BYTES = 1_341_943_454
 
@@ -137,7 +138,7 @@ class BaseModel:
     source: str
     # 파일 폴더. 기본 베이스 모델을 받지 않았으면 None
     folder: Path | None
-    # 받은 판(커밋)
+    # 받은 커밋
     revision: str
     # 가중치 파일 크기 합(바이트)
     weight_bytes: int
@@ -164,7 +165,7 @@ class RepoFile:
 
 @dataclass(frozen=True)
 class RepoPlan:
-    """받기 전에 본 저장소: 판 · 모양 · 받을 파일."""
+    """받기 전에 본 저장소: 커밋 · 모양 · 받을 파일."""
 
     name: str
     revision: str
@@ -177,6 +178,38 @@ class RepoPlan:
     @property
     def total_bytes(self) -> int:
         return sum(item.size for item in self.files)
+
+
+@dataclass(frozen=True)
+class DefaultBase:
+    """모듈이 고르는 기본 베이스 모델: 이름 · 고정한 커밋 · 받기 전의 모양 · 가중치 크기."""
+
+    name: str
+    revision: str
+    # (모델 종류, 층 수, 숨은 크기, 받는 가장 긴 입력)
+    shape: tuple[str, int, int, int]
+    weight_bytes: int
+
+
+# 문장 분류의 기본: 한국어 BERT large (사용자가 정함 2026-11-11)
+KCBERT_LARGE = DefaultBase(
+    name=training_service.BASE_MODEL_NAME,
+    revision=training_service.BASE_MODEL_REVISION,
+    shape=DEFAULT_SHAPE,
+    weight_bytes=DEFAULT_WEIGHT_BYTES,
+)
+
+# 검색 임베딩의 기본: bge-m3(XLM-R large, 위치 8194 − 2). 시스템 모델과 같은 커밋이지만 파일은 따로 받는다
+# (storage/models/base/BAAI--bge-m3, 시스템 모델은 storage/models/bge-m3).
+BGE_M3 = DefaultBase(
+    name="BAAI/bge-m3",
+    revision="5617a9f61b028005a4858fdac845db406aefb181",
+    shape=("xlm-roberta", 24, 1024, 8192),
+    weight_bytes=2_271_145_830,
+)
+
+# 커밋을 고정한 베이스 모델(나머지는 받을 때의 지금 커밋)
+PINNED_REVISIONS = {base.name: base.revision for base in (KCBERT_LARGE, BGE_M3)}
 
 
 # ---------- 목록 ----------
@@ -197,15 +230,15 @@ def shape_of(config: dict[str, Any]) -> tuple[str, int, int, int]:
     return model_type, layers, hidden, max(positions - offset, 0)
 
 
-def list_base_models(settings: Settings) -> list[BaseModel]:
-    """학습 베이스 모델들: 기본 베이스 모델이 먼저(받지 않았으면 folder None), 받은 모델은 이름 순."""
-    default_folder = base_folder(settings, training_service.BASE_MODEL_NAME)
-    models = [_from_manifest(default_folder, source=SOURCE_DEFAULT) or _default_missing()]
+def list_base_models(settings: Settings, *, default: DefaultBase = KCBERT_LARGE) -> list[BaseModel]:
+    """학습 베이스 모델들: 모듈의 기본 베이스 모델이 먼저(받지 않았으면 folder None), 받은 모델은 이름 순."""
+    default_folder = base_folder(settings, default.name)
+    models = [_from_manifest(default_folder, source=SOURCE_DEFAULT) or _default_missing(default)]
     root = settings.embedded_models_path / BASE_DIR_NAME
     if root.is_dir():
         for folder in sorted(root.iterdir()):
             model = _from_manifest(folder)
-            if model is not None and model.name != training_service.BASE_MODEL_NAME:
+            if model is not None and model.name != default.name:
                 models.append(model)
     return models
 
@@ -215,19 +248,20 @@ def downloaded_base_models(settings: Settings) -> list[BaseModel]:
     return [model for model in list_base_models(settings) if model.ready]
 
 
-def get_base_model(settings: Settings, name: str | None) -> BaseModel:
-    """이름의 베이스 모델(없으면 기본 베이스 모델). 모르는 이름이면 NotFoundError."""
-    wanted = name or training_service.BASE_MODEL_NAME
-    for model in list_base_models(settings):
+def get_base_model(
+    settings: Settings, name: str | None, *, default: DefaultBase = KCBERT_LARGE
+) -> BaseModel:
+    """이름의 베이스 모델(없으면 모듈의 기본 베이스 모델). 모르는 이름이면 NotFoundError."""
+    wanted = name or default.name
+    for model in list_base_models(settings, default=default):
         if model.name == wanted:
             return model
     raise NotFoundError(NOT_FOUND_MESSAGE)
 
 
 def revision_of(name: str) -> str:
-    """받을 판: 기본 베이스 모델은 고정한 커밋, 나머지는 저장소의 지금 판."""
-    is_default = name == training_service.BASE_MODEL_NAME
-    return training_service.BASE_MODEL_REVISION if is_default else LATEST_REVISION
+    """받을 커밋: 기본 베이스 모델(모듈마다)은 고정한 커밋, 나머지는 저장소의 지금 커밋."""
+    return PINNED_REVISIONS.get(name, LATEST_REVISION)
 
 
 def remove(settings: Settings, name: str) -> int:
@@ -243,14 +277,14 @@ def remove(settings: Settings, name: str) -> int:
     return freed
 
 
-def _default_missing() -> BaseModel:
-    model_type, layers, hidden, max_tokens = DEFAULT_SHAPE
+def _default_missing(default: DefaultBase) -> BaseModel:
+    model_type, layers, hidden, max_tokens = default.shape
     return BaseModel(
-        name=training_service.BASE_MODEL_NAME,
+        name=default.name,
         source=SOURCE_DEFAULT,
         folder=None,
-        revision=training_service.BASE_MODEL_REVISION,
-        weight_bytes=DEFAULT_WEIGHT_BYTES,
+        revision=default.revision,
+        weight_bytes=default.weight_bytes,
         model_type=model_type,
         layers=layers,
         hidden=hidden,
@@ -314,7 +348,7 @@ async def _get_json(client: httpx.AsyncClient, path: str) -> Any:
 
 
 async def inspect_repo(name: str, *, transport: httpx.AsyncBaseTransport | None = None) -> RepoPlan:
-    """받을 판(revision_of)의 파일. 없으면 NotFoundError, 인코더가 아니거나 파일이 모자라면 InvalidInputError."""
+    """받을 커밋(revision_of)의 파일. 없으면 NotFoundError, 인코더가 아니거나 파일이 모자라면 InvalidInputError."""
     tokenizers_service.check_model_name(name)
     async with _client(transport) as client:
         info = await _get_json(
@@ -342,6 +376,7 @@ async def inspect_repo(name: str, *, transport: httpx.AsyncBaseTransport | None 
     if not any(file in siblings for file in TOKENIZER_CORE_FILES):
         raise InvalidInputError(NO_TOKENIZER_MESSAGE)
     tokenizer = [siblings[file] for file in TOKENIZER_FILES if file in siblings]
+    pooling = [siblings[POOLING_FILE]] if POOLING_FILE in siblings else []
     plan = RepoPlan(
         name=name,
         revision=revision,
@@ -349,7 +384,7 @@ async def inspect_repo(name: str, *, transport: httpx.AsyncBaseTransport | None 
         layers=layers,
         hidden=hidden,
         max_tokens=max_tokens,
-        files=[siblings[CONFIG_FILE], *weights, *tokenizer],
+        files=[siblings[CONFIG_FILE], *weights, *tokenizer, *pooling],
     )
     if plan.total_bytes > MAX_TOTAL_BYTES:
         raise InvalidInputError(
@@ -554,7 +589,7 @@ async def _set_phase(job: Job, phase: str, *, total: int | None) -> None:
 
 
 async def run_download_job(job: Job, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
-    """받기 작업 하나: 저장소를 살피고(판 고정) → 없는 패키지를 설치하고 → 파일을 받는다.
+    """받기 작업 하나: 저장소를 살피고(커밋 고정) → 없는 패키지를 설치하고 → 파일을 받는다.
 
     실패하면 같은 문장으로 작업을 실패로, 종료하는 중이면 멈춤으로 끝낸다(다음 실행에 이어 받지 않는다).
     """

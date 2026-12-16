@@ -13,34 +13,51 @@ defineProps<{
 </script>
 
 <template>
-  <ol class="card flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" aria-label="단계">
-    <li v-for="(step, index) in steps" :key="step" class="flex items-center gap-2 text-ui">
-      <span v-if="index > 0" class="mr-1 h-px w-6 bg-border-strong" aria-hidden="true" />
-      <span
-        class="grid size-6 shrink-0 place-items-center rounded-full text-meta font-semibold"
-        :class="
-          index + 1 === current
-            ? 'bg-primary text-primary-foreground'
-            : index + 1 < current
-              ? 'bg-accent text-accent-foreground'
-              : 'bg-muted text-subtle-foreground ring-1 ring-border ring-inset'
-        "
-      >
-        <Check v-if="index + 1 < current" class="size-3.5" aria-label="끝남" />
-        <template v-else>{{ index + 1 }}</template>
-      </span>
-      <span
-        :class="
-          index + 1 === current
-            ? 'font-semibold text-foreground'
-            : index + 1 < current
-              ? 'text-foreground'
-              : 'text-subtle-foreground'
-        "
-        :aria-current="index + 1 === current ? 'step' : undefined"
-      >
-        {{ step }}
-      </span>
-    </li>
-  </ol>
+  <section class="card space-y-3 p-5">
+    <ol class="grid grid-cols-2 items-center gap-3 sm:grid-cols-4" aria-label="단계">
+      <li v-for="(step, index) in steps" :key="step" class="flex items-center gap-2 text-body">
+        <span
+          class="grid size-7 shrink-0 place-items-center rounded-full text-meta font-semibold"
+          :class="
+            index + 1 === current
+              ? 'bg-primary text-primary-foreground'
+              : index + 1 < current
+                ? 'bg-accent text-accent-foreground'
+                : 'bg-muted text-subtle-foreground ring-1 ring-border ring-inset'
+          "
+        >
+          <Check v-if="index + 1 < current" class="size-3.5" aria-label="끝남" />
+          <template v-else>{{ index + 1 }}</template>
+        </span>
+        <span
+          :class="
+            index + 1 === current
+              ? 'font-semibold text-foreground'
+              : index + 1 < current
+                ? 'text-foreground'
+                : 'text-subtle-foreground'
+          "
+          :aria-current="index + 1 === current ? 'step' : undefined"
+        >
+          {{ step }}
+        </span>
+      </li>
+    </ol>
+    <div class="h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+      <div
+        class="h-full rounded-full bg-primary transition-all"
+        :style="{ width: (current / steps.length) * 100 + '%' }"
+      />
+    </div>
+    <p class="text-ui text-muted-foreground" role="status">
+      {{
+        [
+          '파일을 선택하거나 예시로 시작하세요.',
+          '표의 첫 줄과 구분 방식이 올바른지 확인하세요.',
+          '파일의 열을 데이터 항목에 연결하세요.',
+          '가져오기 전에 내용과 건수를 확인하고, 실행한 뒤에는 진행 상황을 확인하세요.',
+        ][current - 1]
+      }}
+    </p>
+  </section>
 </template>

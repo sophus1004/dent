@@ -18,11 +18,11 @@ defineProps<{
 <template>
   <div class="space-y-3" :data-studio-empty-page="title">
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-2">
-      <b class="text-title font-semibold">{{ title }} 0</b>
+      <b class="text-title font-semibold">{{ title }}</b>
     </div>
     <section class="card grid place-items-center gap-2 px-6 py-12 text-center" :aria-label="title">
       <span class="grid size-10 place-items-center rounded-xl bg-muted text-muted-foreground"><component :is="icon" class="size-5" /></span>
-      <b class="text-body font-semibold">{{ title }} 없음</b>
+      <b class="text-body font-semibold">{{ title }} 기능은 준비 중입니다</b>
       <span class="text-ui text-muted-foreground">{{ note }}</span>
     </section>
   </div>

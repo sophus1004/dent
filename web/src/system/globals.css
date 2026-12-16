@@ -10,6 +10,7 @@
  */
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./detail.css";
 
 /* dark: 어두운 테마일 때 */
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
@@ -28,27 +29,27 @@
 :root {
   color-scheme: light;
   --radius: 0.625rem;
-  --background: #f6f6f8;
-  --foreground: #111118;
+  --background: #f8f9fc;
+  --foreground: #202333;
   --card: #ffffff;
   --card-foreground: #111118;
   --popover: #ffffff;
   --popover-foreground: #111118;
   --muted: #f2f2f5;
-  --muted-foreground: #5f5f6c;
+  --muted-foreground: #626b81;
   /* 더 옅은 글자: 0, —, 예정 같은 비어 있는 값 */
   --subtle-foreground: #8a8a97;
-  --border: #e5e5ea;
-  --border-strong: #d5d5dc;
+  --border: #e4e6ef;
+  --border-strong: #d8dbe9;
   --input: #d5d5dc;
   --ring: #7760f2;
-  --primary: #5b43df;
+  --primary: #6846e5;
   --primary-hover: #4f37d1;
   --primary-foreground: #ffffff;
   --secondary: #f2f2f5;
   --secondary-foreground: #111118;
-  --accent: #f0edfe;
-  --accent-foreground: #3d2aae;
+  --accent: #f1eefe;
+  --accent-foreground: #5938cc;
   --destructive: #d63a3a;
   /* 등급: 아이콘 색 · 글자 색(-ink) */
   --success: #1f9d55;
@@ -57,8 +58,8 @@
   --warning-ink: #93570a;
   --danger: #dc3b3b;
   --danger-ink: #b42525;
-  --sidebar: #f2f2f5;
-  --sidebar-accent: #e7e7ed;
+  --sidebar: #ffffff;
+  --sidebar-accent: #f4f3fc;
   /* 막대(진행률 · 분포)의 한 가지 색. 푸른 회색 */
   --chart-bar: #6b7894;
   /* 차트의 눈금선 · 축선 */
@@ -187,7 +188,7 @@
   background: var(--card);
   color: var(--card-foreground);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 14px;
   box-shadow: var(--shadow-card);
 }
 

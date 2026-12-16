@@ -132,7 +132,6 @@ GOLD_REVIEW_NAME = "갈린 판정 다시 보기"
 # 단계 줄의 까닭
 PLAN_WAIT_ANALYSIS = "분석 기다림"
 PLAN_NO_ANALYSIS = "분석 전"
-PLAN_NO_JUDGE = "채점기 판정 없음"
 
 # 흐름 단계: 1 시험지 · 2 채점
 STAGE_TITLES = {1: "시험지", 2: "채점"}

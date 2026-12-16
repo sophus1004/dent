@@ -28,9 +28,11 @@ from dent.modules.retrieval.schemas import ImportCreate, SettingsUpdate
 from dent.system import datasets as datasets_service
 from dent.system import imports as imports_service
 from dent.system import jobs, sources
+from dent.system import training as training_service
+from dent.system.config import get_settings as get_app_settings
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
 from dent.system.groups import Groups
-from dent.system.models import IMPORTING_STATUSES, Dataset, Import
+from dent.system.models import IMPORTING_STATUSES, Dataset, Import, Split
 
 # 이 모듈의 이름. 데이터셋 목록의 module, 작업 대기열의 module, API 주소, 테이블 앞머리가 모두 이 이름이다.
 MODULE_NAME = "retrieval"
@@ -67,6 +69,12 @@ IS_POSITIVE = Judgment.grade >= POSITIVE_MIN_GRADE
 IS_NEGATIVE = Judgment.grade < POSITIVE_MIN_GRADE
 
 
+def contains_pattern(text: str) -> str:
+    """LIKE · ILIKE로 글자 그대로 찾는 '%…%' 무늬. %, _, \\ 를 이스케이프한다(escape='\\')."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 @dataclass(frozen=True)
 class DatasetSummary:
     """데이터셋 한 건과 그 개수 요약. 목록의 한 줄이 된다."""
@@ -77,6 +85,9 @@ class DatasetSummary:
     # 휴지통 밖 질의 · 문서 수
     query_count: int
     document_count: int
+
+    # 분할 수
+    split_count: int
 
     # 판정 수 · 정답 · 오답 (휴지통 밖 질의 · 문서)
     judgment_count: int
@@ -127,7 +138,7 @@ async def get_dataset_detail(db: AsyncSession, *, dataset_id: int) -> DatasetDet
 
 
 async def delete_dataset(db: AsyncSession, *, dataset_id: int) -> None:
-    """데이터셋과 그 안의 질의 · 문서 · 판정 · 뜻 분석 · 가져오기 기록을 모두 지운다.
+    """데이터셋과 그 안의 질의 · 문서 · 판정 · 뜻 분석 · 가져오기 기록 · 학습한 버전(기록과 체크포인트)을 모두 지운다.
 
     없으면 NotFoundError, 가져오거나 뜻 분석을 만드는 중이면 ConflictError. 임베딩 캐시는 남긴다.
     """
@@ -144,6 +155,8 @@ async def delete_dataset(db: AsyncSession, *, dataset_id: int) -> None:
     # 질의 · 문서 · 판정 · 분석은 데이터셋을 참조하는 외래 키(CASCADE)로 함께 지워진다.
     await datasets_service.delete_dataset(db, dataset_id=dataset_id, module=MODULE_NAME)
     await db.commit()
+    # 체크포인트는 지우기를 확정한 뒤에 지운다. 도는 학습이 뒤늦게 쓴 것은 정리 작업이 치운다.
+    training_service.remove_dataset_models(get_app_settings(), dataset_id=dataset_id)
 
 
 # ---------- 설정 ----------
@@ -230,6 +243,8 @@ async def create_import(db: AsyncSession, *, data: ImportCreate) -> Import:
         raise InvalidInputError("기존 데이터셋 번호와 새 데이터셋 이름 가운데 하나만 주세요.")
     source_name, options = await sources.describe_source(db, data=data)
     options |= {"mapping": data.mapping.model_dump(mode="json")}
+    if data.split_plan is not None:
+        options |= {"split_plan": data.split_plan.model_dump(mode="json")}
 
     if data.dataset_id is not None:
         dataset = await get_dataset(db, dataset_id=data.dataset_id)
@@ -317,6 +332,17 @@ async def _summarize(db: AsyncSession, datasets: list[Dataset]) -> list[DatasetS
             )
         ).all()
     }
+    split_counts = dict(
+        (
+            await db.execute(
+                select(Split.dataset_id, func.count())
+                .where(Split.dataset_id.in_(dataset_ids))
+                .group_by(Split.dataset_id)
+            )
+        )
+        .tuples()
+        .all()
+    )
     summaries = []
     for dataset in datasets:
         queries, trashed_queries = query_counts.get(dataset.id, (0, 0))
@@ -327,6 +353,7 @@ async def _summarize(db: AsyncSession, datasets: list[Dataset]) -> list[DatasetS
                 dataset=dataset,
                 query_count=queries,
                 document_count=documents,
+                split_count=split_counts.get(dataset.id, 0),
                 judgment_count=judgments,
                 positive_count=positives,
                 negative_count=negatives,

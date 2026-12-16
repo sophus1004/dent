@@ -1,9 +1,9 @@
 <!--
   스튜디오의 틀: DENT와 따로 된 서비스(/studio/, 자기 탭). DENT 사이드바 · ⌘K 없이 자기 머리만 둔다.
-    머리  어두운 띠(DENT와 다른 서비스로 보이게): 스튜디오 표식 · DENT 스튜디오 · 길잡이(워크플로우 · 실행 기록 · 사람 확인 · 모델 · 키)
-          · 로드된 판(DENT와 같은 값) · LLM 연결 상태(누르면 DENT의 설정 › 시스템 모델을 새 탭으로) · DENT ↗(새 탭)
+    머리  작업 공간과 같은 메뉴: 스튜디오 표식 · DENT 스튜디오 · 길잡이(워크플로우 · 실행 기록 · 사람 확인 · 모델 · 키)
+          · 로드된 버전(DENT와 같은 값) · LLM 연결 상태(누르면 DENT의 설정 › 시스템 모델을 새 탭으로) · DENT ↗(새 탭)
     본문  고른 화면(RouterView)
-  모델 정보(판 · 점수 · 파일 · 로드됨)는 DENT와 같은 API에서 읽는다.
+  모델 정보(버전 · 점수 · 파일 · 로드됨)는 DENT와 같은 API에서 읽는다.
 -->
 <script setup lang="ts">
 import { ArrowUpRight } from '@lucide/vue'
@@ -38,38 +38,29 @@ onMounted(startLoadedPolling)
 <template>
   <div class="flex min-h-screen flex-col" data-studio>
     <header
-      class="sticky top-0 z-30 flex h-[52px] shrink-0 items-center gap-5 border-b border-(--studio-bar-border) bg-(--studio-bar) px-5 text-(--studio-bar-foreground)"
+      class="sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center gap-2 py-2 border-b border-(--studio-bar-border) bg-(--studio-bar) px-5 text-(--studio-bar-foreground)"
     >
-      <RouterLink :to="{ name: 'studio-flows' }" class="flex items-center gap-[7px] whitespace-nowrap" aria-label="DENT 스튜디오">
+      <RouterLink
+        :to="{ name: 'studio-flows' }"
+        class="flex items-center gap-[7px] whitespace-nowrap"
+        aria-label="DENT 스튜디오"
+      >
         <StudioLogo class="size-6" />
         <span class="text-meta font-bold tracking-[0.02em] text-(--studio-bar-muted)">DENT</span>
         <b class="text-[16px] font-extrabold tracking-[-0.02em]">스튜디오</b>
       </RouterLink>
-      <nav class="flex h-full min-w-0 gap-0.5 overflow-x-auto" aria-label="스튜디오">
-        <RouterLink
-          v-for="tab in TABS"
-          :key="tab.label"
-          :to="tab.to"
-          class="relative inline-flex h-full items-center px-2.5 text-body font-[550] whitespace-nowrap transition-colors"
-          :class="
-            activeTab === tab.label
-              ? 'text-(--studio-bar-foreground) after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-(--studio-bar-accent)'
-              : 'text-(--studio-bar-muted) hover:text-(--studio-bar-foreground)'
-          "
-          :aria-current="activeTab === tab.label ? 'page' : undefined"
-          :data-studio-tab="tab.label"
-        >
-          {{ tab.label }}
-        </RouterLink>
-      </nav>
-      <span class="ml-auto flex shrink-0 items-center gap-3.5">
+
+      <span class="ml-auto flex flex-wrap items-center gap-3.5">
         <RouterLink
           :to="{ name: 'studio-models' }"
           class="inline-flex items-center gap-1.5 text-meta whitespace-nowrap text-(--studio-bar-muted) hover:text-(--studio-bar-foreground)"
           data-studio-loaded
         >
-          <span class="size-1.5 rounded-full" :class="loadedCount ? 'bg-success' : 'ring-[1.5px] ring-(--studio-bar-muted) ring-inset'" />
-          로드된 판 {{ loadedCount }}<template v-if="loadedMemory"> · {{ fileSize(loadedMemory) }}</template>
+          <span
+            class="size-1.5 rounded-full"
+            :class="loadedCount ? 'bg-success' : 'ring-[1.5px] ring-(--studio-bar-muted) ring-inset'"
+          />
+          로드된 버전 {{ loadedCount }}<template v-if="loadedMemory"> · {{ fileSize(loadedMemory) }}</template>
         </RouterLink>
         <button
           v-if="checkedOnce"
@@ -78,7 +69,10 @@ onMounted(startLoadedPolling)
           data-studio-llm
           @click="openConnectionSettings()"
         >
-          <span class="size-1.5 rounded-full" :class="isLlmOn ? 'bg-success' : 'ring-[1.5px] ring-(--studio-bar-muted) ring-inset'" />
+          <span
+            class="size-1.5 rounded-full"
+            :class="isLlmOn ? 'bg-success' : 'ring-[1.5px] ring-(--studio-bar-muted) ring-inset'"
+          />
           LLM {{ isLlmOn ? '연결됨' : '미연결' }}<ArrowUpRight class="size-3" />
         </button>
         <a
@@ -93,6 +87,18 @@ onMounted(startLoadedPolling)
       </span>
     </header>
     <main class="@container mx-auto w-full max-w-[1400px] flex-1 px-6 py-5">
+      <h1 class="work-title mb-3">스튜디오</h1>
+      <nav class="work-tabs mb-5" aria-label="스튜디오">
+        <RouterLink
+          v-for="tab in TABS"
+          :key="tab.label"
+          :to="tab.to"
+          :aria-current="activeTab === tab.label ? 'page' : undefined"
+          :data-studio-tab="tab.label"
+        >
+          {{ tab.label }}
+        </RouterLink>
+      </nav>
       <RouterView />
     </main>
   </div>

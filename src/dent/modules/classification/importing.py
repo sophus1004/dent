@@ -8,8 +8,10 @@
 - 문장은 앞뒤 공백을 지운다. 비었으면 '빈 문장', TEXT_MAX_LENGTH보다 길면 '너무 긴 문장'.
   (건너뛴 줄은 줄 번호와 이유를 남긴다.)
 - 라벨이 비었으면(허깅페이스 라벨 번호 -1 포함) '라벨 없음'. 처음 보는 라벨은 새로 만든다.
-- 학습 · 평가 분할을 문장마다 정한다: 분할 열(고른 경우) · 허깅페이스 분할 이름(train · test …, 검증은 평가)을 먼저 쓰고,
-  없거나 모르는 값이면 같은 묶음에 먼저 든 문장의 쪽, 그것도 없으면 규칙(글 해시의 해시 몫, splitting)으로 나눈다.
+- 분할을 문장마다 정한다(가져오기의 분할 계획, system/splits.PlanResolver): 원본 분할(분할 열 · 허깅페이스 분할 이름)은
+  이름 그대로 분할이 된다(계획에서 넣을 분할 이름을 고칠 수 있음). 기존 분할 하나 · 새 분할 하나로도 넣는다.
+  이미 있던 문장과 같은 묶음이면 그 문장의 분할을 따른다(누수 막음, 끌 수 있음). 원본 분할이 없는 줄은 같은 묶음에
+  먼저 든 문장의 분할, 그것도 없으면 규칙(글 해시의 해시 몫, splitting)으로 나눈다.
 - 문장·라벨 말고 남는 열은 extra에 담는다.
 - 같은 문장이 또 나와도 건너뛰지 않는다. 중복은 진단이 찾아 보여 준다.
 """
@@ -31,8 +33,7 @@ from dent.system import jobs, sources, splits, tables
 from dent.system.db import get_engine
 from dent.system.exceptions import InvalidInputError
 from dent.system.models import Import
-from dent.system.schemas import CellValue
-from dent.system.splits import Split
+from dent.system.schemas import CellValue, SplitPlanCreate
 from dent.system.text import make_text_hash
 
 # 한 번에 넣는 줄 수. 묶음마다 커밋하고 진행률을 적는다.
@@ -66,8 +67,8 @@ class ParsedRow:
     # 남는 열들
     extra: dict[str, CellValue]
 
-    # 원본의 분할(분할 열 · 허깅페이스 분할 이름). 모르면 None(규칙으로 나눈다)
-    split: Split | None = None
+    # 원본의 분할 값(분할 열 · 허깅페이스 분할 이름). 없으면 None(같은 묶음 · 규칙으로 나눈다)
+    split_value: str | None = None
 
 
 async def run_import(
@@ -89,6 +90,14 @@ async def run_import(
 
     options = import_row.options
     mapping = FieldMappingCreate.model_validate(options["mapping"])
+    raw_plan = options.get("split_plan")
+    resolver = splits.PlanResolver(
+        SplitPlanCreate.model_validate(raw_plan) if raw_plan else None,
+        dataset_id=dataset_id,
+        note_of=lambda value: (
+            f"원본 칸 {mapping.split}" if mapping.split else f"허깅페이스 {value}"
+        ),
+    )
     async with sources.open_source(db, import_row, transport=transport) as source:
         _check_mapping(mapping, source.columns)
         import_row.rows_total = source.total_rows
@@ -101,11 +110,13 @@ async def run_import(
                 batch=batch,
                 mapping=mapping,
                 label_ids=label_ids,
+                resolver=resolver,
             )
             done += len(batch)
             await jobs.set_progress(db, job_id=job_id, done=done, total=source.total_rows)
             await db.commit()
 
+    await splitting.log_import(db, dataset_id=dataset_id, import_id=import_id, title="가져오기")
     await imports_service.finish_import(db, import_row, job_id=job_id)
     await db.commit()
     return import_row
@@ -149,12 +160,8 @@ def parse_row(row: sources.SourceRow, *, mapping: FieldMappingCreate) -> ParsedR
     used_columns = {mapping.text, mapping.label, mapping.split}
     extra = {name: value for name, value in row.values.items() if name not in used_columns}
     original = row.values.get(mapping.split) if mapping.split else row.split_name
-    return ParsedRow(
-        text=text,
-        label=label,
-        extra=extra,
-        split=splits.split_from_original(original),
-    )
+    split_value = None if original is None else str(original).strip() or None
+    return ParsedRow(text=text, label=label, extra=extra, split_value=split_value)
 
 
 # ---------- 안에서만 쓰는 함수 ----------
@@ -177,6 +184,7 @@ async def _insert_batch(
     batch: tuple[sources.SourceRow, ...],
     mapping: FieldMappingCreate,
     label_ids: dict[str, int],
+    resolver: splits.PlanResolver,
 ) -> None:
     """한 묶음을 문장으로 넣고 가져오기 기록의 수를 늘린다. 커밋은 부른 쪽이 한다."""
     parsed_rows: list[ParsedRow] = []
@@ -196,15 +204,32 @@ async def _insert_batch(
     )
     if parsed_rows:
         hashes = [make_text_hash(parsed.text) for parsed in parsed_rows]
-        # 원본에 분할이 없는 줄은 같은 묶음에 먼저 든 문장의 쪽, 없으면 규칙(열쇠의 해시 몫)으로 나눈다.
-        planned = await splitting.splits_for_new(
+        planned = [await resolver.split_for(db, parsed.split_value) for parsed in parsed_rows]
+        # 원본 분할이 없는 줄은 같은 묶음에 먼저 든 문장의 분할, 없으면 규칙(열쇠의 해시 몫)으로 나눈다.
+        ruled = await splitting.splits_for_new(
             db,
             dataset_id=import_row.dataset_id,
             text_hashes=[
                 text_hash
-                for parsed, text_hash in zip(parsed_rows, hashes, strict=True)
-                if parsed.split is None
+                for split_id, text_hash in zip(planned, hashes, strict=True)
+                if split_id is None
             ],
+        )
+        # 원본 분할이 있어도 전에 있던 문장과 같은 묶음이면 그 분할을 따른다(이 가져오기 안의 원본 분할은 그대로).
+        followed = (
+            await splitting.splits_for_new(
+                db,
+                dataset_id=import_row.dataset_id,
+                text_hashes=[
+                    text_hash
+                    for split_id, text_hash in zip(planned, hashes, strict=True)
+                    if split_id is not None
+                ],
+                exclude_import_id=import_row.id,
+                rule=False,
+            )
+            if resolver.follow_groups
+            else {}
         )
         await db.execute(
             insert(Record),
@@ -215,10 +240,10 @@ async def _insert_batch(
                     "label_id": label_ids[parsed.label],
                     "text": parsed.text,
                     "text_hash": text_hash,
-                    "split": (parsed.split or planned[text_hash]).value,
+                    "split_id": followed.get(text_hash) or split_id or ruled[text_hash],
                     "extra": parsed.extra,
                 }
-                for parsed, text_hash in zip(parsed_rows, hashes, strict=True)
+                for parsed, text_hash, split_id in zip(parsed_rows, hashes, planned, strict=True)
             ],
         )
 

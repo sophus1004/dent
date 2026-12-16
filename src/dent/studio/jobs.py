@@ -1,6 +1,6 @@
-"""스튜디오가 작업 실행기에 맡기는 일: 워크플로우 짜기(("studio", "build"), 판 하나).
+"""스튜디오가 작업 실행기에 맡기는 일: 워크플로우 짜기(("studio", "build"), 버전 하나).
 
-처리 함수는 자기 세션을 열고, 실패하면 판과 작업을 같은 한국어 문장으로 실패로 둔다.
+처리 함수는 자기 세션을 열고, 실패하면 버전과 작업을 같은 한국어 문장으로 실패로 둔다.
 """
 
 from datetime import UTC, datetime
@@ -25,7 +25,7 @@ async def run_build_job(
     llm_transport: httpx.AsyncBaseTransport | None = None,
     model_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
-    """판 하나를 짠다. 실패하면 판과 작업을 같은 문장으로 실패로 끝낸다."""
+    """버전 하나를 짠다. 실패하면 버전과 작업을 같은 문장으로 실패로 끝낸다."""
     version_id = int(job.params["version_id"])
     async with get_sessionmaker()() as db:
         version = await db.get(FlowVersion, version_id)
@@ -50,7 +50,7 @@ async def run_build_job(
 
 
 async def fail_build_job(job: Job) -> None:
-    """너무 여러 번 끊긴 짜기: 판을 실패로 둔다."""
+    """너무 여러 번 끊긴 짜기: 버전을 실패로 둔다."""
     async with get_sessionmaker()() as db:
         version = await db.get(FlowVersion, int(job.params["version_id"]))
         if version is not None and version.status == FlowVersionStatus.BUILDING:
@@ -61,7 +61,7 @@ async def fail_build_job(job: Job) -> None:
 
 
 async def _fail(db: AsyncSession, *, version_id: int, job: Job, message: str) -> None:
-    """판과 작업을 같은 문장으로 실패로 둔다."""
+    """버전과 작업을 같은 문장으로 실패로 둔다."""
     version = await db.get(FlowVersion, version_id)
     if version is not None:
         version.status = FlowVersionStatus.FAILED.value

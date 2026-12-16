@@ -29,6 +29,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getImport } from '@/system/api'
 import { dateTimeText, fmt, showValue } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
+import SplitMove from '@/system/splits/SplitMove.vue'
+import { splitsChanged } from '@/system/splits/words'
+import { useSplitList } from '@/system/splits/useSplitList'
 import type { ImportRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
@@ -45,9 +48,10 @@ import {
   bulkUpdateRecords,
   listNearDuplicates,
   listRecords,
+  splitApi,
   updateRecord,
 } from '@/modules/classification/api'
-import { EXCLUDE_REASON_NAMES, SPLIT_NAMES } from '@/modules/classification/data/filters'
+import { EXCLUDE_REASON_NAMES } from '@/modules/classification/data/filters'
 import RecordMarks from '@/modules/classification/data/RecordMarks.vue'
 import RecordStatusIcon from '@/modules/classification/data/RecordStatusIcon.vue'
 import LabelChip from '@/modules/classification/LabelChip.vue'
@@ -188,16 +192,20 @@ async function loadSameText(recordId: number): Promise<void> {
 // 분할을 옮기는 중인지 · 실패 까닭
 const splitting = ref(false)
 const splitError = ref<string | null>(null)
+const splitList = useSplitList(
+  splitApi,
+  computed(() => props.datasetId),
+)
 
-/** 이 문장을 그 묶음(같은 글 · 근접 중복)째 학습 ↔ 평가로 옮긴다. */
-async function moveSplit(): Promise<void> {
+/** 이 문장을 그 묶음(같은 글 · 근접 중복)째 고른 분할로 옮긴다. */
+async function moveSplit(splitId: number): Promise<void> {
   const record = props.record
   if (!record || splitting.value) return
   splitting.value = true
   splitError.value = null
   try {
-    const action = record.split === 'eval' ? 'to_train' : 'to_eval'
-    await bulkUpdateRecords(props.datasetId, { record_ids: [record.id], action })
+    await bulkUpdateRecords(props.datasetId, { record_ids: [record.id], action: 'move_split', split_id: splitId })
+    splitsChanged(props.datasetId)
     emit('changed', record.id)
   } catch (error) {
     splitError.value = errorMessage(error)
@@ -308,16 +316,14 @@ async function loadSource(importId: number | null): Promise<void> {
         </dd>
         <dt class="text-muted-foreground">분할</dt>
         <dd class="flex flex-wrap items-center gap-2" data-record-split>
-          <span class="font-[550]">{{ SPLIT_NAMES[record.split] }}</span>
-          <Button
-            variant="outline"
-            size="xs"
-            :disabled="splitting || record.is_trashed"
-            data-action="move-split"
-            @click="moveSplit"
-          >
-            <LoaderCircle v-if="splitting" class="animate-spin" />{{ record.split === 'eval' ? '학습으로' : '평가로' }}
-          </Button>
+          <SplitMove
+            :splits="splitList.splits.value"
+            :split-id="record.split_id"
+            :split-name="record.split_name"
+            :disabled="record.is_trashed"
+            :busy="splitting"
+            @move="moveSplit"
+          />
           <span v-if="splitError" class="text-meta text-danger-ink">{{ splitError }}</span>
         </dd>
         <dt class="text-muted-foreground">표시</dt>

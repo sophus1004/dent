@@ -80,6 +80,12 @@ async def test_install_reading_shows_query_problems(client, db_session):
     assert checks["short_long"].view_count == answers["short_long"]
     assert checks["easy_pair"].view_count == answers["easy_pair"]
     assert checks["long"].view_count == answers["long"]
+    # 원본 분할 열(train · validation · test)로 질의를 나눈다. 같은 지문의 질문이 양쪽에 든 것은 분할 누수다.
+    split = overview["split"]
+    assert split["unassigned"] == 0
+    assert split["splits"] == 3
+    assert split["leak_groups"] > 0
+    assert checks["split_leak"].grade == "warn"
 
 
 async def test_install_triplets_shows_negative_problems(client, db_session):
@@ -99,6 +105,10 @@ async def test_install_triplets_shows_negative_problems(client, db_session):
     assert finished.rows_skipped == answers["skipped"]
     assert checks["conflict"].view_count == answers["conflict"]
     assert checks["no_negative"].view_count == answers["no_negative"]
+    # 분할 열이 없어 묶음 열쇠의 규칙(test 15%)으로 train · test에 나눈다
+    split = overview["split"]
+    assert split["unassigned"] == 0
+    assert split["splits"] == 2
 
 
 async def test_install_company_shows_long_rules_and_repeated_signature(client, db_session):

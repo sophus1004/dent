@@ -72,7 +72,7 @@ onBeforeUnmount(() => {
       <div
         class="grid grid-cols-[minmax(0,1.4fr)_120px_minmax(0,1.2fr)_48px_88px_16px] items-center gap-3 border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] py-2 text-meta font-semibold text-muted-foreground"
       >
-        <span>이름</span><span>상태</span><span>분류 판</span><span class="text-right">판</span><span class="text-right">바뀐 때</span><span />
+        <span>이름</span><span>상태</span><span>분류 버전</span><span class="text-right">버전</span><span class="text-right">바뀐 때</span><span />
       </div>
       <div v-if="error" class="px-[18px] py-4 text-ui text-danger-ink">{{ error }}</div>
       <div v-else-if="!flows" class="grid gap-2 px-[18px] py-3">

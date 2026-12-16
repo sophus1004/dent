@@ -41,7 +41,7 @@ export function createStudioRouter(): Router {
   return createRouter({
     history: createWebHashHistory(),
     routes,
-    // 다른 화면으로 가면 맨 위부터 보여 준다. 같은 화면에서 주소 뒤 ?만 바뀌면(판 고르기) 그대로 둔다.
+    // 다른 화면으로 가면 맨 위부터 보여 준다. 같은 화면에서 주소 뒤 ?만 바뀌면(버전 고르기) 그대로 둔다.
     scrollBehavior: (to, from, savedPosition) => {
       if (savedPosition) return savedPosition
       return to.path === from.path ? false : { top: 0 }

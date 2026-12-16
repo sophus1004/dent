@@ -1,9 +1,9 @@
 <!--
-  고른 판이 틀린 것 세 칸 (학습 모드 · 진행 탭): 누가 고칠지로 나눈다.
+  고른 버전이 틀린 것 세 칸 (학습 모드 · 진행 탭): 누가 고칠지로 나눈다.
     데이터 탓  라벨이 틀린 듯(모델 ≥ 0.9 · 판정 모델 같음) → 데이터 도우미가 라벨을 고친다
     모델 탓    라벨은 맞음 · 모델이 틀림 → 다음 학습이 어려운 예로 배운다
     애매       모델 · 판정 모델이 엇갈림 → 사람 확인
-  칸마다 수 · 확신이 큰 보기 한 문장(지금 라벨 → 모델) · 그 칸만 보기(틀린 것 탭, 쓰는 모델이면 데이터 탭의 거르기).
+  칸마다 수 · 확신이 큰 보기 한 문장(지금 라벨 → 모델) · 그 칸만 보기(버전 페이지, 가장 좋은 버전이면 데이터 탭의 거르기).
   아래 줄: 모자란 라벨(교차 검증 예측 재현율 낮음 · 문장 적음).
 -->
 <script setup lang="ts">
@@ -19,6 +19,8 @@ import type { ModelBucket, TrainedModelDetailRead } from '@/modules/classificati
 const props = defineProps<{
   datasetId: number
   model: TrainedModelDetailRead
+  // 가장 좋은 버전인지(데이터 탭의 '모델' 거르기가 이 버전의 칸을 쓴다)
+  isBest: boolean
 }>()
 
 const ICONS: Record<ModelBucket, typeof Tag> = { data: Tag, model: Brain, unsure: CircleHelp }
@@ -28,13 +30,13 @@ const counts = computed(() => props.model.metrics.counts ?? { data: 0, model: 0,
 const total = computed(() => counts.value.data + counts.value.model + counts.value.unsure)
 
 function routeOf(bucket: ModelBucket) {
-  if (props.model.is_used) {
+  if (props.isBest) {
     return { name: 'classification-data', params: { datasetId: props.datasetId }, query: { model: bucket } }
   }
   return {
-    name: 'classification-models-wrong',
-    params: { datasetId: props.datasetId },
-    query: { model: String(props.model.number), bucket },
+    name: 'classification-model',
+    params: { datasetId: props.datasetId, number: props.model.number },
+    query: { set: 'cv', result: 'wrong', bucket },
   }
 }
 </script>

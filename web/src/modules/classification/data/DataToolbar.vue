@@ -1,5 +1,5 @@
 <!--
-  데이터 탭의 거르기 줄: 문장 검색 · 문제 · 라벨 · 상태 · 모델(쓰는 모델이 있을 때, 그 모델이 틀린 칸) · 분할(학습 · 평가) · [조건 지우기].
+  데이터 탭의 거르기 줄: 문장 검색 · 문제 · 라벨 · 상태 · 모델(가장 좋은 버전이 있을 때, 그 버전이 틀린 칸) · 분할(학습 · 평가) · [조건 지우기].
   검색은 치는 동안 기다렸다가(0.3초) 바꾸고, Esc로 지운다. / 글쇠로 검색 칸에 들어간다(부모가 focusSearch를 부른다).
   값은 부모가 주소에서 읽어 filters로 넘기고, 바꿀 때는 change로 바꿀 칸만 알린다. 이 부품은 주소를 모른다.
 -->
@@ -21,6 +21,8 @@ import { watchDebounced } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 
 import { fmt } from '@/system/format'
+import { splitFilterName } from '@/system/splits/words'
+import { useSplitList } from '@/system/splits/useSplitList'
 import { Button } from '@/system/ui/button'
 import { DropdownMenuItem, DropdownMenuLabel } from '@/system/ui/dropdown-menu'
 
@@ -31,26 +33,31 @@ import {
   NO_FILTERS,
   PROBLEM_NAMES,
   PROBLEMS,
-  SPLIT_NAMES,
-  SPLITS,
   STATUS_NAMES,
   STATUSES,
   type DataFilters,
 } from '@/modules/classification/data/filters'
 import FilterToken from '@/system/data/FilterToken.vue'
+import { splitApi } from '@/modules/classification/api'
 import type { DatasetRead, RecordProblem, RecordStatus } from '@/modules/classification/types'
 
 const props = defineProps<{
   filters: DataFilters
   // 라벨 목록과 건수
   dataset: DatasetRead
-  // 쓰는 모델 번호. 있으면 '모델' 거르기를 보인다(없으면 그 거르기가 걸려 있을 때만).
+  // 가장 좋은 버전 번호. 있으면 '모델' 거르기를 보인다(없으면 그 거르기가 걸려 있을 때만).
   modelNumber?: number | null
 }>()
 
 const emit = defineEmits<{
   change: [patch: Partial<DataFilters>]
 }>()
+
+// 분할 거르기의 고를 것 (분할 탭에서 바꾸면 다시 읽는다)
+const splitList = useSplitList(
+  splitApi,
+  computed(() => props.dataset.id),
+)
 
 // 검색어를 치고 나서 목록을 바꾸기까지 기다리는 시간(밀리초). 칠 때마다 요청하지 않게 한다.
 const SEARCH_DELAY_MS = 300
@@ -224,7 +231,7 @@ defineExpose({ focusSearch })
       :value="filters.modelBucket ? `${modelNumber ? `#${modelNumber} · ` : ''}${MODEL_BUCKET_NAMES[filters.modelBucket]}` : null"
       @clear="emit('change', { modelBucket: null })"
     >
-      <DropdownMenuLabel>쓰는 모델{{ modelNumber ? ` #${modelNumber}` : '' }}이 틀린 것</DropdownMenuLabel>
+      <DropdownMenuLabel>가장 좋은{{ modelNumber ? ` #${modelNumber}` : ' 버전' }}이 틀린 것</DropdownMenuLabel>
       <DropdownMenuItem v-for="bucket in MODEL_BUCKETS" :key="bucket" @select="emit('change', { modelBucket: bucket })">
         <span class="grid size-4 place-items-center"><Check v-if="filters.modelBucket === bucket" class="size-4" /></span>
         <GraduationCap class="text-muted-foreground" />{{ MODEL_BUCKET_NAMES[bucket] }}
@@ -233,13 +240,23 @@ defineExpose({ focusSearch })
 
     <FilterToken
       name="분할"
-      :value="filters.split ? SPLIT_NAMES[filters.split] : null"
+      :value="filters.split ? splitFilterName(filters.split, splitList.byId.value) : null"
       @clear="emit('change', { split: null })"
     >
       <DropdownMenuLabel>분할</DropdownMenuLabel>
-      <DropdownMenuItem v-for="split in SPLITS" :key="split" @select="emit('change', { split })">
-        <span class="grid size-4 place-items-center"><Check v-if="filters.split === split" class="size-4" /></span>
-        {{ SPLIT_NAMES[split] }}
+      <DropdownMenuItem
+        v-for="split in splitList.splits.value"
+        :key="split.id"
+        @select="emit('change', { split: String(split.id) })"
+      >
+        <span class="grid size-4 place-items-center"><Check v-if="filters.split === String(split.id)" class="size-4" /></span>
+        <span class="font-mono">{{ split.name }}</span>
+        <span class="ml-auto text-meta text-muted-foreground">{{ fmt(split.count) }}</span>
+      </DropdownMenuItem>
+      <DropdownMenuItem v-if="splitList.unassigned.value" @select="emit('change', { split: 'none' })">
+        <span class="grid size-4 place-items-center"><Check v-if="filters.split === 'none'" class="size-4" /></span>
+        분할 없음
+        <span class="ml-auto text-meta text-muted-foreground">{{ fmt(splitList.unassigned.value) }}</span>
       </DropdownMenuItem>
     </FilterToken>
 

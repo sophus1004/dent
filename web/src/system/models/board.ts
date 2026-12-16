@@ -1,8 +1,8 @@
-// 리더보드(데이터셋 화면, 분류는 모델 모드의 판 탭): 같은 데이터(지문)로 학습한 판들을 지표 순서대로 한 줄씩 세운다.
-// 판정이나 베이스 모델로 묶지 않는다. 다 학습하지 못한 판(실패 · 멈춤 · 학습 중)은 순위 없이 맨 아래.
-// 지문이 없는 판(지문을 적기 전에 끝난 판)은 그보다 먼저 만든 가장 가까운 판의 데이터로 둔다.
+// 리더보드(데이터셋 화면, 분류는 모델 모드의 버전 탭): 같은 데이터(지문)로 학습한 버전들을 지표 순서대로 한 줄씩 세운다.
+// 판정이나 베이스 모델로 묶지 않는다. 다 학습하지 못한 버전(실패 · 멈춤 · 학습 중)은 순위 없이 맨 아래.
+// 지문이 없는 버전(지문을 적기 전에 끝난 버전)은 그보다 먼저 만든 가장 가까운 버전의 데이터로 둔다.
 import { rateText } from '@/system/format'
-import type { GraphRead, GraphVersionRead } from '@/system/types'
+import type { GraphVersionRead } from '@/system/types'
 
 export type SortDir = 'desc' | 'asc'
 
@@ -12,20 +12,12 @@ export interface BoardSort {
   dir: SortDir
 }
 
-export interface DatasetChoice {
-  id: number
-  name: string
-  versions: number
-  // 가장 최근 판의 때(ms)
-  latest: number
-}
-
 export interface DataGroup {
   // 데이터 지문(모르면 'none')
   key: string
-  // 판들, 만든 차례대로
+  // 버전들, 만든 차례대로
   versions: GraphVersionRead[]
-  // 첫 판 · 마지막 판의 때(ms)
+  // 첫 버전 · 마지막 버전의 때(ms)
   first: number
   last: number
   // 가장 좋은 점수(모듈의 주 지표)
@@ -36,20 +28,20 @@ export interface BoardRow {
   version: GraphVersionRead
   // 순위(같은 값은 같은 순위). 다 학습하지 못했으면 null
   rank: number | null
-  // 접어서 이 줄에 넣은 이어 학습 판들
+  // 접어서 이 줄에 넣은 이어 학습 버전들
   folded: GraphVersionRead[]
 }
 
 export interface SettingPart {
   text: string
-  // 자동과 다른 값(이어 학습이면 부모 판과 다른 값)
+  // 자동과 다른 값(이어 학습이면 부모 버전과 다른 값)
   strong: boolean
 }
 
 // 지문을 모르는 데이터 묶음의 열쇠
 const UNKNOWN_KEY = 'none'
 
-// 모듈이 지표를 적지 않았을 때의 열(판 점수 하나)
+// 모듈이 지표를 적지 않았을 때의 열(버전 점수 하나)
 const SCORE_COLUMN = 'Score'
 
 // 둘째 줄에 적는 설정: 열쇠 · 이름
@@ -57,25 +49,17 @@ const SETTING_NAMES: [string, string][] = [
   ['lr', '학습률'],
   ['epochs', '에폭'],
   ['batch', '배치'],
+  ['negatives', '오답'],
 ]
+
+// 주 지표가 버전 점수와 같은지 볼 때 허용하는 차(지표는 소수 넷째 자리까지 적는다)
+const SCORE_TOLERANCE = 1e-6
 
 function timeOf(version: GraphVersionRead): number {
   return Date.parse(version.created_at)
 }
 
-/** 판이 있는 데이터셋들, 가장 최근에 학습한 것부터. */
-export function datasetChoices(data: GraphRead): DatasetChoice[] {
-  const map = new Map<number, DatasetChoice>()
-  for (const version of data.versions) {
-    const item = map.get(version.dataset_id) ?? { id: version.dataset_id, name: version.dataset_name, versions: 0, latest: 0 }
-    item.versions += 1
-    item.latest = Math.max(item.latest, timeOf(version))
-    map.set(version.dataset_id, item)
-  }
-  return [...map.values()].sort((a, b) => b.latest - a.latest || a.name.localeCompare(b.name))
-}
-
-/** 데이터셋 하나의 판을 데이터 지문으로 묶는다. 가장 최근 묶음부터. */
+/** 데이터셋 하나의 버전을 데이터 지문으로 묶는다. 가장 최근 묶음부터. */
 export function dataGroups(versions: GraphVersionRead[]): DataGroup[] {
   const ordered = [...versions].sort((a, b) => timeOf(a) - timeOf(b) || a.number - b.number)
   const groups = new Map<string, GraphVersionRead[]>()
@@ -99,7 +83,7 @@ export function dataGroups(versions: GraphVersionRead[]): DataGroup[] {
     .sort((a, b) => b.last - a.last)
 }
 
-/** 열 이름들: 지표가 있는 판에서 처음 나온 차례대로. 지표가 없으면 판 점수 하나. */
+/** 열 이름들: 지표가 있는 버전에서 처음 나온 차례대로. 지표가 없으면 버전 점수 하나. */
 export function boardColumns(versions: GraphVersionRead[]): string[] {
   const names: string[] = []
   for (const version of versions) {
@@ -108,18 +92,33 @@ export function boardColumns(versions: GraphVersionRead[]): string[] {
   return names.length ? names : [SCORE_COLUMN]
 }
 
-/** 판 하나의 지표 값. 없으면 null. */
+/** 버전 하나의 지표 값. 없으면 null. */
 export function valueOf(version: GraphVersionRead, column: string): number | null {
   if (column === SCORE_COLUMN) return version.score
   return version.board.find((item) => item.name === column)?.value ?? null
 }
 
-/** 기본 정렬: 마지막 열(모듈의 주 지표, 분류는 F1) 큰 것부터. */
-export function defaultSort(columns: string[]): BoardSort {
-  return { column: columns[columns.length - 1] ?? '', dir: 'desc' }
+/** 주 지표 열: 버전 점수(모듈의 주 지표: 분류 F1 · 검색 nDCG@10)와 값이 같은 열. 가를 수 없으면 마지막 열. */
+export function mainColumn(versions: GraphVersionRead[]): string {
+  const columns = boardColumns(versions)
+  const scored = versions.filter((version) => version.status === 'done' && version.score !== null)
+  const matched = columns.find(
+    (column) =>
+      scored.length > 0 &&
+      scored.every((version) => {
+        const value = valueOf(version, column)
+        return value !== null && Math.abs(value - (version.score as number)) < SCORE_TOLERANCE
+      }),
+  )
+  return matched ?? columns[columns.length - 1] ?? ''
 }
 
-/** 리더보드 줄: 정렬한 지표 순서대로, 순위가 없는 판은 맨 아래(새것부터). fold면 이어 학습 판을 부모 줄에 접는다. */
+/** 기본 정렬: 주 지표 큰 것부터. */
+export function defaultSort(versions: GraphVersionRead[]): BoardSort {
+  return { column: mainColumn(versions), dir: 'desc' }
+}
+
+/** 리더보드 줄: 정렬한 지표 순서대로, 순위가 없는 버전은 맨 아래(새것부터). fold면 이어 학습 버전을 부모 줄에 접는다. */
 export function boardRows(group: DataGroup, sort: BoardSort, fold: boolean): BoardRow[] {
   const inGroup = new Map(group.versions.map((version) => [version.id, version]))
   // 접을 때는 같은 데이터 안의 가장 위 조상 줄에 넣는다
@@ -160,7 +159,7 @@ function settingValue(key: string, value: unknown): string {
   return key === 'lr' ? rateText(value) : String(value)
 }
 
-/** 둘째 줄의 설정 값들. 진하게: 이어 학습이면 부모 판과 다른 값, 처음부터면 사람이 직접 정한 값(자동과 다름). */
+/** 둘째 줄의 설정 값들. 진하게: 이어 학습이면 부모 버전과 다른 값, 처음부터면 사람이 직접 정한 값(자동과 다름). */
 export function settingParts(version: GraphVersionRead, parent: GraphVersionRead | null): SettingPart[] {
   const manual = Array.isArray(version.settings.manual) ? (version.settings.manual as unknown[]) : []
   return SETTING_NAMES.filter(([key]) => key in version.settings).map(([key, name]) => ({
@@ -169,7 +168,7 @@ export function settingParts(version: GraphVersionRead, parent: GraphVersionRead
   }))
 }
 
-/** 모든 판이 같은 설정 한 줄: '최대 길이 48토큰 · 5폴드' (판마다 다른 칸은 뺀다). */
+/** 모든 버전이 같은 설정 한 줄: '최대 길이 48토큰 · 5폴드' (버전마다 다른 칸은 뺀다). */
 export function commonSettings(versions: GraphVersionRead[]): string {
   const same = (key: string): number | null => {
     const values = new Set(versions.map((version) => version.settings[key]))
@@ -178,7 +177,10 @@ export function commonSettings(versions: GraphVersionRead[]): string {
   }
   const parts: string[] = []
   const maxLen = same('max_len')
-  if (maxLen !== null) parts.push(`최대 길이 ${maxLen}토큰`)
+  const docLen = same('doc_max_len')
+  // 검색 임베딩은 질의 · 문서 길이가 따로다(max_len은 질의)
+  if (docLen !== null) parts.push(`질의 ${maxLen ?? '—'} · 문서 ${docLen}토큰`)
+  else if (maxLen !== null) parts.push(`최대 길이 ${maxLen}토큰`)
   const folds = same('folds')
   if (folds !== null) parts.push(`K-Fold ${folds}폴드`)
   return parts.join(' · ')
@@ -189,7 +191,7 @@ export function shortBase(name: string): string {
   return name.split('/').pop() ?? name
 }
 
-/** 다시 만들 때 드는 시간(초): 이어 학습이면 부모 판까지 더한다. 하나라도 모르면 null. */
+/** 다시 만들 때 드는 시간(초): 이어 학습이면 부모 버전까지 더한다. 하나라도 모르면 null. */
 export function totalSeconds(version: GraphVersionRead, byId: Map<number, GraphVersionRead>): number | null {
   let sum = 0
   let current: GraphVersionRead | undefined = version
@@ -209,16 +211,16 @@ function fasterFirst(a: GraphVersionRead, b: GraphVersionRead, byId: Map<number,
   return left - right || a.number - b.number
 }
 
-/** 1위: 주 지표(기본 정렬 열)가 가장 큰 다 학습한 판. 같으면 빠른 판. */
+/** 1위: 주 지표(기본 정렬 열)가 가장 큰 다 학습한 버전. 같으면 빠른 버전. */
 export function topOf(group: DataGroup, byId: Map<number, GraphVersionRead>): GraphVersionRead | null {
-  const column = defaultSort(boardColumns(group.versions)).column
+  const column = mainColumn(group.versions)
   const done = group.versions.filter((version) => version.status === 'done' && valueOf(version, column) !== null)
   return (
     [...done].sort((a, b) => (valueOf(b, column) as number) - (valueOf(a, column) as number) || fasterFirst(a, b, byId))[0] ?? null
   )
 }
 
-/** 권함: 1위와 우연과 가를 수 없는 판(1위 포함) 가운데 다시 만드는 시간이 가장 짧은 판. */
+/** 권함: 1위와 우연과 가를 수 없는 버전(1위 포함) 가운데 다시 만드는 시간이 가장 짧은 버전. */
 export function recommendOf(
   top: GraphVersionRead,
   sameNumbers: Set<number>,

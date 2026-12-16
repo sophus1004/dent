@@ -2,7 +2,7 @@
   질의 패널 (데이터 탭 오른쪽): 표 · 지도에서 질의를 누르면 열린다.
     머리     질의 #번호 · 이전(K) · 다음(J) · 닫기(Esc)
     질의     글 전체 · [글 고치기](고치면 출처가 사람으로)
-    사실     출처 · 상태 · 첫 정답 순위 · 표시 · 답 근거
+    사실     출처 · 상태 · 분할([평가로] · [학습으로]: 묶음째) · 첫 정답 순위 · 표시 · 답 근거
     판정 · 순위  기준 검색 상위 10에 판정 · 유사도 · 판정 모델을 겹친다(뜻 분석 전이면 판정 목록만).
              줄마다 [정답으로] · [오답으로] · [떼기]는 바로 반영하고 알림에 [되돌리기].
              제안이 걸린 줄은 빨강(거짓 오답) · 호박(빠진 정답 · 정답 의심) 표시.
@@ -29,18 +29,24 @@ import {
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { getImport } from '@/system/api'
 import { dateTimeText, fmt, showValue } from '@/system/format'
 import { ApiError, errorMessage, isAbortError } from '@/system/http'
+import SplitMove from '@/system/splits/SplitMove.vue'
+import { splitsChanged } from '@/system/splits/words'
+import { useSplitList } from '@/system/splits/useSplitList'
 import { pushToast } from '@/system/toasts'
 import type { ImportRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/system/ui/dialog'
 import { Skeleton } from '@/system/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/system/ui/tooltip'
 
-import { deleteJudgment, getQuery, setJudgment, updateQuery } from '@/modules/retrieval/api'
+import { deleteJudgment, getQuery, setJudgment, splitApi, updateQuery } from '@/modules/retrieval/api'
 import { EXCLUDE_REASON_NAMES, MARKS, SOURCE_NAMES } from '@/modules/retrieval/data/filters'
+import JudgmentPicker from '@/modules/retrieval/data/JudgmentPicker.vue'
 import Marks from '@/modules/retrieval/data/Marks.vue'
 import GradeChip from '@/modules/retrieval/GradeChip.vue'
 import type { QueryDetailRead, RankedDocumentRead } from '@/modules/retrieval/types'
@@ -81,6 +87,12 @@ const draft = ref('')
 let controller: AbortController | null = null
 
 const query = computed(() => detail.value?.query ?? null)
+const route = useRoute()
+// 순위 밖 충돌도 첫 화면에 노출하고 원래 순위 번호는 그대로 둔다.
+const conflicts = computed(() => [...(detail.value?.ranked ?? []), ...(detail.value?.outside ?? [])].filter((item) => item.conflict))
+const ranked = computed(() => [...conflicts.value, ...(detail.value?.ranked ?? []).filter((item) => !item.conflict)])
+const outside = computed(() => (detail.value?.outside ?? []).filter((item) => !item.conflict))
+const lastAnswer = ref<{ item: RankedDocumentRead; grade: number | null } | null>(null)
 const statusText = computed(() => {
   const current = query.value
   if (!current) return ''
@@ -100,6 +112,7 @@ async function load(): Promise<void> {
   detail.value = null
   missing.value = false
   editing.value = false
+  lastAnswer.value = null
   actionError.value = null
   try {
     detail.value = await getQuery(props.queryId, current.signal)
@@ -112,8 +125,10 @@ async function load(): Promise<void> {
 }
 
 async function reload(): Promise<void> {
+  const id = props.queryId
   try {
-    detail.value = await getQuery(props.queryId)
+    const next = await getQuery(id)
+    if (props.queryId === id) detail.value = next
   } catch {
     // 못 읽으면 앞의 값을 그대로 보인다.
   }
@@ -133,23 +148,43 @@ async function loadSource(importId: number | null): Promise<void> {
 
 /** 바꾸기 하나를 보내고, 성공하면 다시 읽고 부모에 알린다. */
 async function run(key: string | number, action: () => Promise<unknown>): Promise<boolean> {
+  const id = props.queryId
   busy.value = key
   actionError.value = null
   try {
     await action()
-    await reload()
-    emit('changed', props.queryId)
+    if (id === props.queryId) await reload()
+    emit('changed', id)
     return true
   } catch (error) {
-    actionError.value = errorMessage(error)
+    if (id === props.queryId) actionError.value = errorMessage(error)
     return false
   } finally {
     busy.value = null
   }
 }
 
-/** 판정 바꾸기 (grade null = 떼기). 알림에 [되돌리기]를 단다. */
-async function judge(item: RankedDocumentRead, grade: number | null): Promise<void> {
+function nextReview(): void {
+  if (props.canNext) emit('step', 1)
+  else emit('close')
+}
+
+function deferConflict(): void {
+  pushToast({ tone: 'done', title: '판단 보류', detail: '판정을 바꾸지 않고 충돌 목록에 남겼습니다.', actions: [] })
+  nextReview()
+}
+
+/** 마지막 정답을 비우기 전에는 학습과 평가에 미치는 영향을 확인한다. */
+function judge(item: RankedDocumentRead, grade: number | null): void {
+  if ((item.grade ?? 0) > 0 && !grade && query.value?.positive_count === 1) {
+    lastAnswer.value = { item, grade }
+    return
+  }
+  void applyJudgment(item, grade)
+}
+
+async function applyJudgment(item: RankedDocumentRead, grade: number | null): Promise<void> {
+  lastAnswer.value = null
   const queryId = props.queryId
   const documentId = item.document.id
   const before = item.grade
@@ -157,7 +192,10 @@ async function judge(item: RankedDocumentRead, grade: number | null): Promise<vo
     grade === null ? deleteJudgment(queryId, documentId) : setJudgment(queryId, documentId, grade),
   )
   if (!ok) return
-  const word = grade === null ? '떼기' : grade >= 1 ? '정답으로' : '오답으로'
+  if (item.conflict && props.queryId === queryId && route.query.problem === 'conflict' && !conflicts.value.length && props.canNext) {
+    emit('step', 1)
+  }
+  const word = grade === before ? (grade ? '정답 유지' : '오답 유지') : grade === null ? '떼기' : grade >= 1 ? '정답으로' : '오답으로'
   pushToast({
     tone: 'done',
     title: `판정 · ${word}`,
@@ -166,7 +204,7 @@ async function judge(item: RankedDocumentRead, grade: number | null): Promise<vo
       {
         label: '되돌리기',
         run: async () => {
-          await (before === null ? deleteJudgment(queryId, documentId) : setJudgment(queryId, documentId, before))
+          await (before === null ? deleteJudgment(queryId, documentId) : setJudgment(queryId, documentId, before, item.conflict))
           if (props.queryId === queryId) await reload()
           emit('changed', queryId)
         },
@@ -202,6 +240,22 @@ function toggleTrash(): void {
   if (!current) return
   void run('trash', () => updateQuery(current.id, { trashed: !current.is_trashed, row_version: current.row_version }))
 }
+
+/** 이 질의를 그 묶음(같은 글 · 근접 중복 · 같은 원문)째 고른 분할로 옮긴다. */
+function moveSplit(splitId: number): void {
+  const current = query.value
+  if (!current) return
+  void run('split', async () => {
+    await updateQuery(current.id, { split_id: splitId, row_version: current.row_version })
+    splitsChanged(current.dataset_id)
+  })
+}
+
+// 질의 패널의 [옮기기]에 보일 분할 목록
+const splitList = useSplitList(
+  splitApi,
+  computed(() => query.value?.dataset_id ?? 0),
+)
 
 function similarityText(value: number | null): string {
   return value === null ? '—' : value.toFixed(3)
@@ -294,6 +348,17 @@ function similarityText(value: number | null): string {
         </dd>
         <dt class="text-muted-foreground">상태</dt>
         <dd>{{ statusText }}</dd>
+        <dt class="text-muted-foreground">분할</dt>
+        <dd class="flex flex-wrap items-center gap-2" data-query-split>
+          <SplitMove
+            :splits="splitList.splits.value"
+            :split-id="query.split_id"
+            :split-name="query.split_name"
+            :disabled="busy !== null || query.is_trashed"
+            :busy="busy === 'split'"
+            @move="moveSplit"
+          />
+        </dd>
         <dt class="text-muted-foreground">첫 정답</dt>
         <dd>
           <template v-if="!detail.has_ranking"><span class="text-subtle-foreground">뜻 분석 뒤</span></template>
@@ -318,17 +383,22 @@ function similarityText(value: number | null): string {
             정답 {{ fmt(query.positive_count) }} · 오답 {{ fmt(query.negative_count) }}
           </span>
         </div>
-        <ul v-if="detail.ranked.length" class="divide-y overflow-hidden rounded-lg border">
+        <JudgmentPicker v-if="!query.is_trashed" :key="query.id" :detail="detail" :busy="busy !== null" @judge="judge" />
+        <p v-if="conflicts.length" class="mb-2 text-ui text-warning-ink" data-conflict-count>
+          정답과 오답이 모두 기록된 문서 {{ fmt(conflicts.length) }}개를 먼저 표시합니다. 현재 판정이 맞으면 유지하세요.
+        </p>
+        <ul v-if="ranked.length" class="divide-y overflow-hidden rounded-lg border">
           <li
-            v-for="item in detail.ranked"
+            v-for="item in ranked"
             :key="item.document.id"
             class="group px-3 py-2"
-            :class="item.flag ? (FLAG_WORDS[item.flag].tone === 'bad' ? 'bg-[color-mix(in_oklab,var(--danger)_6%,var(--card))]' : 'bg-[color-mix(in_oklab,var(--warning)_7%,var(--card))]') : ''"
+            :class="item.conflict || item.flag ? (item.flag && FLAG_WORDS[item.flag].tone === 'bad' ? 'bg-[color-mix(in_oklab,var(--danger)_6%,var(--card))]' : 'bg-[color-mix(in_oklab,var(--warning)_7%,var(--card))]') : ''"
             :data-ranked="item.document.id"
           >
-            <div class="flex items-center gap-2 text-ui">
+            <div class="flex flex-wrap items-center gap-2 text-ui">
               <span class="w-7 shrink-0 text-right font-mono text-meta text-muted-foreground">{{ item.rank ?? '—' }}</span>
               <GradeChip :grade="item.grade" />
+              <span v-if="item.conflict" class="text-meta font-semibold text-warning-ink">판정 충돌</span>
               <span
                 v-if="item.flag"
                 class="inline-flex items-center gap-1 text-meta font-semibold"
@@ -349,8 +419,18 @@ function similarityText(value: number | null): string {
             >
               <b v-if="item.document.title" class="font-semibold text-foreground">{{ item.document.title }} · </b>{{ item.document.snippet }}
             </button>
-            <div class="mt-1.5 ml-9 flex items-center gap-1">
+            <div class="mt-1.5 ml-9 flex flex-wrap items-center gap-1">
               <LoaderCircle v-if="busy === item.document.id" class="size-3.5 animate-spin text-muted-foreground" />
+              <Button
+                v-if="item.conflict && item.grade !== null"
+                type="button"
+                size="xs"
+                :disabled="busy !== null"
+                data-action="judge-keep"
+                @click="judge(item, item.grade)"
+              >
+                <Check />{{ item.grade >= 1 ? '정답 유지' : '오답 유지' }}
+              </Button>
               <Button
                 v-if="item.grade === null || item.grade < 1"
                 type="button"
@@ -374,6 +454,17 @@ function similarityText(value: number | null): string {
                 <CircleSlash />오답으로
               </Button>
               <Button
+                v-if="item.conflict"
+                type="button"
+                variant="outline"
+                size="xs"
+                :disabled="busy !== null"
+                data-action="judge-defer"
+                @click="deferConflict"
+              >
+                판단 보류
+              </Button>
+              <Button
                 v-if="item.grade !== null"
                 type="button"
                 variant="quiet"
@@ -387,13 +478,13 @@ function similarityText(value: number | null): string {
             </div>
           </li>
         </ul>
-        <span v-else class="text-ui text-subtle-foreground">없음</span>
+        <span v-else-if="!outside.length" class="text-ui text-subtle-foreground">아직 판정이 없습니다. 문서를 찾아 정답을 지정하세요.</span>
       </section>
 
-      <section v-if="detail.outside.length">
-        <div :class="FIELD_LABEL_CLASS">10위 밖 판정<span class="count-pill">{{ fmt(detail.outside.length) }}</span></div>
+      <section v-if="outside.length">
+        <div :class="FIELD_LABEL_CLASS">10위 밖·순위 없는 판정<span class="count-pill">{{ fmt(outside.length) }}</span></div>
         <ul class="divide-y overflow-hidden rounded-lg border">
-          <li v-for="item in detail.outside" :key="item.document.id" class="flex items-center gap-2 px-3 py-2 text-ui">
+          <li v-for="item in outside" :key="item.document.id" class="flex items-center gap-2 px-3 py-2 text-ui">
             <span class="w-10 shrink-0 text-right font-mono text-meta text-muted-foreground">{{ item.rank ? `${item.rank}위` : '—' }}</span>
             <GradeChip :grade="item.grade" />
             <button
@@ -403,6 +494,9 @@ function similarityText(value: number | null): string {
             >
               {{ item.document.title || item.document.snippet }}
             </button>
+            <Button type="button" variant="outline" size="xs" :disabled="busy !== null" @click="judge(item, item.grade ? 0 : 1)">
+              {{ item.grade ? '오답으로' : '정답으로' }}
+            </Button>
             <Button type="button" variant="quiet" size="xs" :disabled="busy !== null" @click="judge(item, null)">
               <CircleMinus />떼기
             </Button>
@@ -476,5 +570,19 @@ function similarityText(value: number | null): string {
       <span class="inline-flex items-center gap-1"><span class="kbd">J</span><span class="kbd">K</span>이동</span>
       <span class="inline-flex items-center gap-1"><span class="kbd">Esc</span>닫기</span>
     </div>
+    <Dialog :open="lastAnswer !== null" @update:open="lastAnswer = $event ? lastAnswer : null">
+      <DialogContent v-if="lastAnswer" class="w-[min(400px,calc(100vw-32px))]">
+        <DialogHeader>
+          <DialogTitle>이 질문의 마지막 정답이 사라집니다</DialogTitle>
+          <DialogDescription>다른 정답을 지정할 때까지 이 질문은 학습과 평가에서 제외됩니다.</DialogDescription>
+        </DialogHeader>
+        <div class="flex justify-end gap-2">
+          <Button variant="outline" type="button" @click="lastAnswer = null">취소</Button>
+          <Button type="button" @click="applyJudgment(lastAnswer.item, lastAnswer.grade)">
+            {{ lastAnswer.grade === null ? '정답 떼기' : '오답으로 변경' }}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   </aside>
 </template>

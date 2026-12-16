@@ -99,11 +99,6 @@ export function sourceRowCount(loaded: LoadedSource): number | null {
   return total
 }
 
-/** 미리 보기 줄이 나온 허깅페이스 분할 이름. 파일이면 null. */
-export function previewSplitName(loaded: LoadedSource): string | null {
-  return loaded.source === 'huggingface' ? loaded.preview.split : null
-}
-
 /** 번호로 저장된 라벨 열(ClassLabel)의 이름 목록. 파일이면 {}. */
 export function sourceLabelNames(loaded: LoadedSource): Record<string, string[]> {
   return loaded.source === 'huggingface' ? loaded.preview.label_names : {}
@@ -119,5 +114,32 @@ export function toSourceCreate(loaded: LoadedSource): SourceCreate {
     repo: loaded.preview.repo,
     config: loaded.preview.config,
     splits: loaded.splits,
+  }
+}
+
+/**
+ * 원본 분할 값과 줄 수 (가져오기의 '분할' 카드). 허깅페이스는 고른 분할 이름 · 줄 수,
+ * 파일은 분할 칸의 값을 미리 보기 줄(앞 20줄)에서 센다(줄 수는 미리 보기 안의 수).
+ */
+export function sourceSplitValues(
+  loaded: LoadedSource,
+  splitColumn: string | null,
+): { values: { value: string; count: number | null }[]; hint: string } {
+  if (loaded.source === 'huggingface') {
+    const rows = new Map(loaded.preview.splits.map((split) => [split.name, split.num_rows]))
+    return {
+      values: loaded.splits.map((name) => ({ value: name, count: rows.get(name) ?? null })),
+      hint: '허깅페이스 분할',
+    }
+  }
+  if (!splitColumn) return { values: [], hint: '' }
+  const counts = new Map<string, number>()
+  for (const row of loaded.preview.rows) {
+    const value = String(row[splitColumn] ?? '').trim()
+    if (value) counts.set(value, (counts.get(value) ?? 0) + 1)
+  }
+  return {
+    values: [...counts.entries()].map(([value, count]) => ({ value, count })),
+    hint: `앞 ${loaded.preview.rows.length}줄에서`,
   }
 }

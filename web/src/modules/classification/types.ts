@@ -1,7 +1,7 @@
 // 분류 모듈 API의 입출력 모양. 백엔드(src/dent/modules/classification/schemas.py)와 이름·모양이 같다.
 // JSON 이름은 snake_case 그대로 쓴다. 시각은 ISO 문자열이다.
 // 올린 파일·허깅페이스 미리 보기·데이터셋 목록·가져오기 기록의 모양은 system/types.ts에 있다.
-import type { BaseModelRead, HelperRunRead, SourceCreate } from '@/system/types'
+import type { BaseModelRead, HelperRunRead, SourceCreate, TrainingSplitRead } from '@/system/types'
 
 // ---------- 공통 값 ----------
 
@@ -25,18 +25,6 @@ export interface LabelRead {
   created_at: string
 }
 
-// POST /classification/datasets/{dataset_id}/labels
-export interface LabelCreate {
-  name: string
-  description?: string
-}
-
-// PATCH /classification/labels/{label_id}
-export interface LabelUpdate {
-  name?: string
-  description?: string
-}
-
 // ---------- 데이터셋 ----------
 
 // 목록에 보일 데이터셋 한 줄
@@ -53,6 +41,8 @@ export interface DatasetSummaryRead {
   // 휴지통에 있는 건수
   trash_count: number
   label_count: number
+  // 분할 수
+  split_count: number
   // 이 데이터셋의 가져오기가 기다리거나 도는 중인지
   importing: boolean
   created_at: string
@@ -131,9 +121,6 @@ export type RecordStatus = 'active' | 'included' | 'excluded' | 'trash'
 // 목록의 문제 거르기. near_duplicate · suspect는 다 만든 뜻 분석의 결과로 거른다.
 export type RecordProblem = 'duplicate' | 'conflict' | 'short' | 'near_duplicate' | 'suspect' | 'split_leak'
 
-// 학습 · 평가 분할
-export type SplitName = 'train' | 'eval'
-
 // 레코드의 extra 칸: 가져올 때 쓰지 않은 나머지 칸들
 export type RecordExtra = Record<string, string | number | null>
 
@@ -145,8 +132,9 @@ export interface RecordRead {
   label_name: string | null
   // null이면 학습에 넣은 것
   exclude_reason: ExcludeReason | null
-  // 학습 · 평가 분할
-  split: SplitName
+  // 분할 번호 · 이름 (비면 분할 없음)
+  split_id: number | null
+  split_name: string | null
   is_trashed: boolean
   trashed_at: string | null
   // 고칠 때 함께 보낸다. 다른 곳에서 먼저 고쳤으면 409.
@@ -179,10 +167,10 @@ export interface RecordQuery {
   q?: string | null
   // 이 번호의 문장과 글자까지 같은 문장만
   same_as?: number | null
-  // 쓰는 모델이 틀린 문장의 칸(데이터 탓 · 모델 탓 · 애매)만
+  // 가장 좋은 버전이 틀린 문장의 칸(데이터 탓 · 모델 탓 · 애매)만
   model_bucket?: ModelBucket | null
-  // 학습 · 평가 한쪽만
-  split?: SplitName | null
+  // 그 분할만(분할 번호 · 'none')
+  split?: string | null
   // 1~200, 기본 50
   limit?: number
   offset?: number
@@ -196,8 +184,8 @@ export interface RecordUpdate {
   row_version: number
 }
 
-// to_train · to_eval은 묶음(같은 글 · 근접 중복)째 옮긴다
-export type BulkAction = 'exclude' | 'include' | 'trash' | 'restore' | 'set_label' | 'to_train' | 'to_eval'
+// move_split은 묶음(같은 글 · 근접 중복)째 split_id의 분할로 옮긴다
+export type BulkAction = 'exclude' | 'include' | 'trash' | 'restore' | 'set_label' | 'move_split'
 
 // POST /classification/datasets/{dataset_id}/records/bulk
 export interface BulkUpdate {
@@ -206,6 +194,8 @@ export interface BulkUpdate {
   action: BulkAction
   // set_label일 때
   label_id?: number
+  // move_split일 때 받을 분할 번호
+  split_id?: number
 }
 
 // ---------- 진단(overview) ----------
@@ -259,12 +249,10 @@ export interface ConflictStat {
 }
 
 // 너무 짧은 문장
-// 학습 · 평가 분할: 쪽마다 문장 수 · 평가셋 몫 · 누수(한 묶음이 양쪽에 걸침)
-export interface SplitRead {
-  train: number
-  eval: number
-  share: number
-  share_choices: number[]
+// 진단의 분할 줄: 분할 수 · 분할 없음 · 누수(한 묶음이 분할 둘 이상에 걸침)
+export interface SplitSummaryRead {
+  splits: number
+  unassigned: number
   leak_groups: number
   leak_records: number
   grade: Grade
@@ -375,7 +363,7 @@ export interface OverviewRead {
   duplicates: DuplicateStat
   conflicts: ConflictStat
   short: ShortStat
-  split: SplitRead
+  split: SplitSummaryRead
   length_histogram: HistogramBin[]
   problems: OverviewProblem[]
   // 검사마다 등급 경계 (진단 표의 '기준' 칸)
@@ -674,7 +662,7 @@ export interface ExportPreviewRead {
 
 // ---------- 학습 (학습 모드) ----------
 
-// 학습 방식: 한 번 학습 · 자동 개선
+// 학습 방식: 한 번 학습 · 되풀이 학습
 export type TrainingMode = 'once' | 'auto'
 
 // 시간 상한(분, 범위는 계획의 minutes_range). 0은 나아지지 않을 때까지
@@ -683,10 +671,10 @@ export type TrainingMinutes = number
 // 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 export type ModelBucket = 'data' | 'model' | 'unsure'
 
-// 사람이 정할 수 있는 학습 설정의 칸 (학습 프로세스 · 판의 settings와 같은 이름): 학습률 · 최대 에폭 · 배치 · 폴드
+// 사람이 정할 수 있는 학습 설정의 칸 (학습 프로세스 · 버전의 settings와 같은 이름): 학습률 · 최대 에폭 · 배치 · 폴드
 export type TrainingSettingKey = 'lr' | 'epochs' | 'batch' | 'folds'
 
-// 한 판을 학습하는 설정 (학습하는 층 unfreeze는 늘 전체, 최대 길이 max_len은 가장 긴 문장으로 정해 고르지 않는다)
+// 한 버전을 학습하는 설정 (학습하는 층 unfreeze는 늘 전체, 최대 길이 max_len은 가장 긴 문장으로 정해 고르지 않는다)
 export type TrainingSettings = Record<TrainingSettingKey, number> & { unfreeze: number; max_len: number }
 
 // POST /classification/datasets/{id}/training. settings는 직접 정한 칸만(없으면 학습 도우미가 모두 정함)
@@ -697,8 +685,10 @@ export interface TrainingCreate {
   settings?: Partial<TrainingSettings> | null
   // 베이스 모델 이름. 없으면 기본 베이스 모델(kcbert-large)
   base?: string | null
-  // 학습이 끝날 때 모델 파일을 남길 판 수(쓰는 판 · 점수 높은 판부터). 없으면 지난번 값
+  // 학습이 끝날 때 체크포인트를 남길 버전 수(점수 높은 버전부터). 없으면 이 데이터셋에 정한 수 · 지난번 값
   keep_files?: number | null
+  // 분할마다 자리 '분할 번호:자리'(0은 분할 없는 문장). 없으면 분할 이름으로 짐작
+  splits?: string[] | null
 }
 
 // 장치 하나와 맞음
@@ -732,22 +722,24 @@ export interface TrainingPlanRead {
   manual: TrainingSettingKey[]
   // 장치마다 학습 도우미의 설정 (배치가 장치 종류에 따라 다르다)
   device_auto: Record<string, TrainingSettings>
-  // 설정 찾기(학습률)에 드는 시간이 판 하나 어림의 몇 배인지. 학습률을 직접 정했으면 null
+  // 설정 찾기(학습률)에 드는 시간이 버전 하나 어림의 몇 배인지. 학습률을 직접 정했으면 null
   search_share: number | null
   // 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
   split_leaks: number
+  // 분할마다 이번 학습의 자리(학습 · 평가 · 안 씀)와 학습에 쓸 수 있는 문장 수
+  splits: TrainingSplitRead[]
   // 가장 긴 문장의 토큰 수(특수 토큰 포함)와 잰 방법. 최대 길이는 이보다 조금 크게
   longest_tokens: number
   tokens_by: 'tokenizer' | 'chars'
   // 직접 정할 때 바로 고르는 값(학습률 · 폴드)과 칸마다 받는 범위 [가장 작은 값, 가장 큰 값]
   choices: Partial<Record<TrainingSettingKey, number[]>>
   ranges: Record<TrainingSettingKey, [number, number]>
-  // 자동 개선의 시간 상한(분)으로 적을 수 있는 범위 · 최대 판 수(시간이 남아도 여기서 멈춘다)
+  // 되풀이 학습의 시간 상한(분)으로 적을 수 있는 범위 · 최대 버전 수(시간이 남아도 여기서 멈춘다)
   minutes_range: [number, number]
   max_models: number
   devices: DeviceFitRead[]
   blocked: string | null
-  // 학습이 끝날 때 모델 파일을 남길 판 수(지난번 값, 처음이면 기본) · 적을 수 있는 범위
+  // 학습이 끝날 때 모델 파일을 남길 버전 수(지난번 값, 처음이면 기본) · 적을 수 있는 범위
   keep_files: number
   keep_files_range: [number, number]
 }
@@ -763,7 +755,7 @@ export interface LabelScore {
   wrong: number
 }
 
-// 판이 잰 것 (백엔드 classification/training._metrics + 학습 프로세스의 결과)
+// 버전이 잰 것 (백엔드 classification/training._metrics + 학습 프로세스의 결과)
 export interface ModelMetrics {
   accuracy?: number
   macro_f1?: number
@@ -776,19 +768,17 @@ export interface ModelMetrics {
   seconds?: number
   train_accuracy?: number
   train_minus_eval?: number
-  baseline?: number
   counts?: Record<ModelBucket, number>
   newly?: { against: number; right: number; wrong: number }
 }
 
-// 학습한 모델 판 하나
+// 학습한 모델 버전 하나
 export interface TrainedModelRead {
   number: number
   status: 'queued' | 'running' | 'done' | 'failed' | 'stopped'
   score: number | null
   // 유지(true) · 데이터 되돌림(false) · 아직(null)
   kept: boolean | null
-  is_used: boolean
   base_model: string
   device: string
   settings: Record<string, unknown>
@@ -803,7 +793,7 @@ export interface TrainedModelRead {
   finished_at: string | null
 }
 
-// 판이 예측한 문장 하나
+// 버전이 예측한 문장 하나
 export interface ModelRowRead {
   record_id: number
   text: string
@@ -822,10 +812,25 @@ export interface ModelRowPageRead {
   total: number
   limit: number
   offset: number
+  // 고른 예측(평가셋 · 교차 검증) 가운데 맞힌 수 · 틀린 수(칸 · 맞음 거르기와 상관없이)
+  correct_count: number
+  wrong_count: number
+}
+
+// 버전의 예측 거르기(평가 결과): 모두 · 맞힌 것 · 틀린 것
+export type RowResult = 'all' | 'correct' | 'wrong'
+
+// 평가셋 혼동 표의 칸 하나(정답 · 예측 · 문장 수)
+export interface ConfusionCellRead {
+  label: string
+  predicted: string
+  count: number
 }
 
 export interface TrainedModelDetailRead extends TrainedModelRead {
   samples: Record<ModelBucket, ModelRowRead[]>
+  // 평가셋 혼동 표(빈 칸은 뺌)
+  confusion: ConfusionCellRead[]
 }
 
 // 도는 학습의 작업 진행
@@ -843,7 +848,7 @@ export interface TrainingProgressRead {
 export interface TrainingStateRead {
   plan: TrainingPlanRead
   models: TrainedModelRead[]
-  used: number | null
+  // 가장 좋은 버전 번호(데이터셋의 대표: 진단 · 거르기 · 머리 점수)
   best: number | null
   run: HelperRunRead | null
   progress: TrainingProgressRead | null

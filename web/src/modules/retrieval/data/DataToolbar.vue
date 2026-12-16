@@ -1,5 +1,5 @@
 <!--
-  데이터 탭의 거르기 줄: [질의 | 문서] · 검색 · 문제 · 출처(질의) · 쓰임(문서) · 상태 · [조건 지우기].
+  데이터 탭의 거르기 줄: [질의 | 문서] · 검색 · 문제 · 출처 · 분할(질의) · 정답(질의, 정답 모양) · 쓰임(문서) · 상태 · [조건 지우기].
   검색은 치는 동안 기다렸다가(0.3초) 바꾸고, Esc로 지운다. / 글쇠로 검색 칸에 들어간다(부모가 focusSearch를 부른다).
   값은 부모가 주소에서 읽어 filters로 넘기고, 바꿀 때는 change로 바꿀 칸만 알린다.
 -->
@@ -10,10 +10,14 @@ import { computed, ref, watch } from 'vue'
 
 import FilterToken from '@/system/data/FilterToken.vue'
 import { fmt } from '@/system/format'
+import { splitFilterName } from '@/system/splits/words'
+import { useSplitList } from '@/system/splits/useSplitList'
 import { Button } from '@/system/ui/button'
 import { DropdownMenuItem, DropdownMenuLabel } from '@/system/ui/dropdown-menu'
 
 import {
+  ANSWER_SHAPE_NAMES,
+  ANSWER_SHAPES,
   DEFAULT_STATUS,
   DOCUMENT_PROBLEMS,
   MARKS,
@@ -28,6 +32,7 @@ import {
   type DataFilters,
   type DataView,
 } from '@/modules/retrieval/data/filters'
+import { splitApi } from '@/modules/retrieval/api'
 import type { DatasetRead } from '@/modules/retrieval/types'
 
 const props = defineProps<{
@@ -40,6 +45,12 @@ const emit = defineEmits<{
   change: [patch: Partial<DataFilters>]
   view: [view: DataView]
 }>()
+
+// 분할 거르기의 고를 것 (분할 탭에서 바꾸면 다시 읽는다)
+const splitList = useSplitList(
+  splitApi,
+  computed(() => props.dataset.id),
+)
 
 const SEARCH_DELAY_MS = 300
 const SEARCH_MAX_LENGTH = 200
@@ -58,7 +69,15 @@ const problems = computed(() => (isDocuments.value ? DOCUMENT_PROBLEMS : QUERY_P
 
 const activeCount = computed(() => {
   const filters = props.filters
-  return [filters.q, filters.problem, filters.source, filters.use, filters.status !== DEFAULT_STATUS].filter(Boolean).length
+  return [
+    filters.q,
+    filters.problem,
+    filters.source,
+    filters.split,
+    filters.answer,
+    filters.use,
+    filters.status !== DEFAULT_STATUS,
+  ].filter(Boolean).length
 })
 
 watch(
@@ -174,7 +193,43 @@ defineExpose({ focusSearch })
       </DropdownMenuItem>
     </FilterToken>
 
-    <FilterToken v-else name="쓰임" :value="filters.use ? USE_NAMES[filters.use] : null" @clear="emit('change', { use: null })">
+    <FilterToken
+      v-if="!isDocuments"
+      name="분할"
+      :value="filters.split ? splitFilterName(filters.split, splitList.byId.value) : null"
+      @clear="emit('change', { split: null })"
+    >
+      <DropdownMenuLabel>분할</DropdownMenuLabel>
+      <DropdownMenuItem
+        v-for="split in splitList.splits.value"
+        :key="split.id"
+        @select="emit('change', { split: String(split.id) })"
+      >
+        <span class="grid size-4 place-items-center"><Check v-if="filters.split === String(split.id)" class="size-4" /></span>
+        <span class="font-mono">{{ split.name }}</span>
+        <span class="ml-auto text-meta text-muted-foreground">{{ fmt(split.count) }}</span>
+      </DropdownMenuItem>
+      <DropdownMenuItem v-if="splitList.unassigned.value" @select="emit('change', { split: 'none' })">
+        <span class="grid size-4 place-items-center"><Check v-if="filters.split === 'none'" class="size-4" /></span>
+        분할 없음
+        <span class="ml-auto text-meta text-muted-foreground">{{ fmt(splitList.unassigned.value) }}</span>
+      </DropdownMenuItem>
+    </FilterToken>
+
+    <FilterToken
+      v-if="!isDocuments"
+      name="정답"
+      :value="filters.answer ? ANSWER_SHAPE_NAMES[filters.answer] : null"
+      @clear="emit('change', { answer: null })"
+    >
+      <DropdownMenuLabel>정답 모양</DropdownMenuLabel>
+      <DropdownMenuItem v-for="answer in ANSWER_SHAPES" :key="answer" @select="emit('change', { answer })">
+        <span class="grid size-4 place-items-center"><Check v-if="filters.answer === answer" class="size-4" /></span>
+        {{ ANSWER_SHAPE_NAMES[answer] }}
+      </DropdownMenuItem>
+    </FilterToken>
+
+    <FilterToken v-if="isDocuments" name="쓰임" :value="filters.use ? USE_NAMES[filters.use] : null" @clear="emit('change', { use: null })">
       <DropdownMenuLabel>쓰임</DropdownMenuLabel>
       <DropdownMenuItem v-for="use in USES" :key="use" @select="emit('change', { use })">
         <span class="grid size-4 place-items-center"><Check v-if="filters.use === use" class="size-4" /></span>

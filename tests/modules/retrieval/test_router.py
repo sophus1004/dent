@@ -4,6 +4,8 @@ from fastapi import status
 from sqlalchemy import select
 
 from dent.modules.retrieval.models import Document, Query
+from dent.system import training as training_service
+from dent.system.config import get_settings
 from dent.system.models import Dataset
 from tests.modules.retrieval.helpers import import_csv
 
@@ -100,9 +102,15 @@ async def test_update_settings_returns_422_when_rank_range_is_reversed(client, i
     assert response.json() == {"detail": "오답 찾기 순위 범위의 앞이 뒤보다 클 수 없습니다."}
 
 
-async def test_delete_dataset_removes_queries_and_documents(client, db_session, import_triplets):
-    # 준비
+async def test_delete_dataset_removes_queries_documents_and_checkpoints(
+    client, db_session, import_triplets
+):
+    # 준비: 학습한 버전의 체크포인트 폴더
     finished = await import_triplets()
+    trained = get_settings().embedded_models_path / training_service.TRAINED_DIR_NAME
+    checkpoint = trained / str(finished.dataset_id) / "1" / "model"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "config.json").write_text("{}")
 
     # 실행
     response = await client.delete(f"{API}/datasets/{finished.dataset_id}")
@@ -111,6 +119,7 @@ async def test_delete_dataset_removes_queries_and_documents(client, db_session, 
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert await db_session.scalar(select(Query.id)) is None
     assert await db_session.scalar(select(Document.id)) is None
+    assert not (trained / str(finished.dataset_id)).exists()
 
 
 # ---------- 가져오기 ----------

@@ -65,8 +65,6 @@ PHASE_SAVING = "saving"
 # 한 번에 유사도를 계산하는 질의 수
 MINE_BLOCK_ROWS = 256
 
-# 순위 · 판정 모델 진행률을 적는 간격
-PROGRESS_EVERY = 200
 DECISION_MODEL_PROGRESS_EVERY = 20
 
 # 한 번에 판정 모델에 묻는 최대 수. 넘으면 그 뒤는 판정 모델 확인 없이 붙인다(laya 1건 30~60ms면 10,000건에 10분쯤).
@@ -155,7 +153,7 @@ async def mine_negatives(
     model = await embedding.ensure_model(db, connection, transport=transport)
     new_documents = await retrieval_service.count_unmined_documents(db, dataset_id=dataset_id)
     remine = remine or new_documents > 0
-    # 모든 질의가 지금 코퍼스를 보는 판(처음 찾기 · 다시 찾기)이면 끝에 코퍼스의 가장 큰 번호를 적는다.
+    # 모든 질의가 지금 코퍼스를 보는 때(처음 찾기 · 다시 찾기)면 끝에 코퍼스의 가장 큰 번호를 적는다.
     sees_whole_corpus = remine or settings.mined_document_id is None
     if remine:
         await _drop_mined(db, dataset_id=dataset_id, log=log)
@@ -575,18 +573,6 @@ async def _drop_mined(db: AsyncSession, *, dataset_id: int, log: edits.ChangeLog
         )
     )
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
-
-
-async def count_mined(db: AsyncSession, *, dataset_id: int) -> int:
-    """찾은 오답 수 (다시 찾기 확인 창)."""
-    return int(
-        await db.scalar(
-            select(func.count())
-            .select_from(Judgment)
-            .where(Judgment.dataset_id == dataset_id, Judgment.source == JudgmentSource.MINED.value)
-        )
-        or 0
-    )
 
 
 # ---------- 오답 훑기 ----------

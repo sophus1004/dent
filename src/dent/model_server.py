@@ -10,8 +10,8 @@ PORT+2(판정 모델)에서 연다. 실행하자마자 /health로 단계를 알�
 - 임베딩(bge-m3): OpenAI 호환 POST /v1/embeddings · GET /v1/models. dense 1,024차원(첫 토큰, 길이 1로 정규화).
 - 판정 모델(d1-2B): HTTP 서버가 없는 모델이라 model.system_one을 같은 모양의 POST /v1/systemone으로 감싼다.
   모델 코드는 받은 폴더의 .py를 실행한다(커밋 · sha256을 맞춘 파일만).
-- 학습한 판(trained): DENT가 학습한 분류 판 하나를 로드해 POST /v1/classify(토큰 · 잘림 · logit · 확률)로 예측한다.
-  관리 프로세스가 로드한 판(system_loaded_models)마다 하나씩 띄우고 종료한다(system/serving.py). 포트 · 폴더 · 장치는 인자로 받는다.
+- 학습한 버전(trained): DENT가 학습한 분류 버전 하나를 로드해 POST /v1/classify(토큰 · 잘림 · logit · 확률)로 예측한다.
+  관리 프로세스가 로드한 버전(system_loaded_models)마다 하나씩 띄우고 종료한다(system/serving.py). 포트 · 폴더 · 장치는 인자로 받는다.
 
 torch · torchvision · transformers는 쓸 때만 설치하는 패키지라 불러오기 단계에서만 import한다.
 모델은 모델 폴더에서만 읽고(허깅페이스 캐시를 쓰지 않는다) 인터넷에 나가지 않는다.
@@ -36,13 +36,14 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from dent.system import devices, embedded_models
+from dent.system import devices, embedded_models, search_inference
 from dent.system.config import LOOPBACK_HOST, Settings, get_settings
 from dent.system.embedded_models import APP_NAME, EmbeddedModel, Layout, ModelChoice, ServerPhase
 from dent.system.exceptions import ExternalServiceError, StartupError
 from dent.system.logging import report_startup_error, setup_logging
 from dent.system.models import ConnectionRole
-from dent.system.schemas import PREDICT_MAX_TEXTS
+from dent.system.ranking import top_indices
+from dent.system.schemas import PREDICT_MAX_TEXTS, SEARCH_TOP_DEFAULT, SEARCH_TOP_MAX
 
 logger = logging.getLogger("dent.model_server")
 
@@ -77,11 +78,21 @@ MISSING_GPU_MESSAGE = "GPU {index}번이 없습니다 · 이 PC의 GPU {count}�
 UNKNOWN_DEVICE_MESSAGE = "모르는 장치입니다 · {device}"
 OUT_OF_MEMORY_MESSAGE = "메모리가 모자라 {device}에 로드하지 못했습니다"
 
-# 학습한 판 역할의 이름(/health의 role · 명령 인자)
+# 학습한 버전 역할의 이름(/health의 role · 명령 인자)
 TRAINED_ROLE = "trained"
 
-# 학습한 판: 한 요청에 받을 문장 수 상한(API와 같은 값)
+# 학습한 버전: 한 요청에 받을 문장 수 상한(API와 같은 값)
 CLASSIFY_MAX_INPUTS = PREDICT_MAX_TEXTS
+
+# 검색 임베딩 버전: 질의마다 돌려줄 위 문서 수(기본 · 상한, API와 같은 값)
+SEARCH_DEFAULT_TOP = SEARCH_TOP_DEFAULT
+SEARCH_MAX_TOP = SEARCH_TOP_MAX
+
+# 검색 임베딩 버전 폴더의 파일: 모양 · 문서 벡터 · 문서 번호 (학습 프로세스 dent.trainer가 남긴다)
+TASK_EMBEDDING = "embedding"
+VERSION_FILE = "dent-version.json"
+VECTORS_FILE = "vectors.npy"
+VECTOR_IDS_FILE = "vectors.json"
 
 # 불러오기 함수: (모델 폴더, 폴더 모양, 장치) → (모델의 앱, /health에 더 실을 값)
 Loader = Callable[[Path, Layout, str], tuple[AsgiApp, dict[str, Any]]]
@@ -125,9 +136,9 @@ ENCODE_TIME_WEIGHT = 0.3
 
 @dataclass(frozen=True)
 class TrainedServed:
-    """로드한 학습한 판(/health의 모델 칸). 받을 파일이 없어 크기는 0이다."""
+    """로드한 학습한 버전(/health의 모델 칸). 받을 파일이 없어 크기는 0이다."""
 
-    # 화면에 보일 이름 (데이터셋 #판)
+    # 화면에 보일 이름 (데이터셋 #버전)
     key: str
 
     # 역할 · 받을 바이트
@@ -625,18 +636,18 @@ def load_d1(folder: Path, _layout: Layout, device: str) -> tuple[AsgiApp, dict[s
     return decision_app(decide, name=name), {"loaded": [name]}
 
 
-# ---------- 학습한 판 (분류) ----------
+# ---------- 학습한 버전 (분류) ----------
 
 
 class ClassifyRequest(BaseModel):
-    """학습한 판의 예측 요청."""
+    """학습한 버전의 예측 요청."""
 
     # 문장들(한 번에 CLASSIFY_MAX_INPUTS까지)
     texts: list[str] = Field(min_length=1, max_length=CLASSIFY_MAX_INPUTS)
 
 
 class Classifier:
-    """학습한 분류 판과 그 토크나이저(학습할 때 저장한 그대로). 계산은 한 번에 하나씩만 한다."""
+    """학습한 분류 버전과 그 토크나이저(학습할 때 저장한 그대로). 계산은 한 번에 하나씩만 한다."""
 
     def __init__(self, folder: Path, device: str, max_len: int) -> None:
         import torch
@@ -651,7 +662,7 @@ class Classifier:
         self.max_len = max_len
 
         self.tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only=True)
-        # 판은 반 정밀도로 저장했다. CPU는 반 정밀도 계산이 느려 그대로 풀어 쓴다.
+        # 버전은 반 정밀도로 저장했다. CPU는 반 정밀도 계산이 느려 그대로 풀어 쓴다.
         dtype = torch.float32 if device == "cpu" else torch.float16
         model = AutoModelForSequenceClassification.from_pretrained(
             folder, dtype=dtype, local_files_only=True
@@ -709,7 +720,7 @@ class Classifier:
 
 
 def classify_app(classify: Callable[[list[str]], dict[str, Any]], *, name: str) -> FastAPI:
-    """학습한 판의 앱: POST /v1/classify. 계산은 한 스레드에서 먼저 온 요청부터 하나씩 한다."""
+    """학습한 버전의 앱: POST /v1/classify. 계산은 한 스레드에서 먼저 온 요청부터 하나씩 한다."""
     app = FastAPI(title=name)
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="classify")
     turn = asyncio.Lock()
@@ -724,6 +735,115 @@ def classify_app(classify: Callable[[list[str]], dict[str, Any]], *, name: str) 
     return app
 
 
+# ---------- 학습한 버전 (검색 임베딩) ----------
+
+
+class SearchRequest(BaseModel):
+    """검색 임베딩 버전의 검색 요청."""
+
+    # 질의들(한 번에 CLASSIFY_MAX_INPUTS까지)
+    texts: list[str] = Field(min_length=1, max_length=CLASSIFY_MAX_INPUTS)
+
+    # 질의마다 돌려줄 위 문서 수
+    top: int = Field(default=SEARCH_DEFAULT_TOP, ge=1, le=SEARCH_MAX_TOP)
+
+
+def version_kind(folder: Path) -> dict[str, Any]:
+    """버전 폴더의 모양 파일(dent-version.json). 없으면 문장 분류 버전({})."""
+    path = folder / VERSION_FILE
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class Embedder:
+    """학습한 검색 임베딩 버전과 학습이 끝날 때 저장한 문서 벡터. 계산은 한 번에 하나씩만 한다."""
+
+    def __init__(self, folder: Path, device: str, kind: dict[str, Any]) -> None:
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+        from transformers.utils import logging as transformers_logging
+
+        transformers_logging.disable_progress_bar()
+        self._torch = torch
+
+        # 쓰는 장치 · 풀링(cls · mean) · 질의 최대 토큰 길이(학습과 같게 자른다)
+        self.device = device
+        self.pooling = str(kind.get("pooling") or "cls")
+        self.max_len = int(kind.get("query_max_len") or EMBEDDING_MAX_TOKENS)
+
+        self.tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only=True)
+        # 버전은 반 정밀도로 저장했다. CPU는 반 정밀도 계산이 느려 그대로 풀어 쓴다.
+        dtype = torch.float32 if device == "cpu" else torch.float16
+        self.model = AutoModel.from_pretrained(folder, dtype=dtype, local_files_only=True)
+        self.model = self.model.to(device).eval()
+        self.vectors = search_inference.load_vectors(folder / VECTORS_FILE, device)
+        self.ids = [int(value) for value in json.loads((folder / VECTOR_IDS_FILE).read_text())]
+        self.search([WARMUP_TEXT], 1)
+
+    def memory_bytes(self) -> int | None:
+        """장치가 쓰는 메모리(바이트). CPU면 None."""
+        torch = self._torch
+        if self.device == "mps":
+            return int(torch.mps.driver_allocated_memory())
+        if self.device.startswith("cuda"):
+            return int(torch.cuda.memory_allocated(self.device))
+        return None
+
+    def _top_hits(self, scores: Any, top: int) -> list[list[float | int]]:
+        """GPU에서는 상위 후보만 전송하고, 경계가 동점일 때만 그 줄을 모두 확인한다."""
+        count = min(top, len(scores))
+        if self.device != "cpu" and 0 < count < len(scores):
+            values, indices = self._torch.topk(scores, count + 1)
+            values = values.cpu().tolist()
+            if values[count - 1] > values[count]:
+                pairs = sorted(
+                    zip(indices[:count].cpu().tolist(), values[:count], strict=True),
+                    key=lambda pair: (-pair[1], pair[0]),
+                )
+                return [[self.ids[index], round(score, 4)] for index, score in pairs]
+        full = scores.cpu().numpy()
+        return [[self.ids[i], round(float(full[i]), 4)] for i in top_indices(full, count)]
+
+    def search(self, texts: list[str], top: int) -> dict[str, Any]:
+        """질의마다 토큰 수 · 잘린 토큰 수 · 위 top개 (문서 번호, 점수)와 계산 시간(밀리초)."""
+        started = time.perf_counter()
+        full = self.tokenizer(texts)["input_ids"]
+        encoded = self.tokenizer(texts, truncation=True, max_length=self.max_len)["input_ids"]
+        rows = []
+        for ids, tokens in zip(full, encoded, strict=True):
+            scores = search_inference.query_scores(self.model, tokens, self.pooling, self.vectors)
+            rows.append(
+                {
+                    "tokens": len(tokens),
+                    "cut": max(0, len(ids) - len(tokens)),
+                    "hits": self._top_hits(scores, top),
+                }
+            )
+        return {
+            "rows": rows,
+            "ms": round((time.perf_counter() - started) * 1000, 2),
+            "max_len": self.max_len,
+            "documents": len(self.ids),
+        }
+
+
+def search_app(search: Callable[[list[str], int], dict[str, Any]], *, name: str) -> FastAPI:
+    """검색 임베딩 버전의 앱: POST /v1/search. 계산은 한 스레드에서 먼저 온 요청부터 하나씩 한다."""
+    app = FastAPI(title=name)
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="search")
+    turn = asyncio.Lock()
+
+    @app.post("/v1/search")
+    async def run_search(request: SearchRequest) -> dict[str, Any]:
+        """질의마다 토큰 · 잘림 · 위 문서(번호 · 점수)."""
+        async with turn:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(executor, search, request.texts, request.top)
+
+    return app
+
+
 def prepare_trained(
     state: ModelState,
     *,
@@ -732,25 +852,37 @@ def prepare_trained(
     max_len: int,
     resolve_device: Callable[[str], tuple[str, str]],
     load: Callable[[Path, str, int], Classifier] = Classifier,
+    load_embedder: Callable[[Path, str, dict[str, Any]], Embedder] = Embedder,
 ) -> AsgiApp:
-    """학습한 판을 고른 장치에 로드해 앱을 돌려준다. 패키지가 없거나 장치가 없거나 메모리가 모자라면 ExternalServiceError."""
-    # 학습한 판도 bge-m3와 같은 패키지(torch · transformers)로 돈다.
+    """학습한 버전을 고른 장치에 로드해 앱을 돌려준다(폴더의 모양 파일로 분류 · 검색 임베딩을 가른다).
+
+    패키지가 없거나 장치가 없거나 메모리가 모자라면 ExternalServiceError.
+    """
+    # 학습한 버전도 bge-m3와 같은 패키지(torch · transformers)로 돈다.
     missing = embedded_models.missing_packages([embedded_models.CATALOG["bge-m3"]])
     if missing:
         raise ExternalServiceError(embedded_models.packages_missing_message(missing))
     resolved, label = resolve_device(device)
     state.loading(label)
     started = time.perf_counter()
+    kind = version_kind(folder)
+    is_embedding = kind.get("task") == TASK_EMBEDDING
     try:
-        classifier = load(folder, resolved, max_len)
+        served = (
+            load_embedder(folder, resolved, kind)
+            if is_embedding
+            else load(folder, resolved, max_len)
+        )
     except Exception as error:
         if _is_out_of_memory(error):
             raise ExternalServiceError(OUT_OF_MEMORY_MESSAGE.format(device=resolved)) from None
         raise
     seconds = round(time.perf_counter() - started, 2)
-    logger.info("판 준비: %s · %s · %.1f초", state.model.key, label, seconds)
-    state.ready({"memory_bytes": classifier.memory_bytes(), "load_s": seconds})
-    return classify_app(classifier.classify, name=state.model.key)
+    logger.info("버전 준비: %s · %s · %.1f초", state.model.key, label, seconds)
+    state.ready({"memory_bytes": served.memory_bytes(), "load_s": seconds})
+    if is_embedding:
+        return search_app(served.search, name=state.model.key)
+    return classify_app(served.classify, name=state.model.key)
 
 
 LOADERS: dict[str, Loader] = {
@@ -780,13 +912,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=[*(role.value for role in embedded_models.MODELS_OF_ROLE), TRAINED_ROLE],
         help="모델의 역할",
     )
-    # 학습한 판(trained)만 쓰는 인자: 관리 프로세스가 로드한 판(system/serving.ServerSpec)으로 채운다.
+    # 학습한 버전(trained)만 쓰는 인자: 관리 프로세스가 로드한 버전(system/serving.ServerSpec)으로 채운다.
     parser.add_argument("--loaded-id", type=int, help="로드한 번호(로그 파일 이름)")
     parser.add_argument("--port", type=int, help="열 포트")
     parser.add_argument("--device", help="로드할 장치: cuda:0 · mps · cpu")
-    parser.add_argument("--folder", type=Path, help="판의 모델 파일 폴더")
+    parser.add_argument("--folder", type=Path, help="버전의 모델 파일 폴더")
     parser.add_argument("--max-len", type=int, default=0, help="학습 때의 최대 토큰 길이")
-    parser.add_argument("--name", default="", help="화면에 보일 이름(데이터셋 #판)")
+    parser.add_argument("--name", default="", help="화면에 보일 이름(데이터셋 #버전)")
     args = parser.parse_args(argv)
     if args.role == TRAINED_ROLE:
         return _run_trained(args)
@@ -829,8 +961,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_trained(args: argparse.Namespace) -> int:
-    """학습한 판 하나의 서버를 실행한다. 인자가 모자라면 1."""
-    label = f"판 {args.name}".strip()
+    """학습한 버전 하나의 서버를 실행한다. 인자가 모자라면 1."""
+    label = f"버전 {args.name}".strip()
     try:
         if None in (args.loaded_id, args.port, args.device, args.folder):
             raise StartupError("trained는 --loaded-id · --port · --device · --folder가 필요합니다.")

@@ -179,6 +179,9 @@ async def build_export(db: AsyncSession, *, export_id: int, job_id: int) -> None
     await db.commit()
     path = exports_service.file_path(export)
     fmt = export.format
+    await exports_service.begin_snapshot(db)
+    if _is_blocked(fmt, await overview.blocking_checks(db, dataset_id=export.dataset_id)):
+        raise ConflictError(BLOCKED_MESSAGE)
     if fmt == "report_md":
         text = await report_markdown(db, dataset_id=export.dataset_id)
         with path.open("w", encoding="utf-8", newline="\n") as file:

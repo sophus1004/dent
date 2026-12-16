@@ -1,6 +1,6 @@
 // 학습 모드의 상태(GET /classification/datasets/{id}/training)를 데이터셋마다 한 벌만 읽어, 머리 줄의 모드 바꾸기 ·
 // 학습 모드 탭 · 데이터 모드의 '학습' 줄이 같은 값을 쓴다. 학습이 도는 동안은 2초마다, 아니면 15초마다 다시 읽는다.
-// 쓰는 화면이 모두 사라지면 읽기를 멈춘다. 시작 · 끝내기 · 쓰는 모델 바꾸기 뒤에는 refresh로 바로 다시 읽는다.
+// 쓰는 화면이 모두 사라지면 읽기를 멈춘다. 시작 · 끝내기 뒤에는 refresh로 바로 다시 읽는다.
 // 학습 도우미 창의 [시작]으로 시작해도(helperStarted) 바로 다시 읽는다.
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
@@ -93,9 +93,6 @@ export function useTraining(datasetId: () => number) {
   const state = computed(() => (current.value !== null ? entryOf(current.value).state.value : null))
   const error = computed(() => (current.value !== null ? entryOf(current.value).error.value : null))
   const running = computed(() => isRunning(state.value))
-  const usedModel = computed<TrainedModelRead | null>(
-    () => state.value?.models.find((model) => model.number === state.value?.used) ?? null,
-  )
   const bestModel = computed<TrainedModelRead | null>(
     () => state.value?.models.find((model) => model.number === state.value?.best) ?? null,
   )
@@ -104,7 +101,6 @@ export function useTraining(datasetId: () => number) {
     state,
     error,
     running,
-    usedModel,
     bestModel,
     refresh: () => (current.value !== null ? load(current.value) : Promise.resolve()),
   }

@@ -25,7 +25,7 @@ UMAP_MIN_DIST = 0.1
 # 거리 재는 방법
 UMAP_METRIC = "cosine"
 
-# 같은 벡터면 같은 지도가 나오게 고정하는 씨앗 값
+# 같은 벡터면 같은 지도가 나오게 고정하는 랜덤 시드
 UMAP_RANDOM_STATE = 42
 
 # UMAP이 도는 최소 점 수. 이보다 적으면 umap의 첫 배치(스펙트럼)가 풀리지 않는다.
@@ -74,7 +74,7 @@ def project_2d(
         min_dist=min_dist,
         metric=UMAP_METRIC,
         random_state=UMAP_RANDOM_STATE,
-        # 씨앗 값을 고정하면 umap은 어차피 한 코어로만 돈다. 그렇다고 적어 두어 경고를 없앤다.
+        # 랜덤 시드를 고정하면 umap은 어차피 한 코어로만 돈다. 그렇다고 적어 두어 경고를 없앤다.
         n_jobs=1,
         n_epochs=n_epochs,
     )

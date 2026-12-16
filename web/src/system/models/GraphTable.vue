@@ -1,8 +1,8 @@
 <!--
-  그래프 화면의 깃 그래프 표: 줄마다 판 하나(또는 접힌 판들 · 베이스 모델), 새것이 위.
-    칸      이어짐(줄기와 점) · 판 · 한 일 · F1 · 부모 대비 · 학습 · 파일
-    줄기    가중치를 이어받은 사슬. 고른 판까지의 길은 보라, 고른 판의 자손은 옅은 보라, 나머지는 회색(줄기마다 색을 칠하지 않는다)
-    점      베이스 모델 네모 · 판 동그라미(파일을 지웠거나 끝나지 못한 판은 빈 점선) · 접힌 판들 알약
+  그래프 화면의 깃 그래프 표: 줄마다 버전 하나(또는 접힌 버전들 · 베이스 모델), 새것이 위.
+    칸      이어짐(줄기와 점) · 버전 · 한 일 · 점수(모듈의 주 지표) · 부모 대비 · 학습 · 파일
+    줄기    가중치를 이어받은 사슬. 고른 버전까지의 길은 보라, 고른 버전의 자손은 옅은 보라, 나머지는 회색(줄기마다 색을 칠하지 않는다)
+    점      베이스 모델 네모 · 버전 동그라미(파일을 지웠거나 끝나지 못한 버전은 빈 점선) · 접힌 버전들 알약
   줄을 누르면 pick, 접힌 줄을 누르면 expand도 함께 알린다.
   놓인 칸이 51.25rem보다 좁으면(자세히가 열린 좁은 창) 학습 · 파일 칸을 뺀다.
 -->
@@ -120,8 +120,8 @@ function pick(row: GraphRow): void {
       class="sticky top-[52px] z-10 grid items-center gap-x-3 border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] pr-[18px] text-meta font-semibold text-muted-foreground"
       :style="{ gridTemplateColumns: columns, height: '32px' }"
     >
-      <span class="pl-3.5 whitespace-nowrap">이어짐</span><span class="whitespace-nowrap">판 · 새것부터</span><span>한 일</span>
-      <span class="text-right">F1</span><span class="text-right whitespace-nowrap">부모 대비</span>
+      <span class="pl-3.5 whitespace-nowrap">이어짐</span><span class="whitespace-nowrap">버전 · 새것부터</span><span>한 일</span>
+      <span class="text-right">점수</span><span class="text-right whitespace-nowrap">부모 대비</span>
       <template v-if="!isNarrow"><span class="text-right">학습</span><span class="text-right">파일</span></template>
     </div>
     <div class="relative">
@@ -182,8 +182,7 @@ function pick(row: GraphRow): void {
               isHollow(row) ? 'text-muted-foreground' : '',
             ]"
           >{{ rowName(row) }}</span>
-          <span v-if="row.version?.is_used" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-accent-foreground">쓰는 중</span>
-          <span v-else-if="row.version?.is_best" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">가장 좋은</span>
+          <span v-if="row.version?.is_best" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">가장 좋은</span>
           <span v-if="row.version && isActive(row.version)" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-accent-foreground">학습 중</span>
         </span>
         <span class="truncate text-meta text-muted-foreground">{{ howText(row, byKey) }}</span>

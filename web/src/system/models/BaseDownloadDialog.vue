@@ -1,8 +1,8 @@
 <!--
-  베이스 모델 받기 창: 허깅페이스 저장소 이름을 적어 살피고(판 · 모양 · 크기), 확인하면 받는다.
+  베이스 모델 받기 창: 허깅페이스 저장소 이름을 적어 살피고(커밋 · 모양 · 크기), 확인하면 받는다.
     1 이름   '소유자/이름' → [살피기](POST /base-models/inspect: 인코더가 아니거나 파일이 모자라면 까닭)
              name을 주고 열면(학습 준비 카드의 [모델 받기]: 기본 베이스 모델) 이름을 채우고 바로 살핀다
-    2 확인   판(커밋) · 종류 · 층 · 숨은 크기 · 최대 길이 · 파일 n · 크기 → [받기 n GB]
+    2 확인   커밋 · 종류 · 층 · 숨은 크기 · 최대 길이 · 파일 n · 크기 → [받기 n GB]
     3 받기   작업(POST /base-models)의 진행률을 1초마다 묻는다(학습 패키지가 없으면 먼저 '패키지 설치').
              끝나면 done(이름)을 알리고 닫는다, 실패 · 멈춤이면 까닭
   받기는 작업 실행기가 하므로 창을 닫아도 계속 받는다(작업 기록에 보인다). DENT를 종료하면 멈추고 다음에 이어 받지 않는다.
@@ -145,7 +145,7 @@ onBeforeUnmount(() => {
         <dl v-if="plan" class="m-0 grid grid-cols-[72px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5 text-ui" data-base-plan>
           <dt class="text-muted-foreground">모델</dt>
           <dd class="m-0 font-mono text-[12.5px] font-semibold break-all">{{ plan.name }}</dd>
-          <dt class="text-muted-foreground">판</dt>
+          <dt class="text-muted-foreground">커밋</dt>
           <dd class="m-0 font-mono text-[12.5px]">{{ plan.revision.slice(0, 7) }}</dd>
           <dt class="text-muted-foreground">모양</dt>
           <dd class="m-0 tabular-nums">{{ plan.model_type }} · {{ fmt(plan.layers) }}층 · 숨은 {{ fmt(plan.hidden) }} · 최대 {{ fmt(plan.max_tokens) }}토큰</dd>
@@ -155,7 +155,7 @@ onBeforeUnmount(() => {
             <span class="text-muted-foreground"> · {{ plan.files.map((file) => file.path).join(' · ') }}</span>
           </dd>
           <dt class="text-muted-foreground">둘 곳</dt>
-          <dd class="m-0 text-muted-foreground">storage/models/base · 판 고정 · 해시 확인</dd>
+          <dd class="m-0 text-muted-foreground">storage/models/base · 커밋 고정 · 해시 확인</dd>
         </dl>
 
         <div v-if="jobId !== null && plan && phase === 'packages'" class="grid gap-1.5" data-base-progress>

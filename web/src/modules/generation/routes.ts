@@ -10,13 +10,13 @@
 // 번호가 숫자가 아니면 '없는 화면'으로 간다.
 import type { RouteRecordRaw } from 'vue-router'
 
-import DataTab from '@/modules/generation/pages/DataTab.vue'
-import DatasetLayout from '@/modules/generation/pages/DatasetLayout.vue'
-import DiagnosisTab from '@/modules/generation/pages/DiagnosisTab.vue'
-import ImportPage from '@/modules/generation/pages/ImportPage.vue'
-import ImportsTab from '@/modules/generation/pages/ImportsTab.vue'
-import ReviewPage from '@/modules/generation/pages/ReviewPage.vue'
-import TrashTab from '@/modules/generation/pages/TrashTab.vue'
+const DataTab = () => import('@/modules/generation/pages/DataTab.vue')
+const DatasetLayout = () => import('@/modules/generation/pages/DatasetLayout.vue')
+const DiagnosisTab = () => import('@/modules/generation/pages/DiagnosisTab.vue')
+const ImportPage = () => import('@/modules/generation/pages/ImportPage.vue')
+const ImportsTab = () => import('@/modules/generation/pages/ImportsTab.vue')
+const ReviewPage = () => import('@/modules/generation/pages/ReviewPage.vue')
+const TrashTab = () => import('@/modules/generation/pages/TrashTab.vue')
 
 export const routes: RouteRecordRaw[] = [
   { path: '/generation/new', name: 'generation-new', component: ImportPage },
@@ -25,6 +25,30 @@ export const routes: RouteRecordRaw[] = [
     path: '/generation/:datasetId(\\d+)',
     component: DatasetLayout,
     children: [
+      {
+        path: 'work',
+        name: 'generation-work',
+        component: () => import('@/system/pages/DatasetWorkPage.vue'),
+        props: {
+          steps:
+            '대화 구조와 중복 지시, 개인정보, 도구 호출 형식을 점검합니다. 데이터 유형에 따라 응답과 선호 쌍도 확인합니다.',
+          tasks: [
+            {
+              title: '문제별 직접 검토',
+              detail: '진단에서 발견된 대화를 한 건씩 확인하고 처리합니다.',
+              path: 'review',
+            },
+            { title: '대화 원문 확인', detail: '메시지와 응답을 직접 열어 검토합니다.', path: 'data' },
+            { title: '의미 지도', detail: '내용이 가까운 대화를 찾아 비교합니다.', path: 'data?view=map' },
+          ],
+          offlineRules: false,
+        },
+      },
+      {
+        path: 'activity',
+        name: 'generation-activity',
+        component: () => import('@/system/pages/DatasetActivityPage.vue'),
+      },
       { path: '', name: 'generation-dataset', redirect: { name: 'generation-diagnosis' } },
       { path: 'diagnosis', name: 'generation-diagnosis', component: DiagnosisTab },
       { path: 'review', name: 'generation-review', component: ReviewPage },

@@ -1,21 +1,19 @@
 <!--
-  리더보드의 두 판 견주기(오른쪽 곁 패널): 같은 데이터로 학습한 판 둘.
+  리더보드의 두 버전 견주기(오른쪽 곁 패널): 같은 데이터로 학습한 버전 둘.
     위      판정(우연과 가를 수 없음 · 한쪽이 앞섬, 한쪽 부호 검정 p) · 점수 · 비용(시간 · 메모리 배수)
-    네 칸   둘 다 맞음 · 앞 판만 맞힘 · 뒤 판만 맞힘 · 둘 다 틀림(같은 다른 답). 칸을 누르면 그 항목들
+    네 칸   둘 다 맞음 · 앞 버전만 맞힘 · 뒤 버전만 맞힘 · 둘 다 틀림(같은 다른 답). 칸을 누르면 그 항목들
     다른 칸 베이스 모델 · 설정 · 시간 · 메모리 가운데 다른 것만
-  평가셋 항목마다 견주는 일은 모듈이 한다(tools.compare). [쓰는 모델로]는 쓰는 판이 아닌 쪽을 쓰는 모델로 둔다.
+  평가셋 항목마다 견주는 일은 모듈이 한다(tools.compare).
 -->
 <script setup lang="ts">
-import { BadgeCheck, GitCompareArrows, LoaderCircle, PanelRightClose } from '@lucide/vue'
+import { GitCompareArrows, PanelRightClose } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-import { useVersion } from '@/system/api'
 import { fileSize, fmt, pctText } from '@/system/format'
 import { errorMessage, isAbortError } from '@/system/http'
 import { settingParts, shortBase, totalSeconds } from '@/system/models/board'
 import { scoreText, secondsText } from '@/system/models/words'
 import type { ModuleVersionTools } from '@/system/module'
-import { pushToast } from '@/system/toasts'
 import type { GraphVersionRead, VersionCompareRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
@@ -25,12 +23,10 @@ const props = defineProps<{
   b: GraphVersionRead
   byId: Map<number, GraphVersionRead>
   tools: ModuleVersionTools
-  busy: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
-  changed: []
 }>()
 
 type Kind = 'a_only' | 'b_only' | 'both_wrong'
@@ -38,13 +34,10 @@ type Kind = 'a_only' | 'b_only' | 'both_wrong'
 const data = ref<VersionCompareRead | null>(null)
 const error = ref<string | null>(null)
 const kind = ref<Kind>('a_only')
-const using = ref(false)
 let controller: AbortController | null = null
 
 const items = computed(() => data.value?.items[kind.value] ?? [])
 const shownCount = computed(() => (data.value ? data.value[kind.value] : 0))
-// 쓰는 모델로 둘 판: 쓰는 판이 아닌 쪽(둘 다 아니면 뒤 판)
-const usable = computed(() => (props.b.is_used ? props.a : props.b))
 
 const verdict = computed(() => {
   const result = data.value
@@ -62,7 +55,7 @@ const cost = computed(() => {
   return parts.length ? `#${props.b.number} · ${parts.join(' · ')}` : '—'
 })
 
-// 다른 칸만: 이름 · 앞 판 값 · 뒤 판 값
+// 다른 칸만: 이름 · 앞 버전 값 · 뒤 버전 값
 const differences = computed(() => {
   const rows: { name: string; a: string; b: string }[] = [
     { name: '베이스', a: shortBase(props.a.base_model), b: shortBase(props.b.base_model) },
@@ -77,7 +70,7 @@ const differences = computed(() => {
   return rows.filter((row) => row.a !== row.b)
 })
 
-// 뒤 판이 앞 판의 몇 배인지: '1.5배 빠름' · '2.0배 느림'(낱말은 작을 때 · 클 때)
+// 뒤 버전이 앞 버전의 몇 배인지: '1.5배 빠름' · '2.0배 느림'(낱말은 작을 때 · 클 때)
 function ratioText(value: number, base: number, smaller: string, larger: string): string {
   const ratio = value / base
   return ratio < 1 ? `${(1 / ratio).toFixed(1)}배 ${smaller}` : `${ratio.toFixed(1)}배 ${larger}`
@@ -98,20 +91,6 @@ async function load(): Promise<void> {
   }
 }
 
-async function use(): Promise<void> {
-  if (using.value) return
-  using.value = true
-  try {
-    await useVersion(usable.value.dataset_id, usable.value.number)
-    pushToast({ tone: 'done', title: `쓰는 모델 #${usable.value.number}`, detail: usable.value.dataset_name, actions: [] })
-    emit('changed')
-  } catch (failure) {
-    pushToast({ tone: 'fail', title: '쓰는 모델로 두지 못함', detail: errorMessage(failure), actions: [] })
-  } finally {
-    using.value = false
-  }
-}
-
 watch(() => [props.a.id, props.b.id], load, { immediate: true })
 onBeforeUnmount(() => controller?.abort())
 </script>
@@ -125,7 +104,7 @@ onBeforeUnmount(() => controller?.abort())
     <div class="flex shrink-0 items-center gap-2 border-b py-2.5 pr-2 pl-4">
       <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground"><GitCompareArrows class="size-4" /></span>
       <span class="grid min-w-0 flex-1">
-        <b class="truncate text-body font-semibold">판 #{{ a.number }} ↔ 판 #{{ b.number }}</b>
+        <b class="truncate text-body font-semibold">버전 #{{ a.number }} ↔ 버전 #{{ b.number }}</b>
         <span class="truncate text-meta text-muted-foreground">{{ a.dataset_name }} · 같은 데이터</span>
       </span>
       <Button variant="quiet" size="icon-sm" aria-label="닫기" @click="emit('close')"><PanelRightClose /></Button>
@@ -203,11 +182,6 @@ onBeforeUnmount(() => controller?.abort())
           <div v-if="differences.length === 0" class="px-3 py-2 text-meta text-muted-foreground">다른 칸 없음 · 같은 설정</div>
         </section>
 
-        <div class="px-4">
-          <Button variant="outline" size="sm" class="w-full" :disabled="busy || using || usable.is_used" data-action="compare-use" @click="use">
-            <LoaderCircle v-if="using" class="animate-spin" /><BadgeCheck v-else />#{{ usable.number }} 쓰는 모델로
-          </Button>
-        </div>
       </template>
     </div>
   </aside>

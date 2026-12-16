@@ -38,8 +38,7 @@ DATE = re.compile(r"^(\d{4})-(\d{2})(-(\d{2}))?$")
 # 끝이 숫자인 번호 (주문 번호 · 상품 번호)
 NUMBERED = re.compile(r"^(.*?)(\d)$")
 
-# 규칙으로 만드는 실패 · LLM이 만드는 실패
-RULE_FAILURES = (Question.CONFIRM, Question.ARGS_GROUNDED, Question.RIGHT_TOOL)
+# LLM이 만드는 실패
 LLM_FAILURES = (Question.READ_RESULT, Question.ANSWER_GROUNDED)
 
 # LLM 고쳐 쓰기의 지시 (실패마다)

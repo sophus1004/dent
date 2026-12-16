@@ -2,6 +2,8 @@
 // 모두 /api/v1/classification 아래에 있다. 실패하면 system/http.ts의 ApiError(한국어 문장)를 던진다.
 // 파일 올리기·허깅페이스 미리 보기·데이터셋 이름 고치기·가져오기 기록·작업은 system/api.ts에 있다.
 import { request } from '@/system/http'
+import { makeModelEvalApi } from '@/system/model-evals/api'
+import { makeSplitApi } from '@/system/splits/api'
 import type { FixAdds } from '@/system/helper/useHelper'
 import type {
   ExampleRead,
@@ -24,9 +26,6 @@ import type {
   HelperStateRead,
   HelperUndoRead,
   ImportCreate,
-  LabelCreate,
-  LabelRead,
-  LabelUpdate,
   MapMatchesRead,
   MappingSuggestCreate,
   MapPointsRead,
@@ -45,13 +44,12 @@ import type {
   SuspectQuery,
   ModelBucket,
   ModelRowPageRead,
+  RowResult,
   TrainedModelDetailRead,
-  TrainedModelRead,
   TrainingCreate,
   TrainingPlanRead,
   TrainingSettings,
   TrainingStateRead,
-  SplitRead,
 } from '@/modules/classification/types'
 
 const BASE = '/api/v1/classification'
@@ -81,18 +79,6 @@ export function deleteDataset(datasetId: number): Promise<void> {
 /** 휴지통 비우기: 휴지통의 문장을 영구히 지운다. changed는 지운 수. */
 export function emptyTrash(datasetId: number): Promise<ChangedRead> {
   return request('DELETE', `${BASE}/datasets/${datasetId}/trash`)
-}
-
-// ---------- 라벨 ----------
-
-/** 라벨을 더한다. 같은 이름이 있으면 409. */
-export function createLabel(datasetId: number, data: LabelCreate): Promise<LabelRead> {
-  return request('POST', `${BASE}/datasets/${datasetId}/labels`, { body: data })
-}
-
-/** 라벨 이름·설명을 바꾼다. */
-export function updateLabel(labelId: number, data: LabelUpdate): Promise<LabelRead> {
-  return request('PATCH', `${BASE}/labels/${labelId}`, { body: data })
 }
 
 // ---------- 가져오기 ----------
@@ -136,16 +122,6 @@ export function updateRecord(recordId: number, data: RecordUpdate): Promise<Reco
 /** 여러 건을 한 번에 빼기·넣기·휴지통·되살리기·라벨 바꾸기. */
 export function bulkUpdateRecords(datasetId: number, data: BulkUpdate): Promise<ChangedRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/records/bulk`, { body: data })
-}
-
-/** 문장·라벨이 모두 같은 묶음마다 한 건만 남기고 나머지를 학습에서 뺀다. */
-export function cleanupDuplicates(datasetId: number): Promise<ChangedRead> {
-  return request('POST', `${BASE}/datasets/${datasetId}/cleanup/duplicates`)
-}
-
-/** 중복 정리로 뺀 것을 모두 다시 넣는다. */
-export function undoDuplicateCleanup(datasetId: number): Promise<ChangedRead> {
-  return request('POST', `${BASE}/datasets/${datasetId}/cleanup/duplicates/undo`)
 }
 
 // ---------- 진단 ----------
@@ -265,7 +241,7 @@ export function createExport(datasetId: number, data: ExportCreate): Promise<Exp
 
 // ---------- 학습 (학습 모드) ----------
 
-/** 학습 모드의 상태: 계획(장치마다 맞음 · 어림) · 모델 판 · 도는 학습 · 쓰는 모델 뒤 바뀐 것 */
+/** 학습 모드의 상태: 계획(장치마다 맞음 · 어림) · 모델 버전 · 도는 학습 · 가장 좋은 버전 뒤 바뀐 것 */
 export function getTraining(datasetId: number, signal?: AbortSignal): Promise<TrainingStateRead> {
   return request('GET', `${BASE}/datasets/${datasetId}/training`, { signal })
 }
@@ -273,19 +249,11 @@ export function getTraining(datasetId: number, signal?: AbortSignal): Promise<Tr
 // ---------- 분할 ----------
 
 /** 학습 · 평가 분할 요약 */
-export function getSplit(datasetId: number, signal?: AbortSignal): Promise<SplitRead> {
-  return request('GET', `${BASE}/datasets/${datasetId}/split`, { signal })
-}
+/** 분할 탭 · 나누기 · 패널의 [옮기기]가 쓰는 분할 API (/datasets/{id}/splits…). */
+export const splitApi = makeSplitApi(BASE)
 
-/** 누수 묶음(학습 · 평가 양쪽에 걸침)을 한쪽으로 맞춘다 */
-export function fixSplitLeaks(datasetId: number): Promise<SplitRead> {
-  return request('POST', `${BASE}/datasets/${datasetId}/split/fix-leaks`)
-}
-
-/** 평가셋 몫을 바꾸고 모든 문장을 규칙으로 다시 나눈다 */
-export function resplit(datasetId: number, share: number): Promise<SplitRead> {
-  return request('POST', `${BASE}/datasets/${datasetId}/split/resplit`, { body: { share } })
-}
+// 모델 모드 평가 탭(버전 × 대상 표 · 평가 시작 · 멈추기 · 칸 자세히)
+export const modelEvalApi = makeModelEvalApi(BASE)
 
 /** 직접 정한 설정 칸으로 다시 잰 계획(장치마다 메모리 · 시간 어림). 범위를 넘으면 422 */
 export function getTrainingPlan(
@@ -293,16 +261,21 @@ export function getTrainingPlan(
   settings: Partial<TrainingSettings>,
   signal?: AbortSignal,
   base?: string | null,
+  splits?: string[] | null,
 ): Promise<TrainingPlanRead> {
-  return request('GET', `${BASE}/datasets/${datasetId}/training/plan`, { query: { ...settings, base }, signal })
+  // splits: 분할마다 자리 '분할 번호:자리'(없으면 분할 이름으로 짐작)
+  return request('GET', `${BASE}/datasets/${datasetId}/training/plan`, {
+    query: { ...settings, base, splits: splits ?? undefined },
+    signal,
+  })
 }
 
-/** 학습 시작(한 번 학습 · 자동 개선, 설정은 자동 또는 직접). 조건이 맞지 않으면 422, 도우미가 도는 중이면 409 */
+/** 학습 시작(한 번 학습 · 되풀이 학습, 설정은 자동 또는 직접). 조건이 맞지 않으면 422, 도우미가 도는 중이면 409 */
 export function startTraining(datasetId: number, data: TrainingCreate): Promise<HelperRunRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/training`, { body: data })
 }
 
-/** [지금 끝내기]: 도는 학습을 끊고 지금까지 가장 좋은 판으로 끝낸다 */
+/** [지금 끝내기]: 도는 학습을 끊고 지금까지 가장 좋은 버전으로 끝낸다 */
 export function finishTraining(datasetId: number): Promise<HelperRunRead> {
   return request('POST', `${BASE}/datasets/${datasetId}/training/finish`)
 }
@@ -312,7 +285,7 @@ export function getTrainingHelper(datasetId: number, signal?: AbortSignal): Prom
   return request('GET', `${BASE}/datasets/${datasetId}/training/helper`, { signal })
 }
 
-/** 판 하나 자세히(칸마다 보기) */
+/** 버전 하나 자세히(칸마다 보기) */
 export function getTrainedModel(
   datasetId: number,
   number: number,
@@ -321,12 +294,12 @@ export function getTrainedModel(
   return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}`, { signal })
 }
 
-/** 두 판 견주기(평가셋 네 칸 · 엇갈린 문장 · 부호 검정) */
+/** 두 버전 견주기(평가셋 네 칸 · 엇갈린 문장 · 부호 검정) */
 export function compareTrainedModels(datasetId: number, a: number, b: number, signal?: AbortSignal): Promise<VersionCompareRead> {
   return request('GET', `${BASE}/datasets/${datasetId}/training/compare`, { query: { a, b }, signal })
 }
 
-/** 판들을 기준 판과 견준다(리더보드의 권함) */
+/** 버전들을 기준 버전과 견준다(리더보드의 권함) */
 export function trainedModelAgreement(
   datasetId: number,
   against: number,
@@ -336,7 +309,7 @@ export function trainedModelAgreement(
   return request('GET', `${BASE}/datasets/${datasetId}/training/agreement`, { query: { against, numbers }, signal })
 }
 
-/** 판들이 문장마다 고른 라벨(k/N · 라벨 의심 · 흔들림) */
+/** 버전들이 문장마다 고른 라벨(k/N · 라벨 의심 · 흔들림) */
 export function trainedModelItems(
   datasetId: number,
   numbers: number[],
@@ -346,16 +319,11 @@ export function trainedModelItems(
   return request('GET', `${BASE}/datasets/${datasetId}/training/items`, { query: { numbers, ...query }, signal })
 }
 
-/** 판을 쓰는 모델로 둔다 */
-export function setUsedModel(datasetId: number, number: number): Promise<TrainedModelRead> {
-  return request('POST', `${BASE}/datasets/${datasetId}/training/models/${number}/use`)
-}
-
-/** 판이 예측한 문장들: 틀린 것(칸으로 거름) 또는 잠근 평가셋(eval) */
+/** 버전이 예측한 문장들: 평가셋(eval) · 교차 검증, 맞음 · 틀림(result) · 칸(bucket)으로 거름 */
 export function listModelRows(
   datasetId: number,
   number: number,
-  query: { bucket?: ModelBucket | null; eval?: boolean; wrong?: boolean; limit?: number; offset?: number },
+  query: { bucket?: ModelBucket | null; eval?: boolean; result?: RowResult; limit?: number; offset?: number },
   signal?: AbortSignal,
 ): Promise<ModelRowPageRead> {
   return request('GET', `${BASE}/datasets/${datasetId}/training/models/${number}/rows`, { query, signal })

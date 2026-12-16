@@ -19,24 +19,28 @@ import { fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import ImportRun from '@/system/sources/ImportRun.vue'
+import DatasetTile from '@/system/layout/DatasetTile.vue'
 import ImportSteps from '@/system/sources/ImportSteps.vue'
 import SourceCheck from '@/system/sources/SourceCheck.vue'
 import ExampleList from '@/system/sources/ExampleList.vue'
 import SourcePicker from '@/system/sources/SourcePicker.vue'
+import SplitPlanCard from '@/system/sources/SplitPlanCard.vue'
+import { useSplitList } from '@/system/splits/useSplitList'
 import {
   defaultDatasetName,
   sourceKey,
   sourceName,
   sourceRowCount,
+  sourceSplitValues,
   toSourceCreate,
   type ImportPhase,
   type LoadedSource,
 } from '@/system/sources/source'
-import type { ImportRead, ImportSource } from '@/system/types'
+import type { ImportRead, ImportSource, SplitPlanCreate } from '@/system/types'
 import { Badge } from '@/system/ui/badge'
 import { Input } from '@/system/ui/input'
 
-import { createImport, getDataset, installExample, listExamples } from '@/modules/classification/api'
+import { createImport, getDataset, installExample, listExamples, splitApi } from '@/modules/classification/api'
 import { loadDatasets } from '@/modules/classification/datasets'
 import MappingStep from '@/modules/classification/MappingStep.vue'
 import { NEW_LABELS_KEY, type DatasetRead, type MappingDraft } from '@/modules/classification/types'
@@ -66,6 +70,15 @@ const targetId = computed(() => (route.params.datasetId ? Number(route.params.da
 const target = ref<DatasetRead | null>(null)
 const targetError = ref<string | null>(null)
 const isAdding = computed(() => targetId.value !== null)
+// 분할 계획 (4단계의 '분할' 카드). 데이터 추가면 데이터셋의 분할을 고를 수 있다.
+const splitPlan = ref<SplitPlanCreate>({ mode: 'source', values: [], follow_groups: true })
+const targetSplits = useSplitList(
+  splitApi,
+  computed(() => targetId.value ?? 0),
+)
+const splitValues = computed(() =>
+  source.value ? sourceSplitValues(source.value, mapping.value.split) : { values: [], hint: '' },
+)
 
 // 주소로 미리 고른 가져올 곳. 없으면 null
 const pickedSource = computed<ImportSource | null>(() => {
@@ -145,6 +158,7 @@ async function startImport(): Promise<ImportRead> {
     return createImport({
       ...toSourceCreate(loaded),
       dataset_id: targetId.value,
+      split_plan: splitPlan.value,
       new_dataset_name: null,
       mapping: { text, label, split },
     })
@@ -153,6 +167,7 @@ async function startImport(): Promise<ImportRead> {
   const isRetryIntoCreated = created !== null && created.name === trimmedName.value
   return createImport({
     ...toSourceCreate(loaded),
+    split_plan: splitPlan.value,
     dataset_id: isRetryIntoCreated ? created.id : null,
     new_dataset_name: isRetryIntoCreated ? null : trimmedName.value,
     mapping: { text, label, split },
@@ -200,6 +215,7 @@ function restart(): void {
   <TopBar :crumbs="crumbs" />
 
   <div class="mx-auto w-full max-w-[960px] space-y-6 px-5 py-7 md:px-8">
+    <h1 class="work-title flex items-center gap-3"><DatasetTile kind="classification"/>분류 데이터 {{isAdding?'추가':'가져오기'}}</h1>
     <ImportSteps :steps="STEPS" :current="step" />
 
     <template v-if="step === 1">
@@ -286,7 +302,7 @@ function restart(): void {
             <dd class="truncate font-medium">{{ sourceName(source) }}</dd>
             <template v-if="source.source === 'huggingface'">
               <dt class="text-muted-foreground">가져올 분할</dt>
-              <dd class="truncate font-mono">{{ source.splits.join(' · ') }} <span class="font-sans text-muted-foreground">→ 이름대로 학습 · 평가</span></dd>
+              <dd class="truncate font-mono">{{ source.splits.join(' · ') }} <span class="font-sans text-muted-foreground">→ 분할 그대로</span></dd>
             </template>
             <dt class="text-muted-foreground">줄 수</dt>
             <dd class="font-medium">{{ rowCount === null ? '—' : fmt(rowCount) }}</dd>
@@ -294,13 +310,21 @@ function restart(): void {
             <dd class="truncate font-mono">{{ mapping.text }}</dd>
             <dt class="text-muted-foreground">라벨 칸</dt>
             <dd class="truncate font-mono">{{ mapping.label }}</dd>
-            <dt class="text-muted-foreground">분할</dt>
+            <dt class="text-muted-foreground">분할 칸</dt>
             <dd class="truncate">
               <span v-if="mapping.split" class="font-mono">{{ mapping.split }}</span>
-              <span v-else class="text-muted-foreground">규칙 · 평가셋 15% · 같은 글은 한쪽</span>
+              <span v-else class="text-muted-foreground">없음</span>
             </dd>
           </dl>
         </div>
+        <SplitPlanCard
+          v-model:plan="splitPlan"
+          class="mt-4"
+          :values="splitValues.values"
+          :count-hint="splitValues.hint"
+          :existing="isAdding ? targetSplits.splits.value : []"
+          :disabled="LOCKED_PHASES.includes(phase)"
+        />
       </template>
 
       <template #result="{ read }">

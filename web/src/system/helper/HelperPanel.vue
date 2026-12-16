@@ -275,7 +275,8 @@ const elapsed = computed(() => {
   const seconds = Math.max(0, Math.round((end - Date.parse(run.value.created_at)) / 1000))
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 })
-const stepCount = computed(() => Math.max(0, (run.value?.steps.length ?? 1) - 1))
+// 학습 작업은 실행 중 단계가 추가된다. 현재 단계명을 표시해 1/1이 완료로 보이지 않게 한다.
+const currentStep = computed(() => run.value?.steps.find((step) => step.status === 'running')?.title)
 // 마지막 허락 카드 (그 카드만 버튼을 켠다)
 const lastPermissionId = computed(() => [...events.value].reverse().find((event) => event.kind === 'permission')?.id ?? null)
 
@@ -290,7 +291,11 @@ watch(
 
 // 끝나면 가장 최근 보고를 펼친다.
 watch(
-  () => [...(run.value?.steps ?? [])].reverse().find((step) => step.key.startsWith('report') && step.status === 'done')?.key,
+  () => {
+    const latest = run.value
+    if (props.api.canRunRules && latest?.status === 'done' && !latest.model) return latest.steps.at(-1)?.key
+    return [...(latest?.steps ?? [])].reverse().find((step) => step.key.startsWith('report') && step.status === 'done')?.key
+  },
   (key) => {
     if (key) openSteps.value = new Set([...openSteps.value, key])
   },
@@ -429,20 +434,20 @@ function deltaGrade(step: HelperStep): Grade {
     aria-label="도우미"
     :data-helper-panel="isBeside ? 'beside' : 'over'"
   >
-    <div class="grid gap-2 border-b px-4 pt-3 pb-2.5">
+    <div class="grid gap-2 border-b bg-linear-to-r from-accent/60 to-card px-4 pt-4 pb-3">
       <div class="flex items-center gap-2">
-        <span class="inline-flex items-center gap-1.5 text-[15px] font-[650]"><Sparkles class="size-4 text-primary" />{{ title ?? '도우미' }}</span>
+        <span class="inline-flex items-center gap-1.5 text-[17px] font-bold"><Sparkles class="size-4 text-primary" />{{ title ?? '도우미' }}</span>
         <Tooltip v-if="stateWord && run">
           <TooltipTrigger as-child>
             <span
-              class="inline-flex h-5 cursor-default items-center gap-1 rounded-md px-[7px] text-meta font-semibold whitespace-nowrap"
+              class="inline-flex min-h-5 min-w-0 cursor-default items-center gap-1 rounded-md px-[7px] text-meta font-semibold"
               :class="stateWord.tone"
               tabindex="0"
               data-helper-status
             >
               <LoaderCircle v-if="run.status === 'running'" class="size-3 animate-spin" />
               <Hand v-else-if="run.status === 'asking'" class="size-3" />
-              {{ stateWord.word }}<template v-if="run.status === 'running'"> · {{ run.step_now }}/{{ stepCount }}</template>
+              {{ stateWord.word }}<template v-if="run.status === 'running' && currentStep"> · {{ currentStep }}</template>
             </span>
           </TooltipTrigger>
           <TooltipContent v-if="run.error" class="max-w-[320px]">{{ run.error }}</TooltipContent>
@@ -488,6 +493,15 @@ function deltaGrade(step: HelperStep): Grade {
             <RotateCcw v-else-if="run" /><Play v-else />{{ run ? '다시 시작' : '시작' }}
           </Button>
           <Button
+            v-else-if="!loading && run && !canStartConnected && api.canRunRules && !settingsOpen"
+            type="button"
+            size="sm"
+            data-action="helper-rule-options"
+            @click="openSettings"
+          >
+            규칙만 실행
+          </Button>
+          <Button
             v-else-if="!loading && !canStartConnected"
             type="button"
             variant="outline"
@@ -514,11 +528,13 @@ function deltaGrade(step: HelperStep): Grade {
         </span>
       </div>
       <div v-if="run" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground" data-helper-facts>
-        <span class="inline-flex items-center gap-1"><Pencil class="size-3" />바꿈 <b class="font-semibold text-foreground">{{ fmt(run.changed) }}</b></span>
-        <span class="inline-flex items-center gap-1"><Hand class="size-3" />보류 <b class="font-semibold" :class="run.held ? 'text-warning-ink' : 'text-foreground'">{{ fmt(run.held) }}</b></span>
-        <span>LLM <b class="font-semibold text-foreground">{{ fmt(run.llm_tokens) }}</b></span>
-        <span>판정 모델 <b class="font-semibold text-foreground">{{ fmt(run.decision_model_calls) }}</b></span>
-        <span class="tabular-nums">{{ elapsed }}</span>
+        <template v-if="api.hasLeft !== false || run.changed || run.held || run.llm_tokens || run.decision_model_calls">
+          <span class="inline-flex items-center gap-1"><Pencil class="size-3" />바꿈 <b class="font-semibold text-foreground">{{ fmt(run.changed) }}</b></span>
+          <span class="inline-flex items-center gap-1"><Hand class="size-3" />보류 <b class="font-semibold" :class="run.held ? 'text-warning-ink' : 'text-foreground'">{{ fmt(run.held) }}</b></span>
+          <span>LLM <b class="font-semibold text-foreground">{{ fmt(run.llm_tokens) }}</b></span>
+          <span>판정 모델 <b class="font-semibold text-foreground">{{ fmt(run.decision_model_calls) }}</b></span>
+        </template>
+        <span class="tabular-nums">경과 {{ elapsed }}</span>
         <span class="ml-auto truncate font-mono text-[11px]" :title="run.model ?? ''">{{ run.model }}</span>
       </div>
       <div v-if="actionError" class="flex items-start gap-1.5 text-ui" role="alert">
@@ -543,7 +559,7 @@ function deltaGrade(step: HelperStep): Grade {
           :class="dotTone(step)"
           :title="step.title"
         >
-          <template v-if="step.status === 'done'">✓</template><template v-else>{{ step.no }}</template>
+          <template v-if="step.status === 'done'">✓</template><template v-else>{{ step.no + 1 }}</template>
         </span>
         <span
           v-if="index < run.steps.length - 1"
@@ -581,8 +597,8 @@ function deltaGrade(step: HelperStep): Grade {
           <dd class="m-0">{{ api.intro?.does ?? '진단 읽기 → 규칙 · 판정 모델 · LLM으로 고치기' }}</dd>
           <dt class="text-muted-foreground">반영</dt>
           <dd class="m-0">{{ api.intro?.applies ?? '바로 · 단계마다 되돌리기 · 영구 삭제 없음' }}</dd>
-          <dt class="text-muted-foreground">연결</dt>
-          <dd class="m-0 flex items-center gap-3">
+          <dt v-if="api.intro?.connections.length !== 0" class="text-muted-foreground">연결</dt>
+          <dd v-if="api.intro?.connections.length !== 0" class="m-0 flex items-center gap-3">
             <span v-if="(api.intro?.connections ?? ['llm', 'decision_model']).includes('llm')" class="inline-flex items-center gap-1.5">
               <span class="size-1.5 rounded-full" :class="llmConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'" />LLM
             </span>
@@ -598,7 +614,7 @@ function deltaGrade(step: HelperStep): Grade {
             class="flex h-8 items-center gap-2 rounded-lg px-2.5 text-ui"
             :class="planStep.permission ? 'text-warning-ink' : 'text-muted-foreground'"
           >
-            <span class="w-4 text-meta font-bold text-subtle-foreground">{{ index }}</span>
+            <span class="w-4 text-meta font-bold text-subtle-foreground">{{ index + 1 }}</span>
             <Lock v-if="planStep.permission" class="size-3.5" />{{ planStep.title }}
             <span
               v-if="planStep.key && planValues[planStep.key]"
@@ -667,7 +683,7 @@ function deltaGrade(step: HelperStep): Grade {
             @click="toggle(step)"
           >
             <component :is="statusIcon(step.status).icon" class="size-[15px]" :class="statusIcon(step.status).tone" />
-            <span class="text-[11px] font-bold whitespace-nowrap text-muted-foreground tabular-nums">{{ step.no }}</span>
+            <span class="text-[11px] font-bold whitespace-nowrap text-muted-foreground tabular-nums">{{ step.no + 1 }}</span>
             <span class="flex min-w-0 flex-wrap items-center gap-1.5">
               <span
                 class="font-semibold whitespace-nowrap"
@@ -719,7 +735,7 @@ function deltaGrade(step: HelperStep): Grade {
                 <span class="size-[5px] animate-pulse rounded-full bg-primary/60 [animation-delay:0.2s]" />
                 <span class="size-[5px] animate-pulse rounded-full bg-primary/60 [animation-delay:0.4s]" />
               </span>
-              생각 중
+              {{ api.hasLeft === false ? '진행 중' : '처리 중' }}
             </div>
           </div>
         </div>
@@ -729,12 +745,13 @@ function deltaGrade(step: HelperStep): Grade {
           :dataset-id="datasetId"
           :api="api"
           :disabled="isRunning || busy !== null"
+          :manual-only="api.canRunRules && !canStartConnected"
           @fix="helper.fix"
         />
       </template>
     </div>
 
-    <div v-if="run" class="flex min-h-11 items-center gap-2 border-t bg-muted/35 py-1.5 pr-3 pl-4 text-ui text-muted-foreground">
+    <div v-if="run && (api.hasLeft !== false || run.changed)" class="flex min-h-11 items-center gap-2 border-t bg-muted/35 py-1.5 pr-3 pl-4 text-ui text-muted-foreground">
       <span>바뀐 것 <b class="font-semibold text-foreground">{{ fmt(run.changed) }}</b></span>
       <Button
         type="button"

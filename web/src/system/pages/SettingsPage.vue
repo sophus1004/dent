@@ -34,34 +34,19 @@ const current = computed(() => SETTINGS_SECTIONS.find((item) => item.id === sect
 
 <template>
   <TopBar :crumbs="[{ label: '설정', icon: Settings, to: settingsPath('models') }, { label: current.label }]" />
-
-  <div class="@container mx-auto w-full max-w-[1080px] px-5 py-7 md:px-8">
-    <div class="grid grid-cols-[11rem_minmax(0,1fr)] items-start gap-8 @max-[45rem]:grid-cols-1 @max-[45rem]:gap-4">
-      <nav
-        class="sticky top-[76px] flex flex-col gap-0.5 @max-[45rem]:static @max-[45rem]:flex-row @max-[45rem]:overflow-x-auto"
-        aria-label="설정 칸"
+  <main class="page space-y-5">
+    <h1 class="work-title">시스템 설정</h1>
+    <nav class="work-tabs" aria-label="설정 칸">
+      <RouterLink
+        v-for="item in SETTINGS_SECTIONS"
+        :key="item.id"
+        :to="settingsPath(item.id)"
+        :aria-current="item.id === section ? 'page' : undefined"
+        :data-settings-section="item.id"
       >
-        <RouterLink
-          v-for="item in SETTINGS_SECTIONS"
-          :key="item.id"
-          :to="settingsPath(item.id)"
-          class="flex h-8 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-ui whitespace-nowrap transition-colors"
-          :class="
-            item.id === section
-              ? 'bg-card font-semibold text-foreground shadow-[0_0_0_1px_var(--border)]'
-              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-          "
-          :aria-current="item.id === section ? 'page' : undefined"
-          :data-settings-section="item.id"
-        >
-          <component :is="item.icon" class="size-4 shrink-0" />{{ item.label }}
-        </RouterLink>
-      </nav>
-
-      <div class="min-w-0">
-        <h1 class="mb-4 text-title font-semibold">{{ current.label }}</h1>
-        <component :is="SECTION_COMPONENTS[section]" :key="section" />
-      </div>
-    </div>
-  </div>
+        <component :is="item.icon" class="size-4 shrink-0" />{{ item.label }}
+      </RouterLink>
+    </nav>
+    <component :is="SECTION_COMPONENTS[section]" :key="section" />
+  </main>
 </template>

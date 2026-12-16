@@ -1,22 +1,39 @@
 // 생성 모듈: 지시 · 응답 대화로 된 LLM 학습 데이터(SFT · 선호 쌍 · 지시만 · 도구 호출). system에 이 모양(DentModule)으로 내놓는다.
-import { Plus } from '@lucide/vue'
+import { MessagesSquare, Plus } from '@lucide/vue'
 
+import { fmt } from '@/system/format'
 import type { DentModule } from '@/system/module'
 
 import { startAnalysis } from '@/modules/generation/api'
-import { loadDatasets } from '@/modules/generation/datasets'
+import { datasets, loadDatasets, loadFailed } from '@/modules/generation/datasets'
 import HomeSection from '@/modules/generation/HomeSection.vue'
 import { notifyJobFinished } from '@/modules/generation/jobEvents'
 import { ANALYSIS_PHASE_NAMES } from '@/modules/generation/map/analysis'
 import RecentCard from '@/modules/generation/RecentCard.vue'
 import { routes } from '@/modules/generation/routes'
-import SidebarSection from '@/modules/generation/SidebarSection.vue'
 
 const generation: DentModule = {
   id: 'generation',
   name: '생성',
+  workspace: {
+    icon: MessagesSquare,
+    color: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+    description: '대화, 선호 쌍, 도구 호출을 검토해 학습 데이터 준비',
+    failed: () => loadFailed.value,
+    reload: loadDatasets,
+    list: () =>
+      datasets.value?.map((d) => ({
+        ...d,
+        size: `대화 ${fmt(d.conversation_count)}건`,
+        hint: !d.conversation_count
+          ? '대화 없음'
+          : d.problem_count
+            ? `검토할 대화 ${fmt(d.problem_count)}건`
+            : '대화 품질 확인',
+        ...(!d.conversation_count && { tab: 'add', action: '데이터 추가' }),
+      })) ?? null,
+  },
   routes,
-  SidebarSection,
   HomeSection,
   RecentCard,
   commands: [{ label: '생성 데이터셋 가져오기', icon: Plus, to: '/generation/new' }],

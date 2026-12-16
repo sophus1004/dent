@@ -21,6 +21,7 @@ import { fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import TopBar from '@/system/layout/TopBar.vue'
 import ImportRun from '@/system/sources/ImportRun.vue'
+import DatasetTile from '@/system/layout/DatasetTile.vue'
 import ImportSteps from '@/system/sources/ImportSteps.vue'
 import ExampleList from '@/system/sources/ExampleList.vue'
 import SourceCheck from '@/system/sources/SourceCheck.vue'
@@ -234,6 +235,7 @@ function restart(): void {
   <TopBar :crumbs="crumbs" />
 
   <div class="mx-auto w-full max-w-[960px] space-y-6 px-5 py-7 md:px-8">
+    <h1 class="work-title flex items-center gap-3"><DatasetTile kind="generation"/>생성 데이터 {{isAdding?'추가':'가져오기'}}</h1>
     <ImportSteps :steps="STEPS" :current="step" />
 
     <template v-if="step === 1">

@@ -1,0 +1,219 @@
+/* 정식 작업 화면의 공통 제목, 메뉴, 작업 카드. 넓은 표와 그래프는 화면 너비를 그대로 쓴다. */
+.work-title {
+  font-size: 26px;
+  line-height: 1.35;
+  font-weight: 730;
+  letter-spacing: -0.035em;
+}
+.work-tabs,
+.work-subtabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+}
+.work-tabs {
+  border-bottom: 1px solid var(--border-strong);
+}
+.work-tabs > a,
+.work-subtabs > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-weight: 600;
+  transition:
+    color 0.15s,
+    background 0.15s;
+}
+.work-tabs > a {
+  padding: 11px 2px 12px;
+  margin-bottom: -1px;
+  font-size: 15px;
+  border-bottom: 3px solid transparent;
+}
+.work-tabs > a[aria-current='page'] {
+  border-color: var(--primary);
+  font-weight: 700;
+}
+.work-tabs > a:is(:hover, [aria-current='page']) {
+  color: var(--primary);
+}
+.work-subtabs {
+  gap: 5px;
+}
+.work-subtabs > a {
+  padding: 7px 12px;
+  border-radius: 9px;
+}
+.work-subtabs > a:is(:hover, [aria-current='page']) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.dataset-heading {
+  padding: 24px 24px 0;
+}
+.dataset-workspace {
+  container: workspace / inline-size;
+}
+.dataset-workspace > :where(.dataset-heading, div[class*='max-w-']) {
+  margin-inline: auto;
+  max-width: 1320px;
+}
+.dataset-workspace > [data-review] {
+  max-width: 1480px;
+}
+.dataset-workspace :where(.card) {
+  box-shadow:
+    0 2px 5px #23244905,
+    0 1px 2px #24223f04;
+}
+.dataset-workspace :where(.card) > :where(div:first-child) > h2 {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+.dataset-workspace [aria-label='종합 상태'] [data-goal-guide] {
+  padding: 20px 24px;
+  background: linear-gradient(115deg, var(--accent), var(--card));
+}
+.dataset-workspace [data-next-title] {
+  font-size: 17px;
+  line-height: 1.5;
+  font-weight: 690;
+}
+.dataset-workspace [aria-label='종합 상태'] .caps {
+  font-size: 13px;
+  letter-spacing: 0;
+}
+.dataset-workspace [aria-label='종합 상태'] [data-overall] {
+  font-size: 23px;
+}
+.dataset-workspace [data-training-start] {
+  display: grid;
+  gap: 18px;
+  align-items: start;
+}
+.training-plan > div:last-child {
+  border: 0;
+}
+.training-summary {
+  min-width: 0;
+}
+.training-summary [data-training-plan] {
+  padding: 0;
+  gap: 10px;
+  border: 0;
+  background: none;
+  line-height: 1.6;
+}
+.training-summary [data-training-plan] li > span:first-child {
+  color: var(--primary);
+  padding-top: 2px;
+}
+.training-summary [data-training-blocked] {
+  background: color-mix(in srgb, var(--danger) 4%, var(--card));
+}
+.training-summary [data-training-blocked] svg {
+  flex-shrink: 0;
+}
+@container workspace (min-width:66rem) {
+  .dataset-workspace [data-training-start] {
+    grid-template-columns: minmax(0, 1fr) minmax(325px, 32%);
+  }
+  .training-summary {
+    position: sticky;
+    top: 68px;
+    max-height: calc(100dvh - 88px);
+    overflow: auto;
+  }
+}
+@media (min-width: 80rem) {
+  .dataset-heading {
+    padding-inline: 32px;
+  }
+}
+@container workspace (max-width:42rem) {
+  .dataset-heading {
+    padding: 16px 16px 0;
+  }
+  .dataset-heading h1 {
+    font-size: 21px;
+  }
+  .dataset-heading .work-tabs {
+    gap: 0 12px;
+  }
+  .dataset-heading .work-tabs a {
+    font-size: 14px;
+    padding-block: 8px;
+  }
+  .dataset-heading [data-action] {
+    padding-inline: 9px;
+    font-size: 13px;
+  }
+  .dataset-workspace > div[class*='px-6'] {
+    padding-inline: 16px;
+  }
+  .training-plan > div.grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    overflow-x: auto;
+  }
+  .dataset-workspace [aria-label='종합 상태'] [data-goal-guide] {
+    padding: 16px;
+  }
+  .dataset-workspace [aria-label='등급별 검사 수'] > div {
+    padding-inline: 10px;
+  }
+}
+[data-dialog$='-export'] {
+  border-radius: 16px;
+}
+[data-dialog$='-export'] [data-format][aria-pressed='true'] {
+  background: var(--accent);
+  box-shadow: none;
+}
+[data-dialog$='-export'] [data-format] {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+@media (max-width: 40rem) {
+  [data-dialog$='-export'] > div.grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+@container workspace (max-width:50rem) {
+  .dataset-workspace .data-results {
+    overflow-x: auto;
+  }
+  .data-results > table {
+    min-width: 45rem;
+  }
+  .data-results > div {
+    min-width: fit-content;
+  }
+}
+@container workspace (max-width:26rem) {
+  .dataset-heading [data-action]:not([data-action='dataset-menu']) > svg {
+    display: none;
+  }
+  .dataset-heading [data-action] {
+    padding-inline: 7px;
+  }
+  .dataset-heading .work-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0 2px;
+  }
+  .dataset-heading .work-tabs a {
+    font-size: 13px;
+  }
+  .dataset-heading .work-subtabs {
+    gap: 3px;
+  }
+  .dataset-heading .work-subtabs > a {
+    padding: 6px 8px;
+  }
+}

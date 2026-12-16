@@ -11,14 +11,14 @@
 // 번호가 숫자가 아니면 '없는 화면'으로 간다.
 import type { RouteRecordRaw } from 'vue-router'
 
-import DataTab from '@/modules/evaluation/pages/DataTab.vue'
-import DatasetLayout from '@/modules/evaluation/pages/DatasetLayout.vue'
-import DiagnosisTab from '@/modules/evaluation/pages/DiagnosisTab.vue'
-import ImportPage from '@/modules/evaluation/pages/ImportPage.vue'
-import ImportsTab from '@/modules/evaluation/pages/ImportsTab.vue'
-import ReviewPage from '@/modules/evaluation/pages/ReviewPage.vue'
-import TrashTab from '@/modules/evaluation/pages/TrashTab.vue'
-import ValidationTab from '@/modules/evaluation/pages/ValidationTab.vue'
+const DataTab = () => import('@/modules/evaluation/pages/DataTab.vue')
+const DatasetLayout = () => import('@/modules/evaluation/pages/DatasetLayout.vue')
+const DiagnosisTab = () => import('@/modules/evaluation/pages/DiagnosisTab.vue')
+const ImportPage = () => import('@/modules/evaluation/pages/ImportPage.vue')
+const ImportsTab = () => import('@/modules/evaluation/pages/ImportsTab.vue')
+const ReviewPage = () => import('@/modules/evaluation/pages/ReviewPage.vue')
+const TrashTab = () => import('@/modules/evaluation/pages/TrashTab.vue')
+const ValidationTab = () => import('@/modules/evaluation/pages/ValidationTab.vue')
 
 export const routes: RouteRecordRaw[] = [
   { path: '/evaluation/new', name: 'evaluation-new', component: ImportPage },
@@ -27,6 +27,29 @@ export const routes: RouteRecordRaw[] = [
     path: '/evaluation/:datasetId(\\d+)',
     component: DatasetLayout,
     children: [
+      {
+        path: 'work',
+        name: 'evaluation-work',
+        component: () => import('@/system/pages/DatasetWorkPage.vue'),
+        props: {
+          steps: '중복 과제, 도구 호출 형식, 사람과 채점기의 판정 차이를 검토합니다.',
+          tasks: [
+            { title: '실행 결과 직접 검토', detail: '문제가 있는 실행을 한 건씩 확인하고 판정합니다.', path: 'review' },
+            { title: '과제와 실행 확인', detail: '실행 기록과 사람의 정답을 비교합니다.', path: 'data' },
+            {
+              title: '채점기 검증',
+              detail: '채점 결과와 사람의 판정이 얼마나 일치하는지 확인합니다.',
+              path: 'validation',
+            },
+          ],
+          offlineRules: false,
+        },
+      },
+      {
+        path: 'activity',
+        name: 'evaluation-activity',
+        component: () => import('@/system/pages/DatasetActivityPage.vue'),
+      },
       { path: '', name: 'evaluation-dataset', redirect: { name: 'evaluation-diagnosis' } },
       { path: 'diagnosis', name: 'evaluation-diagnosis', component: DiagnosisTab },
       { path: 'review', name: 'evaluation-review', component: ReviewPage },

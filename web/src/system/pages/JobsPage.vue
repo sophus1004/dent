@@ -288,6 +288,9 @@ function reasonText(job: JobRead): string {
 
   <div class="flex flex-1 items-start">
     <div class="min-w-0 flex-1 space-y-4 px-6 py-5 xl:px-8">
+      <div class="space-y-1"><h1 class="work-title">작업 기록</h1>
+        <p class="text-ui text-muted-foreground">작업을 선택하면 세부 진행 상황과 실패 원인을 확인할 수 있습니다.</p>
+      </div>
       <!-- 결론 -->
       <section class="grid grid-cols-[minmax(0,2.6fr)_repeat(5,minmax(0,1fr))] gap-2.5 max-xl:grid-cols-3" aria-label="요약">
         <div class="card flex items-center gap-3 px-4 py-3 max-xl:col-span-3" :data-verdict="verdict?.tone">

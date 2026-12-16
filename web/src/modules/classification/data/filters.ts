@@ -8,8 +8,8 @@ import type {
   RecordProblem,
   RecordQuery,
   RecordStatus,
-  SplitName,
 } from '@/modules/classification/types'
+import { isSplitFilter } from '@/system/splits/words'
 
 // 한 쪽에 보이는 문장 수
 export const PAGE_SIZE = 50
@@ -37,14 +37,7 @@ export const PROBLEM_NAMES: Record<RecordProblem, string> = {
   split_leak: '분할 누수',
 }
 
-// 학습 · 평가 분할 거르기
-export const SPLITS: SplitName[] = ['train', 'eval']
-export const SPLIT_NAMES: Record<SplitName, string> = {
-  train: '학습',
-  eval: '평가',
-}
-
-// 쓰는 모델이 틀린 문장의 칸 (학습 모드의 '틀린 것' · 세 칸에서 [데이터에서 열기]로 온다)
+// 가장 좋은 버전이 틀린 문장의 칸 (버전 페이지 · 학습 모드의 세 칸에서 [데이터에서 열기]로 온다)
 export const MODEL_BUCKETS: ModelBucket[] = ['data', 'model', 'unsure']
 export const MODEL_BUCKET_NAMES: Record<ModelBucket, string> = {
   data: '데이터 탓',
@@ -73,10 +66,10 @@ export interface DataFilters {
   labelId: number | null
   status: RecordStatus
   problem: RecordProblem | null
-  // 쓰는 모델이 틀린 문장의 칸. 없으면 null
+  // 가장 좋은 버전이 틀린 문장의 칸. 없으면 null
   modelBucket: ModelBucket | null
-  // 학습 · 평가 한쪽. 없으면 null
-  split: SplitName | null
+  // 분할(번호 글 · 'none'). 없으면 null
+  split: string | null
 }
 
 // 주소에서 읽은 데이터 탭의 모든 값
@@ -104,14 +97,14 @@ export function readDataQuery(query: LocationQuery): DataQuery {
   const status = text(query.status) as RecordStatus
   const problem = text(query.problem) as RecordProblem
   const modelBucket = text(query.model) as ModelBucket
-  const split = text(query.split) as SplitName
+  const split = text(query.split)
   return {
     q: text(query.q).trim(),
     labelId: positiveInt(query.label),
     status: STATUSES.includes(status) ? status : DEFAULT_STATUS,
     problem: PROBLEMS.includes(problem) ? problem : null,
     modelBucket: MODEL_BUCKETS.includes(modelBucket) ? modelBucket : null,
-    split: SPLITS.includes(split) ? split : null,
+    split: isSplitFilter(split) ? split : null,
     page: positiveInt(query.page) ?? 1,
     recordId: positiveInt(query.record),
     view: text(query.view) === 'map' ? 'map' : DEFAULT_VIEW,

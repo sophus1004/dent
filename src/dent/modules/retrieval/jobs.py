@@ -1,5 +1,6 @@
 """검색 모듈이 작업 실행기에 맡기는 일: 가져오기(import), 뜻 분석(analysis), 도우미(helper),
-오답 찾기(mine), 오답 훑기(negative_scan), 반복 구간 살피기(scan), 내보내기(export).
+오답 찾기(mine), 오답 훑기(negative_scan), 반복 구간 살피기(scan), 내보내기(export), 학습(train),
+평가 데이터로 재기(eval_run).
 
 작업 실행기(dent.worker)가 HANDLERS와 FAILURE_HANDLERS를 가져가 쓴다.
 처리 함수는 작업 한 줄을 받아 자기 세션을 열고 일을 한다. 실패하면 모듈의 기록(가져오기 · 분석 · 실행 · 내보내기)과
@@ -11,12 +12,23 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
-from dent.modules.retrieval import exporting, helper, importing, mining, repeats, semantic
+from dent.modules.retrieval import (
+    evaluating,
+    exporting,
+    helper,
+    importing,
+    mining,
+    model_evals,
+    repeats,
+    semantic,
+    training,
+)
 from dent.modules.retrieval import service as retrieval_service
 from dent.system import exports as exports_service
 from dent.system import helper as helper_service
 from dent.system import imports as imports_service
 from dent.system import jobs
+from dent.system import model_evals as evals_service
 from dent.system.db import get_sessionmaker
 from dent.system.exceptions import AppError
 from dent.system.models import HelperRunStatus, Job
@@ -35,6 +47,7 @@ SCAN_UNEXPECTED_ERROR_MESSAGE = "반복 구간을 살피는 중 뜻밖의 오류
 LENGTH_UNEXPECTED_ERROR_MESSAGE = "토큰을 다시 세는 중 뜻밖의 오류가 났습니다. 로그를 확인하세요."
 EXPORT_UNEXPECTED_ERROR_MESSAGE = "파일을 만드는 중 뜻밖의 오류가 났습니다. 로그를 확인하세요."
 EXPORT_INTERRUPTED_MESSAGE = "내보내기가 여러 번 중간에 끊겨 멈췄습니다. 다시 만들어 주세요."
+TRAINING_INTERRUPTED_MESSAGE = "학습이 여러 번 중간에 끊겨 멈췄습니다. 다시 시작해 주세요."
 
 JobHandler = Callable[[Job], Awaitable[None]]
 
@@ -154,6 +167,7 @@ async def run_helper_job(
                 fix=[str(key) for key in job.params["fix"]] if "fix" in job.params else None,
                 round_no=int(job.params.get("round", 0)),
                 waited_fix=bool(job.params.get("waited", False)),
+                rules_only=bool(job.params.get("rules_only", False)),
                 transport=transport,
                 decision_model_transport=decision_model_transport,
                 embedding_transport=embedding_transport,
@@ -391,6 +405,92 @@ async def _fail_export(*, export_id: int, job_id: int, message: str) -> None:
         )
 
 
+# ---------- 학습 ----------
+
+
+async def run_training_job(job: Job, *, command: list[str] | None = None) -> None:
+    """학습 도우미 실행 하나(한 번 학습)를 처리하고, 실행 상태에 맞춰 작업을 끝낸다.
+
+    command는 테스트가 학습 프로세스 대신 가짜를 줄 때만.
+    """
+    run_id = int(job.params["run_id"])
+    try:
+        async with get_sessionmaker()() as session:
+            await training.run_training(
+                session,
+                run_id=run_id,
+                job_id=job.id,
+                device=str(job.params["device"]),
+                settings=dict(job.params["settings"]),
+                manual_keys=list(job.params.get("manual") or []),
+                base=job.params.get("base"),
+                split_roles=job.params.get("splits"),
+                command=command,
+            )
+    except Exception:
+        # 다시 던지지 않는다. 던지면 작업 실행기가 작업의 문장을 자기 문장으로 덮어쓴다.
+        logger.exception("검색 학습 실행 %d번이 뜻밖의 오류로 멈췄습니다.", run_id)
+        async with get_sessionmaker()() as session:
+            await training.fail_training(
+                session, run_id=run_id, message=training.UNEXPECTED_MESSAGE
+            )
+    async with get_sessionmaker()() as session:
+        run = await helper_service.get_run(session, run_id=run_id)
+        if run.status == HelperRunStatus.FAILED:
+            await jobs.fail_job(
+                session, job_id=job.id, message=run.error or training.UNEXPECTED_MESSAGE
+            )
+        elif run.status == HelperRunStatus.STOPPED:
+            await jobs.cancel_job(session, job_id=job.id)
+        else:
+            await jobs.finish_job(session, job_id=job.id, result={"status": run.status})
+        # fail_job은 스스로 커밋하고, 취소 · 끝내기는 부른 쪽이 커밋한다.
+        await session.commit()
+
+
+async def fail_interrupted_training(job: Job) -> None:
+    """너무 여러 번 끊겨 실패로 둔 학습을 실패로 맞춘다."""
+    async with get_sessionmaker()() as session:
+        await training.fail_training(
+            session,
+            run_id=int(job.params["run_id"]),
+            message=job.error or TRAINING_INTERRUPTED_MESSAGE,
+        )
+
+
+# ---------- 평가 데이터로 재기 ----------
+
+
+async def run_eval_job(job: Job, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    """평가 데이터를 로드한 버전으로 잰다. transport는 테스트가 모델 서버 대신 가짜를 줄 때만."""
+    run_id = int(job.params["run_id"])
+    try:
+        async with get_sessionmaker()() as session:
+            await evaluating.run_eval(session, run_id=run_id, job_id=job.id, transport=transport)
+        return
+    except AppError as error:
+        # 로드되지 않음 · 준비 전 · 모델 서버가 답하지 않음: 사람이 고칠 수 있어 그 문장을 그대로 보인다.
+        logger.warning("평가 데이터 재기 %d번이 실패했습니다: %s", run_id, error.message)
+        message = error.message
+    except Exception:
+        # 다시 던지지 않는다. 던지면 작업 실행기가 작업의 문장을 자기 문장으로 덮어쓴다.
+        logger.exception("평가 데이터 재기 %d번이 뜻밖의 오류로 멈췄습니다.", run_id)
+        message = evaluating.UNEXPECTED_MESSAGE
+    async with get_sessionmaker()() as session:
+        await evaluating.fail_eval_run(session, run_id=run_id, message=message)
+        await jobs.fail_job(session, job_id=job.id, message=message)
+
+
+async def fail_interrupted_eval(job: Job) -> None:
+    """너무 여러 번 끊겨 실패로 둔 재기를 실패로 맞춘다."""
+    async with get_sessionmaker()() as session:
+        await evaluating.fail_eval_run(
+            session,
+            run_id=int(job.params["run_id"]),
+            message=job.error or evaluating.INTERRUPTED_MESSAGE,
+        )
+
+
 # 이 모듈의 작업 (모듈 이름, 작업 종류)
 IMPORT_JOB = (retrieval_service.MODULE_NAME, imports_service.IMPORT_JOB_KIND)
 ANALYSIS_JOB = (retrieval_service.MODULE_NAME, semantic.ANALYSIS_JOB_KIND)
@@ -400,6 +500,42 @@ NEGATIVE_SCAN_JOB = (retrieval_service.MODULE_NAME, mining.NEGATIVE_SCAN_JOB_KIN
 SCAN_JOB = (retrieval_service.MODULE_NAME, repeats.SCAN_JOB_KIND)
 LENGTH_JOB = (retrieval_service.MODULE_NAME, retrieval_service.LENGTH_JOB_KIND)
 EXPORT_JOB = (retrieval_service.MODULE_NAME, exports_service.EXPORT_JOB_KIND)
+# ---------- 모델 평가 ----------
+
+
+async def run_model_eval_job(job: Job, *, command: list[str] | None = None) -> None:
+    """모델 평가 한 번(로드 → 대상마다 재기 → 언로드)을 처리하고, 평가 상태에 맞춰 작업을 끝낸다.
+
+    command는 테스트가 학습 프로세스 대신 가짜를 줄 때만.
+    """
+    eval_id = int(job.params["eval_id"])
+    try:
+        async with get_sessionmaker()() as session:
+            await model_evals.run_eval(session, eval_id=eval_id, job_id=job.id, command=command)
+    except Exception:
+        # 다시 던지지 않는다. 던지면 작업 실행기가 작업의 문장을 자기 문장으로 덮어쓴다.
+        logger.exception("검색 모델 평가 %d번이 뜻밖의 오류로 멈췄습니다.", eval_id)
+        async with get_sessionmaker()() as session:
+            await evals_service.fail_eval(
+                session, eval_id=eval_id, message=evals_service.UNEXPECTED_MESSAGE
+            )
+    async with get_sessionmaker()() as session:
+        await evals_service.settle_job(session, job_id=job.id, eval_id=eval_id)
+
+
+async def fail_interrupted_model_eval(job: Job) -> None:
+    """너무 여러 번 끊겨 실패로 둔 모델 평가를 실패로 맞춘다."""
+    async with get_sessionmaker()() as session:
+        await evals_service.fail_eval(
+            session,
+            eval_id=int(job.params["eval_id"]),
+            message=job.error or evals_service.UNEXPECTED_MESSAGE,
+        )
+
+
+MODEL_EVAL_JOB = (retrieval_service.MODULE_NAME, evals_service.MODEL_EVAL_JOB_KIND)
+TRAINING_JOB = (retrieval_service.MODULE_NAME, training.TRAINING_JOB_KIND)
+EVAL_RUN_JOB = (retrieval_service.MODULE_NAME, evaluating.EVAL_RUN_JOB_KIND)
 
 # (모듈 이름, 작업 종류)별 처리 함수. 작업 실행기의 HANDLERS에 그대로 더해진다.
 HANDLERS: dict[tuple[str, str], JobHandler] = {
@@ -411,6 +547,9 @@ HANDLERS: dict[tuple[str, str], JobHandler] = {
     SCAN_JOB: run_scan_job,
     LENGTH_JOB: run_length_job,
     EXPORT_JOB: run_export_job,
+    TRAINING_JOB: run_training_job,
+    MODEL_EVAL_JOB: run_model_eval_job,
+    EVAL_RUN_JOB: run_eval_job,
 }
 
 # (모듈 이름, 작업 종류)별 뒷정리 함수. 작업 실행기의 FAILURE_HANDLERS에 그대로 더해진다.
@@ -419,4 +558,7 @@ FAILURE_HANDLERS: dict[tuple[str, str], JobHandler] = {
     ANALYSIS_JOB: fail_interrupted_analysis,
     HELPER_JOB: fail_interrupted_helper,
     EXPORT_JOB: fail_interrupted_export,
+    TRAINING_JOB: fail_interrupted_training,
+    MODEL_EVAL_JOB: fail_interrupted_model_eval,
+    EVAL_RUN_JOB: fail_interrupted_eval,
 }

@@ -46,7 +46,6 @@ STEP_RUNNING = "running"
 STEP_DONE = "done"
 STEP_SKIPPED = "skipped"
 STEP_ASK = "ask"
-STEP_LOCKED = "locked"
 # 문에 걸림: 앞 단계에 심각이 남아 이 단계로 가지 않았다
 STEP_BLOCKED = "blocked"
 
@@ -132,11 +131,6 @@ def agent_tool(
 def seconds(started: float) -> str:
     """time.monotonic()으로 잰 시작에서 지금까지의 초 (화면의 걸린 시간)."""
     return f"{time.monotonic() - started:.1f}초"
-
-
-def with_step(steps: list[dict[str, Any]], key: str, **fields: Any) -> list[dict[str, Any]]:
-    """단계 줄에서 key 단계의 칸만 바꾼 새 목록."""
-    return [{**row, **fields} if row.get("key") == key else dict(row) for row in steps]
 
 
 def more(total: int, shown: int) -> str:

@@ -30,8 +30,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from dent.system.db import Base, check_in
-from dent.system.models import EMPTY_JSON_OBJECT, EmbeddingModel
-from dent.system.splits import DEFAULT_EVAL_SHARE, Split
+from dent.system.models import EMPTY_JSON_OBJECT, EmbeddingModel, Split
+from dent.system.splits import DEFAULT_EVAL_SHARE
 from dent.system.text import TEXT_HASH_LENGTH
 
 # 라벨 이름의 최대 길이
@@ -43,8 +43,6 @@ TEXT_MAX_LENGTH = 10_000
 # 뺀 이유·지도 상태 값의 최대 길이
 EXCLUDE_REASON_MAX_LENGTH = 16
 
-# 분할 값(train · eval)의 최대 길이
-SPLIT_MAX_LENGTH = 8
 MAP_STATUS_MAX_LENGTH = 16
 
 # 도우미 실행 설정의 기본값: 새 문장(라벨 균형)의 목표 배율. 가장 많은 라벨 ÷ 이 배율까지 모자란 라벨을 채운다
@@ -123,7 +121,6 @@ class Record(Base):
     __tablename__ = "classification_records"
     __table_args__ = (
         CheckConstraint(check_in("exclude_reason", ExcludeReason), name="exclude_reason"),
-        CheckConstraint(check_in("split", Split), name="split"),
         # 같은 문장 찾기(중복·충돌)는 데이터셋 안에서 해시로 묶는다. 라벨·상태까지
         # 인덱스에 담아 두면 DB가 표를 읽지 않고 인덱스만 해시 순서대로 훑어 센다.
         # 수백만 건에서 진단과 문제 목록이 몇 배 빨라진다(표를 해시 순서로 뒤져 읽지 않으므로).
@@ -138,8 +135,6 @@ class Record(Base):
         Index("ix_classification_records_dataset_id_label_id", "dataset_id", "label_id"),
         # 가져오기를 다시 돌릴 때 그 가져오기가 넣은 줄을 지운다.
         Index("ix_classification_records_dataset_id_import_id", "dataset_id", "import_id"),
-        # 분할마다 세기 · 거르기 (데이터 탭 · 학습)
-        Index("ix_classification_records_dataset_id_split", "dataset_id", "split"),
     )
 
     # 문장 번호
@@ -164,9 +159,11 @@ class Record(Base):
     # 같은 문장을 찾는 열쇠. 유니코드 정규화(NFC)하고 공백을 하나로 줄인 문장의 sha256.
     text_hash: Mapped[str] = mapped_column(String(TEXT_HASH_LENGTH))
 
-    # 학습 · 평가 분할. 가져올 때 원본의 분할 칸이나 묶음 열쇠의 해시로 정하고, 사람이 옮길 수 있다.
-    # 새로 만든 문장(도우미)은 늘 학습이다(만든 글로 평가하지 않게).
-    split: Mapped[str] = mapped_column(String(SPLIT_MAX_LENGTH), server_default=Split.TRAIN.value)
+    # 분할(system_splits). 가져올 때 원본 분할 · 규칙으로 정하고 나누기 · 옮기기로 바꾼다. 비면 '분할 없음'.
+    # 새로 만든 문장(도우미)은 학습용 분할에 둔다(만든 글로 평가하지 않게). 분할마다 세기 · 거르기가 잦다.
+    split_id: Mapped[int | None] = mapped_column(
+        ForeignKey("system_splits.id", ondelete="SET NULL"), index=True
+    )
 
     # 학습에서 뺀 이유: manual · duplicate. 비어 있으면 학습에 쓴다.
     exclude_reason: Mapped[str | None] = mapped_column(String(EXCLUDE_REASON_MAX_LENGTH))
@@ -191,6 +188,9 @@ class Record(Base):
     # 라벨 정보(Label).
     # lazy="raise": 미리 불러오지 않은 라벨에 접근하면 바로 에러를 내서 N+1을 막는다.
     label: Mapped[Label | None] = relationship(lazy="raise")
+
+    # 분할 정보(system_splits). 라벨처럼 미리 불러온 곳에서만 읽는다(N+1 방지).
+    split: Mapped[Split | None] = relationship(lazy="raise")
 
 
 class Map(Base):
@@ -459,7 +459,7 @@ class ModelBucket(StrEnum):
 
 
 class ModelPrediction(Base):
-    """학습한 모델 판이 문장 하나를 예측한 것.
+    """학습한 모델 버전이 문장 하나를 예측한 것.
 
     평가셋 밖 문장은 그 문장을 학습하지 않은 폴드의 모델이 예측한 값(교차 검증 예측, OOF)이고,
     평가셋 문장은 마지막 모델이 예측한 값이다. 틀린 문장은 누가 고칠지(bucket)로 나눈다.
@@ -469,14 +469,14 @@ class ModelPrediction(Base):
     __table_args__ = (
         CheckConstraint(check_in("bucket", ModelBucket), name="bucket"),
         UniqueConstraint("model_id", "record_id"),
-        # 데이터 탭의 '모델이 틀린 것' 거르기는 판과 칸으로 찾는다.
+        # 데이터 탭의 '모델이 틀린 것' 거르기는 버전과 칸으로 찾는다.
         Index("ix_classification_model_predictions_bucket", "model_id", "bucket"),
     )
 
     # 예측 번호
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
 
-    # 학습한 모델 판. 판을 지우면 예측도 지운다.
+    # 학습한 모델 버전. 버전을 지우면 예측도 지운다.
     model_id: Mapped[int] = mapped_column(
         ForeignKey("system_trained_models.id", ondelete="CASCADE")
     )
@@ -509,3 +509,27 @@ class ModelPrediction(Base):
         ForeignKey("classification_labels.id", ondelete="SET NULL")
     )
     decision_model_prob: Mapped[float | None] = mapped_column(REAL)
+
+
+class ModelEvalResult(Base):
+    """모델 평가의 대상 하나에서 문장 하나를 예측한 결과(점수는 system_model_eval_scores).
+
+    문장을 영구히 지워도 결과가 남게 문장 번호에 외래 키를 걸지 않고 글 · 라벨 이름을 함께 남긴다.
+    """
+
+    __tablename__ = "classification_model_eval_results"
+
+    # 결과 번호
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # 점수(평가 · 대상). 점수를 지우면 결과도 지운다. 점수마다 결과를 읽는다.
+    score_id: Mapped[int] = mapped_column(
+        ForeignKey("system_model_eval_scores.id", ondelete="CASCADE"), index=True
+    )
+    # 문장 번호(잴 때) · 글
+    record_id: Mapped[int] = mapped_column(BigInteger)
+    text: Mapped[str] = mapped_column(Text)
+    # 정답 라벨 이름 · 모델이 고른 라벨 이름 · 그 확률 · 맞았는지
+    label: Mapped[str] = mapped_column(String(LABEL_NAME_MAX_LENGTH))
+    predicted: Mapped[str] = mapped_column(String(LABEL_NAME_MAX_LENGTH))
+    probability: Mapped[float] = mapped_column(REAL)
+    correct: Mapped[bool] = mapped_column(Boolean)

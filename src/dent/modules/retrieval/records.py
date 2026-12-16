@@ -12,7 +12,7 @@ from sqlalchemy import and_, delete, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.modules.retrieval import edits, problems, repeats
+from dent.modules.retrieval import edits, origins, problems, repeats, splitting
 from dent.modules.retrieval import service as retrieval_service
 from dent.modules.retrieval.models import (
     Document,
@@ -44,6 +44,7 @@ from dent.modules.retrieval.service import (
 from dent.modules.retrieval.text_rules import lexical_overlap
 from dent.system import datasets as datasets_service
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
+from dent.system.models import Split
 from dent.system.text import make_text_hash
 
 # 한 쪽의 최대 크기
@@ -61,6 +62,11 @@ USES_SHOWN = 50
 NEARBY_SHOWN = 5
 
 QUERY_NOT_FOUND_MESSAGE = "질의를 찾을 수 없습니다."
+SPLIT_REQUIRED_MESSAGE = "옮길 분할을 고르세요."
+SPLIT_FILTER_MESSAGE = "분할 거르기는 분할 번호 · none입니다."
+
+# 분할 거르기의 '분할 없음'
+SPLIT_NONE = "none"
 DOCUMENT_NOT_FOUND_MESSAGE = "문서를 찾을 수 없습니다."
 STALE_MESSAGE = "그 사이 다른 곳에서 고쳤습니다. 다시 불러온 뒤 고치세요."
 OTHER_DATASET_MESSAGE = "같은 데이터셋의 질의 · 문서가 아닙니다."
@@ -75,6 +81,8 @@ class QueryRow:
     negative_count: int
     positives: list[DocumentBriefRead]
     marks: list[str]
+    # 분할 이름 (분할 없음이면 None)
+    split_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,21 +117,43 @@ async def list_queries(
     problem: str | None,
     limit: int,
     offset: int,
+    split: str | None = None,
+    answer: str | None = None,
 ) -> tuple[list[QueryRow], int]:
-    """질의 한 쪽과 조건에 맞는 전체 수. 데이터셋이 없으면 NotFoundError."""
+    """질의 한 쪽과 조건에 맞는 전체 수. 데이터셋이 없으면 NotFoundError.
+
+    split을 주면 학습 · 평가 한쪽만, answer(정답 모양)를 주면 그 모양의 질의만.
+    """
     await retrieval_service.get_dataset(db, dataset_id=dataset_id)
     settings = await retrieval_service.find_settings(db, dataset_id=dataset_id)
     analysis = await retrieval_service.latest_done_analysis(db, dataset_id=dataset_id)
     analysis_id = analysis.id if analysis else None
     conditions = [Query.dataset_id == dataset_id, _query_status(status)]
     if q:
-        conditions.append(Query.text.ilike(f"%{_escape_like(q)}%", escape="\\"))
+        conditions.append(Query.text.ilike(retrieval_service.contains_pattern(q), escape="\\"))
     if source is not None:
         conditions.append(Query.source == source.value)
-    if problem:
+    if problem == "split_leak":
+        # 누수 묶음은 정답 원문 · 근접 중복 이음까지 따져야 해 파이썬으로 센다(splitting.leaks).
+        leaked = [
+            query_id
+            for group in await splitting.leaks(db, dataset_id=dataset_id)
+            for query_id in group
+        ]
+        conditions.append(Query.id.in_(leaked or [-1]))
+    elif problem:
         conditions.append(
             problems.query_problem(problem, settings=settings, analysis_id=analysis_id)
         )
+    if split == SPLIT_NONE:
+        conditions.append(Query.split_id.is_(None))
+    elif split is not None:
+        if not split.isdigit():
+            raise InvalidInputError(SPLIT_FILTER_MESSAGE)
+        conditions.append(Query.split_id == int(split))
+    if answer is not None:
+        shapes = origins.answer_shapes(dataset_id).subquery()
+        conditions.append(Query.id.in_(select(shapes.c.query_id).where(shapes.c.shape == answer)))
     total = int(await db.scalar(select(func.count()).select_from(Query).where(*conditions)) or 0)
     page = list(
         (
@@ -180,6 +210,12 @@ async def query_rows(
             await db.scalars(select(Query.id).where(Query.id.in_(ids), condition))
         ).all():
             marks[query_id].append(problem)
+    split_ids = {query.split_id for query in queries if query.split_id is not None}
+    split_of = dict(
+        (await db.execute(select(Split.id, Split.name).where(Split.id.in_(split_ids or {-1}))))
+        .tuples()
+        .all()
+    )
     return [
         QueryRow(
             query=query,
@@ -187,14 +223,15 @@ async def query_rows(
             negative_count=int(counts.get(query.id, (0, 0))[1]),
             positives=positives.get(query.id, []),
             marks=marks[query.id],
+            split_name=split_of.get(query.split_id or 0),
         )
         for query in queries
     ]
 
 
-async def get_query(db: AsyncSession, *, query_id: int) -> Query:
+async def get_query(db: AsyncSession, *, query_id: int, for_update: bool = False) -> Query:
     """질의 하나. 없으면 NotFoundError."""
-    query = await db.get(Query, query_id, populate_existing=True)
+    query = await db.get(Query, query_id, populate_existing=True, with_for_update=for_update)
     if query is None:
         raise NotFoundError(QUERY_NOT_FOUND_MESSAGE)
     return query
@@ -207,6 +244,7 @@ class RankedItem:
     document: Document
     grade: int | None
     source: str | None
+    conflict: bool
     rank: int | None
     similarity: float | None
     flag: str | None
@@ -257,6 +295,7 @@ async def get_query_detail(db: AsyncSession, *, query_id: int) -> QueryDetail:
             document=document,
             grade=judgment.grade if judgment else None,
             source=judgment.source if judgment else None,
+            conflict=judgment.conflict if judgment else False,
             rank=rank,
             similarity=similarity,
             flag=flag[0] if flag else None,
@@ -309,6 +348,13 @@ async def get_query_detail(db: AsyncSession, *, query_id: int) -> QueryDetail:
         for rank, similarity, document in rankings
         if rank > RANKED_TOP and document.id in judged
     ]
+    # 분석 뒤 새로 추가한 문서와 검색 결과 밖 판정도 직접 검토할 수 있게 한다.
+    unseen = set(judged).difference(document.id for _, _, document in rankings)
+    if unseen:
+        unranked = await db.scalars(
+            select(Document).where(Document.id.in_(unseen), DOCUMENT_ACTIVE).order_by(Document.id)
+        )
+        outside.extend(item(document, None, None) for document in unranked)
     positive_ranks = [
         ranked.rank
         for ranked in [*top, *outside]
@@ -324,8 +370,11 @@ async def get_query_detail(db: AsyncSession, *, query_id: int) -> QueryDetail:
 
 
 async def update_query(db: AsyncSession, *, query_id: int, data: QueryUpdate) -> Query:
-    """질의 하나를 고친다. 없으면 NotFoundError, 그 사이 고쳤으면 ConflictError."""
-    query = await get_query(db, query_id=query_id)
+    """질의 하나를 고친다. 없으면 NotFoundError, 그 사이 고쳤으면 ConflictError.
+
+    수정 번호를 확인하기 전에 행 잠금을 잡는다. 분할은 묶음째 옮긴다.
+    """
+    query = await get_query(db, query_id=query_id, for_update=True)
     if query.row_version != data.row_version:
         raise ConflictError(STALE_MESSAGE)
     now = datetime.now(UTC)
@@ -341,15 +390,30 @@ async def update_query(db: AsyncSession, *, query_id: int, data: QueryUpdate) ->
     if data.trashed is not None:
         query.trashed_at = now if data.trashed else None
     query.row_version += 1
+    if data.split_id is not None and data.split_id != query.split_id:
+        await db.flush()
+        await splitting.move(
+            db, dataset_id=query.dataset_id, query_ids=[query.id], split_id=data.split_id
+        )
     await datasets_service.touch_dataset(db, dataset_id=query.dataset_id)
     await db.commit()
     return await get_query(db, query_id=query_id)
 
 
 async def bulk_update_queries(db: AsyncSession, *, dataset_id: int, data: QueryBulkUpdate) -> int:
-    """여러 질의에 한 번에 한다. 실제로 바뀐 수를 돌려준다."""
+    """여러 질의에 한 번에 한다. 실제로 바뀐 수를 돌려준다.
+
+    move_split는 묶음째 split_id의 분할로 옮긴다(분할이 없으면 NotFoundError).
+    """
     await retrieval_service.get_dataset(db, dataset_id=dataset_id)
     base = and_(Query.dataset_id == dataset_id, Query.id.in_(data.query_ids))
+    if data.action == "move_split":
+        if data.split_id is None:
+            raise InvalidInputError(SPLIT_REQUIRED_MESSAGE)
+        mine = list(await db.scalars(select(Query.id).where(base)))
+        return await splitting.move(
+            db, dataset_id=dataset_id, query_ids=mine, split_id=data.split_id
+        )
     now = datetime.now(UTC)
     if data.action == "exclude":
         statement = (
@@ -397,7 +461,7 @@ async def list_documents(
     analysis_id = analysis.id if analysis else None
     conditions = [Document.dataset_id == dataset_id, _document_status(status)]
     if q:
-        pattern = f"%{_escape_like(q)}%"
+        pattern = retrieval_service.contains_pattern(q)
         conditions.append(
             or_(
                 Document.text.ilike(pattern, escape="\\"),
@@ -485,9 +549,11 @@ async def document_rows(
     ]
 
 
-async def get_document(db: AsyncSession, *, document_id: int) -> Document:
+async def get_document(db: AsyncSession, *, document_id: int, for_update: bool = False) -> Document:
     """문서 하나. 없으면 NotFoundError."""
-    document = await db.get(Document, document_id, populate_existing=True)
+    document = await db.get(
+        Document, document_id, populate_existing=True, with_for_update=for_update
+    )
     if document is None:
         raise NotFoundError(DOCUMENT_NOT_FOUND_MESSAGE)
     return document
@@ -513,10 +579,11 @@ class DocumentDetail:
     nearby: list[JudgedQuery]
     synthetic: list[JudgedQuery]
     siblings: list[Document]
+    layers: origins.DocumentLayers | None
 
 
 async def get_document_detail(db: AsyncSession, *, document_id: int) -> DocumentDetail:
-    """문서 패널: 쓰는 질의 · 가까운 질의(판정 없음, 분석이 있으면) · 만든 질의 · 같은 원문의 청크."""
+    """문서 패널: 쓰는 질의 · 가까운 질의(판정 없음, 분석이 있으면) · 만든 질의 · 같은 원문의 조각 · 세 층."""
     document = await get_document(db, document_id=document_id)
     settings = await retrieval_service.find_settings(db, dataset_id=document.dataset_id)
     analysis = await retrieval_service.latest_done_analysis(db, dataset_id=document.dataset_id)
@@ -607,27 +674,20 @@ async def get_document_detail(db: AsyncSession, *, document_id: int) -> Document
             )
         ).all()
     ]
-    siblings: list[Document] = []
-    if document.source_document_id is not None:
-        siblings = list(
-            (
-                await db.scalars(
-                    select(Document)
-                    .where(
-                        Document.source_document_id == document.source_document_id,
-                        Document.id != document.id,
-                        DOCUMENT_ACTIVE,
-                    )
-                    .order_by(Document.chunk_index)
-                )
-            ).all()
-        )
-    return DocumentDetail(row=row, uses=uses, nearby=nearby, synthetic=synthetic, siblings=siblings)
+    layers = await origins.document_layers(db, document=document)
+    return DocumentDetail(
+        row=row,
+        uses=uses,
+        nearby=nearby,
+        synthetic=synthetic,
+        siblings=layers.siblings if layers else [],
+        layers=layers,
+    )
 
 
 async def update_document(db: AsyncSession, *, document_id: int, data: DocumentUpdate) -> Document:
     """문서 하나를 고친다. 없으면 NotFoundError, 그 사이 고쳤으면 ConflictError."""
-    document = await get_document(db, document_id=document_id)
+    document = await get_document(db, document_id=document_id, for_update=True)
     if document.row_version != data.row_version:
         raise ConflictError(STALE_MESSAGE)
     is_text_changed = (data.title is not None and data.title != document.title) or (
@@ -692,7 +752,7 @@ async def bulk_update_documents(
 
 
 async def set_judgment(
-    db: AsyncSession, *, query_id: int, document_id: int, grade: int
+    db: AsyncSession, *, query_id: int, document_id: int, grade: int, restore_conflict: bool = False
 ) -> Judgment:
     """(질의, 문서) 판정을 둔다(사람). 같은 데이터셋이 아니면 InvalidInputError, 없으면 NotFoundError.
 
@@ -707,13 +767,18 @@ async def set_judgment(
         document_id=document_id,
         dataset_id=query.dataset_id,
         grade=grade,
+        conflict=restore_conflict,
         source=JudgmentSource.HUMAN.value,
         overlap=lexical_overlap(query.text, document.text),
     )
     await db.execute(
         statement.on_conflict_do_update(
             index_elements=["query_id", "document_id"],
-            set_={"grade": grade, "source": JudgmentSource.HUMAN.value, "conflict": False},
+            set_={
+                "grade": grade,
+                "source": JudgmentSource.HUMAN.value,
+                "conflict": restore_conflict,
+            },
         )
     )
     await _close_suggestions(db, query_id=query_id, document_id=document_id)
@@ -737,9 +802,11 @@ async def delete_judgment(db: AsyncSession, *, query_id: int, document_id: int) 
     await db.commit()
 
 
-async def split_document(db: AsyncSession, *, document_id: int) -> int:
+async def split_document(
+    db: AsyncSession, *, document_id: int, preview_key: str | None = None
+) -> int:
     """문서 나누기(사람): 원문을 가리고 청크를 더한다. 만든 청크 수. 길지 않으면 InvalidInputError."""
-    pieces = await edits.split_document(db, document_id=document_id)
+    pieces = await edits.split_document(db, document_id=document_id, preview_key=preview_key)
     await db.commit()
     return len(pieces)
 
@@ -783,11 +850,6 @@ def _document_status(status: str):
     if status == "trash":
         return Document.trashed_at.is_not(None)
     return DOCUMENT_ACTIVE
-
-
-def _escape_like(text: str) -> str:
-    """LIKE 거르기에서 %, _, \\ 를 글자 그대로 찾게 한다."""
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 async def _close_suggestions(db: AsyncSession, *, query_id: int, document_id: int) -> None:

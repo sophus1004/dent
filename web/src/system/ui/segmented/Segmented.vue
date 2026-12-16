@@ -26,8 +26,9 @@ const model = defineModel<T>({ required: true })
       class="h-[22px] min-w-7 rounded-[5px] px-2 text-ui font-[550] tabular-nums transition-colors disabled:opacity-45"
       :class="model === option.value ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:text-foreground'"
       :aria-checked="model === option.value"
-      :disabled="disabled"
+      :disabled="disabled || option.disabled"
       :data-value="option.value"
+      :data-todo="option.todo"
       @click="model = option.value"
     >
       {{ option.label }}

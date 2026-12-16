@@ -28,12 +28,16 @@ async def list_datasets(db: AsyncSession, *, module: str | None = None) -> list[
     return list((await db.scalars(query)).all())
 
 
-async def get_dataset(db: AsyncSession, *, dataset_id: int, module: str | None = None) -> Dataset:
+async def get_dataset(
+    db: AsyncSession, *, dataset_id: int, module: str | None = None, for_update: bool = False
+) -> Dataset:
     """데이터셋 하나. 없거나, module을 줬는데 다른 모듈의 것이면 NotFoundError."""
     # populate_existing: 같은 세션에서 방금 고친 값(수정 시각 등)을 DB에서 새로 읽는다.
     query = (
         select(Dataset).where(Dataset.id == dataset_id).execution_options(populate_existing=True)
     )
+    if for_update:
+        query = query.with_for_update()
     dataset = await db.scalar(query)
     is_other_module = dataset is not None and module is not None and dataset.module != module
     if dataset is None or is_other_module:

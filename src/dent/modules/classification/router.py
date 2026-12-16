@@ -15,6 +15,7 @@ from dent.modules.classification import exporting as exporting_service
 from dent.modules.classification import helper as helper_agent
 from dent.modules.classification import helper_tools
 from dent.modules.classification import mapping as mapping_service
+from dent.modules.classification import model_evals as model_evals_service
 from dent.modules.classification import overview as overview_service
 from dent.modules.classification import records as records_service
 from dent.modules.classification import semantic_checks as checks_service
@@ -25,6 +26,7 @@ from dent.modules.classification import training as training_service
 from dent.modules.classification.models import Map
 from dent.modules.classification.schemas import (
     ChangedRead,
+    ConfusionCellRead,
     DatasetRead,
     DatasetSummaryRead,
     DecisionModelCheckRead,
@@ -64,13 +66,11 @@ from dent.modules.classification.schemas import (
     RecordRead,
     RecordStatusFilter,
     RecordUpdate,
+    RowResultName,
     SemanticGradesRead,
     SettingsRead,
     SettingsUpdate,
     SkewLabelRead,
-    SplitName,
-    SplitRead,
-    SplitResplit,
     StaleRead,
     SuspectAccept,
     SuspectCountsRead,
@@ -88,6 +88,7 @@ from dent.modules.classification.schemas import (
 )
 from dent.system import base_models
 from dent.system import helper as helper_service
+from dent.system import model_evals as evals_service
 from dent.system import training as system_training
 from dent.system.config import get_settings
 from dent.system.db import get_db
@@ -101,6 +102,17 @@ from dent.system.schemas import (
     HelperLeftRead,
     HelperRunRead,
     ImportRead,
+    ModelEvalBoardRead,
+    ModelEvalCreate,
+    ModelEvalPlanCreate,
+    ModelEvalPlanRead,
+    ModelEvalScoreRead,
+    SplitCreate,
+    SplitPreviewRead,
+    SplitRead,
+    SplitRequestCreate,
+    SplitsRead,
+    SplitUpdate,
 )
 
 router = APIRouter(prefix=f"/{classification_service.MODULE_NAME}", tags=["분류"])
@@ -110,6 +122,9 @@ DEFAULT_PAGE_SIZE = 50
 
 # 검색어의 최대 길이
 SEARCH_MAX_LENGTH = 200
+
+# 분할 거르기 값(분할 번호 · none)의 최대 길이
+SPLIT_FILTER_MAX_LENGTH = 20
 
 # 오라벨 의심 목록 한 쪽의 기본 크기
 DEFAULT_SUSPECT_PAGE_SIZE = 50
@@ -206,13 +221,13 @@ async def list_records(
     q: Annotated[str | None, Query(max_length=SEARCH_MAX_LENGTH)] = None,
     same_as: int | None = None,
     model_bucket: ModelBucketName | None = None,
-    split: SplitName | None = None,
+    split: Annotated[str | None, Query(max_length=SPLIT_FILTER_MAX_LENGTH)] = None,
     limit: Annotated[int, Query(ge=1, le=records_service.MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> RecordPageRead:
     """문장 목록. 상태·라벨·문제·검색어로, same_as를 주면 그 문장과 같은 문장만,
-    model_bucket을 주면 쓰는 모델이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)만,
-    split을 주면 학습 · 평가 한쪽만 거른다."""
+    model_bucket을 주면 가장 좋은 버전이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)만,
+    split을 주면 그 분할(번호 · none 분할 없음)만 거른다."""
     page = await records_service.list_records(
         db,
         dataset_id=dataset_id,
@@ -466,6 +481,7 @@ def _dataset_summary_read(summary: classification_service.DatasetSummary) -> Dat
         excluded_count=summary.excluded_count,
         trash_count=summary.trash_count,
         label_count=summary.label_count,
+        split_count=summary.split_count,
         importing=summary.importing,
         created_at=dataset.created_at,
         updated_at=dataset.updated_at,
@@ -481,11 +497,6 @@ def _dataset_read(detail: classification_service.DatasetDetail) -> DatasetRead:
     )
 
 
-def _split_read(summary: splitting_service.SplitSummary) -> SplitRead:
-    """분할 요약을 응답 모양으로."""
-    return SplitRead(**vars(summary))
-
-
 def _record_read(item: records_service.RecordItem) -> RecordRead:
     """문장과 같은 문장 무리 정보를 응답으로 바꾼다."""
     record = item.record
@@ -496,7 +507,8 @@ def _record_read(item: records_service.RecordItem) -> RecordRead:
         label_id=record.label_id,
         label_name=record.label.name if record.label is not None else None,
         exclude_reason=record.exclude_reason,
-        split=record.split,
+        split_id=record.split_id,
+        split_name=record.split.name if record.split is not None else None,
         is_trashed=record.trashed_at is not None,
         trashed_at=record.trashed_at,
         row_version=record.row_version,
@@ -619,42 +631,78 @@ async def create_export(dataset_id: int, data: ExportCreate, db: Db) -> list[Exp
 # ---------- 학습 (학습 모드) ----------
 
 
-@router.get("/datasets/{dataset_id}/split")
-async def get_split(dataset_id: int, db: Db) -> SplitRead:
-    """학습 · 평가 분할 요약(쪽마다 문장 수 · 평가셋 몫 · 누수). 없으면 404."""
-    await classification_service.get_dataset(db, dataset_id=dataset_id)
-    return _split_read(await splitting_service.summary(db, dataset_id=dataset_id))
+# ---------- 분할 (분할 탭) ----------
 
 
-@router.post("/datasets/{dataset_id}/split/fix-leaks")
-async def fix_split_leaks(dataset_id: int, db: Db) -> SplitRead:
-    """누수 묶음(학습 · 평가 양쪽에 걸침)을 한쪽으로 맞춘다. 없으면 404."""
+@router.get("/datasets/{dataset_id}/splits")
+async def get_splits(dataset_id: int, db: Db) -> SplitsRead:
+    """분할 탭: 분할 카드 · 라벨 × 분할 · 누수 · 기록 · 나누기에서 고를 것. 없으면 404."""
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/splits", status_code=status.HTTP_201_CREATED)
+async def create_split(dataset_id: int, data: SplitCreate, db: Db) -> SplitRead:
+    """빈 분할 만들기. 없으면 404, 이름이 겹치면 409."""
+    return await splitting_service.create_split(db, dataset_id=dataset_id, data=data)
+
+
+@router.patch("/datasets/{dataset_id}/splits/{split_id}")
+async def update_split(dataset_id: int, split_id: int, data: SplitUpdate, db: Db) -> SplitsRead:
+    """분할 이름 바꾸기. 없으면 404, 이름이 겹치면 409."""
+    await splitting_service.update_split(db, dataset_id=dataset_id, split_id=split_id, data=data)
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.delete("/datasets/{dataset_id}/splits/{split_id}")
+async def delete_split(
+    dataset_id: int, split_id: int, db: Db, merge_into: int | None = None
+) -> SplitsRead:
+    """분할 지우기: merge_into를 주면 그 분할에 합치고, 아니면 문장을 분할 없음으로. 없으면 404, 같은 분할이면 422."""
+    await splitting_service.delete_split(
+        db, dataset_id=dataset_id, split_id=split_id, merge_into=merge_into
+    )
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/splits/preview")
+async def preview_split(dataset_id: int, data: SplitRequestCreate, db: Db) -> SplitPreviewRead:
+    """나누기 미리 보기(바꾸지 않음). 없으면 404, 입력이 틀리면 422 · 409."""
+    return await splitting_service.preview(db, dataset_id=dataset_id, request=data)
+
+
+@router.post("/datasets/{dataset_id}/splits/apply")
+async def apply_split(dataset_id: int, data: SplitRequestCreate, db: Db) -> SplitsRead:
+    """나누기 적용(새 분할 · 옮기기 · 기록). 없으면 404, 입력이 틀리면 422 · 409."""
+    await splitting_service.apply(db, dataset_id=dataset_id, request=data)
+    return await splitting_service.summary(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/splits/fix-leaks")
+async def fix_split_leaks(dataset_id: int, db: Db) -> SplitsRead:
+    """누수 묶음(분할 둘 이상에 걸침)을 한 분할로 맞춘다. 없으면 404."""
     await splitting_service.fix_leaks(db, dataset_id=dataset_id)
-    return _split_read(await splitting_service.summary(db, dataset_id=dataset_id))
+    return await splitting_service.summary(db, dataset_id=dataset_id)
 
 
-@router.post("/datasets/{dataset_id}/split/resplit")
-async def resplit(dataset_id: int, data: SplitResplit, db: Db) -> SplitRead:
-    """평가셋 몫을 바꾸고 모든 문장을 규칙으로 다시 나눈다. 없으면 404, 몫이 고를 수 없는 값이면 422."""
-    await splitting_service.resplit(db, dataset_id=dataset_id, share=data.share)
-    return _split_read(await splitting_service.summary(db, dataset_id=dataset_id))
+@router.post("/datasets/{dataset_id}/splits/logs/{log_id}/undo")
+async def undo_split(dataset_id: int, log_id: int, db: Db) -> SplitsRead:
+    """가장 최근의 나누기 · 옮기기 되돌리기. 없으면 404, 가장 최근 일이 아니면 409."""
+    await splitting_service.undo(db, dataset_id=dataset_id, log_id=log_id)
+    return await splitting_service.summary(db, dataset_id=dataset_id)
 
 
 @router.get("/datasets/{dataset_id}/training")
 async def get_training(dataset_id: int, db: Db) -> TrainingStateRead:
-    """학습 모드의 상태: 계획(장치마다 맞음 · 어림) · 모델 판 · 도는 학습 · 쓰는 모델 뒤 바뀐 것. 없으면 404."""
+    """학습 모드의 상태: 계획(장치마다 맞음 · 어림) · 모델 버전 · 도는 학습 · 가장 좋은 버전 뒤 바뀐 것. 없으면 404."""
     plan = await training_service.training_plan(db, dataset_id=dataset_id)
     models = await system_training.list_models(db, dataset_id=dataset_id)
     run = await training_service.latest_training_run(db, dataset_id=dataset_id)
     progress = await training_service.job_progress(db, run=run)
     stale = await training_service.stale_info(db, dataset_id=dataset_id)
-    done = [model for model in models if model.score is not None and model.kept is not False]
-    best = max(done, key=lambda model: model.score or 0, default=None)
-    used = next((model for model in models if model.is_used), None)
+    best = system_training.best_of(models)
     return TrainingStateRead(
         plan=_plan_read(plan),
         models=[_trained_model_read(model) for model in models],
-        used=used.number if used is not None else None,
         best=best.number if best is not None else None,
         run=HelperRunRead.model_validate(run) if run is not None else None,
         progress=TrainingProgressRead(**progress) if progress is not None else None,
@@ -671,16 +719,17 @@ async def get_training_plan(
     plan = await training_service.training_plan(
         db,
         dataset_id=dataset_id,
-        manual=query.model_dump(exclude_none=True, exclude={"base"}),
+        manual=query.model_dump(exclude_none=True, exclude={"base", "splits"}),
         base=query.base,
+        chosen_splits=query.splits,
     )
     return _plan_read(plan)
 
 
 @router.post("/datasets/{dataset_id}/training", status_code=status.HTTP_201_CREATED)
 async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> HelperRunRead:
-    """학습 시작(한 번 학습 · 자동 개선, 설정은 자동 또는 직접). 바탕 모델 · 문장이 모자라거나 장치가 맞지 않거나
-    자동 개선인데 판정 모델이 없거나 설정이 범위를 넘으면 422, 도우미가 도는 중이면 409."""
+    """학습 시작(한 번 학습 · 되풀이 학습, 설정은 자동 또는 직접). 바탕 모델 · 문장이 모자라거나 장치가 맞지 않거나
+    되풀이 학습인데 판정 모델이 없거나 설정 · 분할 자리가 틀리면 422, 고른 분할이 없으면 404, 도우미가 도는 중이면 409."""
     run = await training_service.start_training(
         db,
         dataset_id=dataset_id,
@@ -690,13 +739,14 @@ async def start_training(dataset_id: int, data: TrainingCreate, db: Db) -> Helpe
         manual=data.settings.model_dump(exclude_none=True) if data.settings else None,
         base=data.base,
         keep_files=data.keep_files,
+        chosen_splits=data.splits,
     )
     return HelperRunRead.model_validate(run)
 
 
 @router.post("/datasets/{dataset_id}/training/finish")
 async def finish_training(dataset_id: int, db: Db) -> HelperRunRead:
-    """[지금 끝내기]: 도는 학습을 끊고 지금까지 가장 좋은 판으로 끝낸다. 도는 학습이 없으면 409."""
+    """[지금 끝내기]: 도는 학습을 끊고 지금까지 가장 좋은 버전으로 끝낸다. 도는 학습이 없으면 409."""
     run = await training_service.finish_training(db, dataset_id=dataset_id)
     return HelperRunRead.model_validate(run)
 
@@ -714,21 +764,23 @@ async def get_training_helper(dataset_id: int, db: Db) -> HelperStateRead:
 
 @router.get("/datasets/{dataset_id}/training/models/{number}")
 async def get_trained_model(dataset_id: int, number: int, db: Db) -> TrainedModelDetailRead:
-    """판 하나 자세히(칸마다 보기). 판이 없으면 404."""
+    """버전 하나 자세히(칸마다 보기). 버전이 없으면 404."""
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     model = await system_training.get_model(db, dataset_id=dataset_id, number=number)
     samples = await training_service.bucket_samples(db, dataset_id=dataset_id, number=number)
+    confusion = await training_service.eval_confusion(db, dataset_id=dataset_id, number=number)
     return TrainedModelDetailRead(
         **_trained_model_read(model).model_dump(),
         samples={
             bucket: [ModelRowRead(**vars(row)) for row in rows] for bucket, rows in samples.items()
         },
+        confusion=[ConfusionCellRead.model_validate(cell) for cell in confusion],
     )
 
 
 @router.get("/datasets/{dataset_id}/training/compare")
 async def compare_trained_models(dataset_id: int, a: int, b: int, db: Db) -> ModelCompareRead:
-    """두 판 견주기(평가셋 네 칸 · 엇갈린 문장 · 부호 검정). 판이 없으면 404, 같은 판 · 다 학습하지 않음 · 데이터가 다르면 422."""
+    """두 버전 견주기(평가셋 네 칸 · 엇갈린 문장 · 부호 검정). 버전이 없으면 404, 같은 버전 · 다 학습하지 않음 · 데이터가 다르면 422."""
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     comparison = await comparing_service.compare(db, dataset_id=dataset_id, a=a, b=b)
     return ModelCompareRead.model_validate(comparison)
@@ -741,7 +793,7 @@ async def trained_model_agreement(
     db: Db,
     numbers: Annotated[list[int], Query(max_length=comparing_service.MAX_AGREEMENT_VERSIONS)],
 ) -> list[ModelAgreementRead]:
-    """판들을 기준 판과 견준다(리더보드의 권함). 기준 판이 없으면 404, 다 학습하지 않았으면 422."""
+    """버전들을 기준 버전과 견준다(리더보드의 권함). 기준 버전이 없으면 404, 다 학습하지 않았으면 422."""
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     results = await comparing_service.agreement(
         db, dataset_id=dataset_id, against=against, numbers=numbers
@@ -759,7 +811,7 @@ async def trained_model_items(
     limit: Annotated[int, Query(ge=1, le=comparing_service.MAX_ITEM_PAGE)] = DEFAULT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ModelItemsRead:
-    """판들이 문장마다 고른 라벨(k/N · 라벨 의심 · 흔들림). 판이 없으면 404, 다 학습하지 않았거나 데이터가 다르면 422."""
+    """버전들이 문장마다 고른 라벨(k/N · 라벨 의심 · 흔들림). 버전이 없으면 404, 다 학습하지 않았거나 데이터가 다르면 422."""
     await classification_service.get_dataset(db, dataset_id=dataset_id)
     result = await comparing_service.items(
         db,
@@ -781,13 +833,6 @@ async def trained_model_items(
     )
 
 
-@router.post("/datasets/{dataset_id}/training/models/{number}/use")
-async def use_trained_model(dataset_id: int, number: int, db: Db) -> TrainedModelRead:
-    """판을 쓰는 모델로 둔다. 판이 없으면 404, 다 학습하지 않았으면 409."""
-    model = await training_service.use_model(db, dataset_id=dataset_id, number=number)
-    return _trained_model_read(model)
-
-
 @router.get("/datasets/{dataset_id}/training/models/{number}/rows")
 async def list_model_rows(
     dataset_id: int,
@@ -795,24 +840,37 @@ async def list_model_rows(
     db: Db,
     bucket: ModelBucketName | None = None,
     in_eval: Annotated[bool, Query(alias="eval")] = False,
+    result: RowResultName | None = None,
     wrong: bool = True,
     limit: Annotated[int, Query(ge=1, le=training_service.MAX_WRONG_PAGE)] = DEFAULT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ModelRowPageRead:
-    """판이 예측한 문장들: 틀린 것(칸으로 거름) 또는 잠근 평가셋(eval=true). 판이 없으면 404."""
+    """버전이 예측한 문장들: 평가셋(eval=true) · 교차 검증, 맞음 · 틀림(result, 없으면 wrong으로) · 칸으로 거름.
+    버전이 없으면 404."""
     await classification_service.get_dataset(db, dataset_id=dataset_id)
+    chosen = result or (
+        training_service.ROW_RESULT_WRONG if wrong else training_service.ROW_RESULT_ALL
+    )
     rows, total = await training_service.model_rows(
         db,
         dataset_id=dataset_id,
         number=number,
         bucket=bucket,
         in_eval=in_eval,
-        wrong_only=wrong,
+        result=chosen,
         limit=limit,
         offset=offset,
     )
+    correct, wrong_count = await training_service.row_counts(
+        db, dataset_id=dataset_id, number=number, in_eval=in_eval
+    )
     return ModelRowPageRead(
-        items=[ModelRowRead(**vars(row)) for row in rows], total=total, limit=limit, offset=offset
+        items=[ModelRowRead(**vars(row)) for row in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+        correct_count=correct,
+        wrong_count=wrong_count,
     )
 
 
@@ -831,6 +889,7 @@ def _plan_read(plan: training_service.TrainingPlan) -> TrainingPlanRead:
         manual=plan.manual,
         search_share=plan.search_share,
         split_leaks=plan.split_leaks,
+        splits=plan.splits,
         longest_tokens=plan.longest_tokens,
         tokens_by=plan.tokens_by,
         device_auto={
@@ -862,14 +921,13 @@ def _base_read(model: base_models.BaseModel) -> BaseModelRead:
 
 
 def _trained_model_read(model: TrainedModel) -> TrainedModelRead:
-    """판 한 줄. 모델 파일이 남아 있는지 함께 본다."""
+    """버전 한 줄. 모델 파일이 남아 있는지 함께 본다."""
     has_files = model.folder is not None and (get_settings().storage_path / model.folder).is_dir()
     return TrainedModelRead(
         number=model.number,
         status=model.status,
         score=model.score,
         kept=model.kept,
-        is_used=model.is_used,
         base_model=model.base_model,
         device=model.device,
         settings=model.settings,
@@ -883,3 +941,41 @@ def _trained_model_read(model: TrainedModel) -> TrainedModelRead:
         started_at=model.started_at,
         finished_at=model.finished_at,
     )
+
+
+# ---------- 모델 평가 ----------
+
+
+@router.get("/datasets/{dataset_id}/model-evals")
+async def get_model_evals(dataset_id: int, db: Db) -> ModelEvalBoardRead:
+    """모델 모드 평가 탭: 줄(버전) × 열(대상) 표 · 칸마다 가장 최근 점수 · 진행. 없으면 404."""
+    return await model_evals_service.board(db, dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/model-evals/plan")
+async def plan_model_evals(dataset_id: int, data: ModelEvalPlanCreate, db: Db) -> ModelEvalPlanRead:
+    """고른 칸의 어림(평가 수 · 대상 · 항목 수 · 장치마다 맞음 · 시간). 없으면 404."""
+    return await model_evals_service.plan(db, dataset_id=dataset_id, data=data)
+
+
+@router.post("/datasets/{dataset_id}/model-evals", status_code=status.HTTP_202_ACCEPTED)
+async def start_model_evals(dataset_id: int, data: ModelEvalCreate, db: Db) -> ModelEvalBoardRead:
+    """고른 칸을 줄마다 평가 한 번으로 넣는다(로드 → 대상마다 재기 → 언로드). 없으면 404,
+    없는 줄 · 대상 · 장치이거나 못 재는 줄이면 422, 같은 칸이 기다리거나 도는 중이거나 학습 중 GPU면 409."""
+    await model_evals_service.start(db, dataset_id=dataset_id, data=data)
+    return await model_evals_service.board(db, dataset_id=dataset_id)
+
+
+@router.post("/model-evals/{eval_id}/stop")
+async def stop_model_eval(eval_id: int, db: Db) -> ModelEvalBoardRead:
+    """평가를 멈춘다(도는 중이면 학습 프로세스를 끝내 언로드). 없으면 404."""
+    item = await evals_service.stop_eval(
+        db, module=classification_service.MODULE_NAME, eval_id=eval_id
+    )
+    return await model_evals_service.board(db, dataset_id=item.dataset_id)
+
+
+@router.get("/model-evals/scores/{score_id}")
+async def get_model_eval_score(score_id: int, db: Db) -> ModelEvalScoreRead:
+    """평가 칸 자세히(지표 · 사실 · 칸 · 틀린 것 먼저). 없으면 404."""
+    return await model_evals_service.score_detail(db, score_id=score_id)

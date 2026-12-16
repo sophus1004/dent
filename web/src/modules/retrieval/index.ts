@@ -1,16 +1,16 @@
 // 검색 모듈: 질의 · 문서 · 판정(정답 · 하드 네거티브)으로 된 임베딩 · 리랭커 학습 데이터. system에 이 모양(DentModule)으로 내놓는다.
-import { Plus } from '@lucide/vue'
+import { FileSearch, Plus } from '@lucide/vue'
 
+import { fmt } from '@/system/format'
 import type { DentModule } from '@/system/module'
 
 import { mine, scanNegatives, scanRepeats, startAnalysis } from '@/modules/retrieval/api'
-import { loadDatasets } from '@/modules/retrieval/datasets'
+import { datasets, loadDatasets, loadFailed } from '@/modules/retrieval/datasets'
 import HomeSection from '@/modules/retrieval/HomeSection.vue'
 import { notifyJobFinished } from '@/modules/retrieval/jobEvents'
 import { ANALYSIS_PHASE_NAMES } from '@/modules/retrieval/map/analysis'
 import RecentCard from '@/modules/retrieval/RecentCard.vue'
 import { routes } from '@/modules/retrieval/routes'
-import SidebarSection from '@/modules/retrieval/SidebarSection.vue'
 
 // 반복 구간 살피기의 단계 (repeats.py의 PHASE_*)
 const SCAN_PHASE_NAMES = { sample: '표본', count: '반복 세기', refresh: '학습 글' }
@@ -18,8 +18,26 @@ const SCAN_PHASE_NAMES = { sample: '표본', count: '반복 세기', refresh: '�
 const retrieval: DentModule = {
   id: 'retrieval',
   name: '검색',
+  workspace: {
+    icon: FileSearch,
+    color: 'bg-teal-500/12 text-teal-700 dark:text-teal-300',
+    description: '문서와 질문을 연결하고 검색 모델 학습',
+    failed: () => loadFailed.value,
+    reload: loadDatasets,
+    list: () =>
+      datasets.value?.map((d) => ({
+        ...d,
+        dataView: !d.query_count && d.document_count ? 'documents' : undefined,
+        size: `문서 ${fmt(d.document_count)}건 · 질의 ${fmt(d.query_count)}건`,
+        hint: !d.document_count
+          ? '문서 없음'
+          : !d.query_count
+            ? '질의 만들기 전'
+            : `정답 연결 ${fmt(d.positive_count)}건`,
+        ...(!d.document_count && { tab: 'add', action: '문서 추가' }),
+      })) ?? null,
+  },
   routes,
-  SidebarSection,
   HomeSection,
   RecentCard,
   commands: [{ label: '검색 데이터셋 가져오기', icon: Plus, to: '/retrieval/new' }],
@@ -61,6 +79,10 @@ const retrieval: DentModule = {
     export: { name: '내보내기', phases: { teacher: '교사 점수', writing: '쓰기' } },
     // 학습할 모델을 바꾸면 그 토크나이저로 문서 · 청크의 토큰을 다시 잰다.
     length: { name: '길이 재기' },
+    // 검색 학습(한 번 학습). 단계 이름('메모리 확인' · '베이스 재기' · '학습 #2')은 백엔드가 적는다. 다시 하기는 학습 화면의 [새 학습]으로 한다.
+    train: { name: '학습 도우미' },
+    // 모델 평가(버전 하나를 고른 장치에 로드해 대상마다 재고 언로드). 단계 이름('test · 찾기')은 백엔드가 적는다. 다시 하기는 평가 탭에서 칸을 골라 한다.
+    model_eval: { name: '모델 평가' },
   },
   // 가져오기가 끝나면 새 데이터셋 · 수가 사이드바와 홈에 보이게 목록을 다시 읽는다.
   // 그 밖의 작업이 끝나면 데이터셋 화면(진단 · 제안 대기 수 · 데이터)이 다시 읽게 알린다.
@@ -68,6 +90,11 @@ const retrieval: DentModule = {
     if (job.kind === 'import') void loadDatasets()
     notifyJobFinished(job)
   },
+  // 모델 화면의 [데이터셋]은 모델 모드의 버전 탭(이 데이터로 학습한 버전들의 리더보드)으로 간다.
+  modelsPath: (datasetId) => `/retrieval/${datasetId}/models`,
+  // 버전 로드 한 줄의 [써 보기]: 모델 모드의 써 보기 탭에서 그 버전으로
+  tryPath: (datasetId, number) => `/retrieval/${datasetId}/models/try?model=${number}`,
+  itemName: '질의',
 }
 
 export default retrieval

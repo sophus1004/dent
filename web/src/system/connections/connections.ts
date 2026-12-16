@@ -125,7 +125,7 @@ export function providerName(provider: LlmProvider | null): string {
   return LLM_PROVIDERS.find((item) => item.value === provider)?.name ?? ''
 }
 
-// 기본 LLM: OpenAI 최신 판(GPT-6.1)에서 가장 작고 싼 모델. 키만 넣으면 연결된다. 다른 모델은 [더하기]로 등록한다.
+// 기본 LLM: OpenAI 최신 버전(GPT-6.1)에서 가장 작고 싼 모델. 키만 넣으면 연결된다. 다른 모델은 [더하기]로 등록한다.
 export interface LlmPreset {
   name: string
   provider: LlmProvider

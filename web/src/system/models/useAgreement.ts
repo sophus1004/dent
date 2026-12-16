@@ -1,6 +1,6 @@
-// 리더보드의 '1위와 비슷한 판': 판의 모듈이 평가셋 항목마다 1위와 견줘 정한다(tools.agreement).
+// 리더보드의 '1위와 비슷한 버전': 버전의 모듈이 평가셋 항목마다 1위와 견줘 정한다(tools.agreement).
 // 결론 줄의 권함과 그림의 빈 점(1위보다 나쁨)이 같은 값을 쓴다. 데이터 묶음이나 1위가 바뀌면 다시 묻는다.
-// 모듈이 견주지 못한 판(함께 예측한 평가셋 항목이 없음)은 판정에 없다: 나쁨도 비슷함도 아니다.
+// 모듈이 견주지 못한 버전(함께 예측한 평가셋 항목이 없음)은 판정에 없다: 나쁨도 비슷함도 아니다.
 import { onBeforeUnmount, type Ref, ref, watch } from 'vue'
 
 import { errorMessage, isAbortError } from '@/system/http'
@@ -13,7 +13,7 @@ export function useAgreement(
   top: Ref<GraphVersionRead | null>,
   tools: Ref<ModuleVersionTools | null>,
 ): { verdicts: Ref<Map<number, boolean> | null>; error: Ref<string | null> } {
-  // 판 번호 → 1위와 우연과 가를 수 없는지. 아직 모르거나 견주기가 없으면 null
+  // 버전 번호 → 1위와 우연과 가를 수 없는지. 아직 모르거나 견주기가 없으면 null
   const verdicts = ref<Map<number, boolean> | null>(null)
   const error = ref<string | null>(null)
   let controller: AbortController | null = null

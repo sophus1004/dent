@@ -1,9 +1,9 @@
 <!--
   학습 모드 · 진행 탭 (#/classification/<id>/training):
-    처음(판이 없고 도는 학습도 없음) · [새 학습]  학습 준비 카드 (방식 · 장치 · 시간 · 계획 → 시작)
-    그 밖                                          학습 상태(자동 개선 진행 · 쓰는 모델 · [지금 끝내기] · [멈추기])
-                                                  → 왼쪽 모델 판 목록 · 오른쪽 고른 판(머리 · 틀린 것 세 칸)
-  고른 판은 주소의 ?model=(없으면 쓰는 모델 → 가장 좋은 판 → 마지막 판). 상태는 useTraining이 2초(도는 중) · 15초마다 읽는다.
+    처음(버전이 없고 도는 학습도 없음) · [새 학습]  학습 준비 카드 (방식 · 장치 · 시간 · 계획 → 시작)
+    그 밖                                          학습 상태(되풀이 학습 진행 · 가장 좋은 버전 · [지금 끝내기] · [멈추기])
+                                                  → 왼쪽 모델 버전 목록 · 오른쪽 고른 버전(머리 · 틀린 것 세 칸)
+  고른 버전은 주소의 ?model=(없으면 가장 좋은 버전 → 마지막 버전). 상태는 useTraining이 2초(도는 중) · 15초마다 읽는다.
   학습을 시작하면 학습 도우미 창을 열어 회차마다 학습 도우미 · 데이터 도우미가 하는 일을 바로 보게 한다.
 -->
 <script setup lang="ts">
@@ -18,7 +18,7 @@ import { errorMessage, isAbortError } from '@/system/http'
 import { Button } from '@/system/ui/button'
 import { Skeleton } from '@/system/ui/skeleton'
 
-import { finishTraining, getTrainedModel, startTraining, setUsedModel } from '@/modules/classification/api'
+import { finishTraining, getTrainedModel, startTraining } from '@/modules/classification/api'
 import AutoCard from '@/modules/classification/training/AutoCard.vue'
 import BlameCard from '@/modules/classification/training/BlameCard.vue'
 import ModelHead from '@/modules/classification/training/ModelHead.vue'
@@ -52,15 +52,15 @@ const isFirst = computed(() => state.value !== null && !models.value.length && !
 const selectedNumber = computed<number | null>(() => {
   const asked = Number(route.query.model)
   if (asked && models.value.some((model) => model.number === asked)) return asked
-  return state.value?.used ?? state.value?.best ?? models.value.find((model) => model.status === 'done')?.number ?? null
+  return state.value?.best ?? models.value.find((model) => model.status === 'done')?.number ?? null
 })
 const selected = computed(() => models.value.find((model) => model.number === selectedNumber.value) ?? null)
 const percent = computed(() => {
   const progress = state.value?.progress
   return progress?.total ? Math.min(99, Math.round(((progress.done ?? 0) * 100) / progress.total)) : null
 })
-// 고른 판이 바뀌거나 끝났을 때만 자세히 다시 읽는다(2초마다 읽지 않게).
-const detailKey = computed(() => (selected.value ? `${selected.value.number}:${selected.value.status}:${selected.value.is_used}` : ''))
+// 고른 버전이 바뀌거나 끝났을 때만 자세히 다시 읽는다(2초마다 읽지 않게).
+const detailKey = computed(() => (selected.value ? `${selected.value.number}:${selected.value.status}` : ''))
 
 watch(detailKey, loadDetail, { immediate: true })
 
@@ -115,11 +115,6 @@ function stop(): void {
   const run = state.value?.run
   if (run) void act(() => stopHelperRun(run.id))
 }
-
-function use(): void {
-  const model = selected.value
-  if (model) void act(() => setUsedModel(props.dataset.id, model.number))
-}
 </script>
 
 <template>
@@ -154,8 +149,8 @@ function use(): void {
         <div class="grid items-start gap-3 @min-[56rem]:grid-cols-[290px_minmax(0,1fr)]">
           <ModelList :models="models" :selected="selectedNumber" :percent="percent" @select="select" />
           <div class="grid content-start gap-3">
-            <ModelHead v-if="selected" :model="selected" :models="models" :busy="busy" @use="use" />
-            <BlameCard v-if="detail" :dataset-id="dataset.id" :model="detail" />
+            <ModelHead v-if="selected" :model="selected" :models="models" />
+            <BlameCard v-if="detail" :dataset-id="dataset.id" :model="detail" :is-best="detail.number === state?.best" />
             <section v-if="selected && selected.status !== 'done'" class="card px-[18px] py-6 text-ui text-muted-foreground">
               #{{ selected.number }} {{ selected.status === 'running' ? `학습 중 · ${percent ?? 0}%` : selected.error || '끝나지 않음' }}
             </section>

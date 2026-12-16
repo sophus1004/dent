@@ -1,11 +1,11 @@
-"""학습한 모델 판을 메모리에 로드하고 언로드하고, 로드한 판으로 예측한다(DENT 화면과 스튜디오가 함께 쓴다).
+"""학습한 모델 버전을 메모리에 로드하고 언로드하고, 로드한 버전으로 예측한다(DENT 화면과 스튜디오가 함께 쓴다).
 
-원하는 상태는 system_loaded_models에 적고, 관리 프로세스(supervisor)가 몇 초마다 읽어 판마다 모델 서버
+원하는 상태는 system_loaded_models에 적고, 관리 프로세스(supervisor)가 몇 초마다 읽어 버전마다 모델 서버
 (python -m dent.model_server trained)를 띄우거나 종료한다. 화면은 상태만 적고 프로세스를 직접 띄우지 않는다.
-지금 단계는 그 판의 모델 서버 /health(불러오는 중 · 로드됨 · 실패)와, 관리 프로세스가 적는 상태 파일
+지금 단계는 그 버전의 모델 서버 /health(불러오는 중 · 로드됨 · 실패)와, 관리 프로세스가 적는 상태 파일
 (storage/run/trained-servers.json: 서버가 도는지 · 멈췄는지)로 안다. 내장 모델의 서버도 같은 모양의 파일을 둔다
 (embedded-servers.json, 로드는 system/embedded_serving.py).
-같은 판은 한 번만 로드하고, 판 기록이나 데이터셋을 지우면 그 줄도 지워져 서버가 종료된다.
+같은 버전은 한 번만 로드하고, 버전 기록이나 데이터셋을 지우면 그 줄도 지워져 서버가 종료된다.
 """
 
 import asyncio
@@ -25,12 +25,12 @@ from dent.system import training as training_service
 from dent.system.config import LOOPBACK_HOST, Settings
 from dent.system.exceptions import ConflictError, ExternalServiceError, InvalidInputError
 from dent.system.models import Dataset, LoadedModel, TrainedModel, TrainingStatus
-from dent.system.schemas import PREDICT_MAX_TEXTS
+from dent.system.schemas import PREDICT_MAX_TEXTS, SEARCH_TOP_DEFAULT, SEARCH_TOP_MAX
 
-# 로드한 판의 모델 서버 포트: 화면 포트 + 이 값부터(내장 모델 서버는 + 1 · + 2를 쓴다)
+# 로드한 버전의 모델 서버 포트: 화면 포트 + 이 값부터(내장 모델 서버는 + 1 · + 2를 쓴다)
 PORT_OFFSET = 10
 
-# 함께 로드할 수 있는 판 수. 판 하나가 GPU 메모리 1 GB 남짓이고 포트를 이만큼 잡아 둔다.
+# 함께 로드할 수 있는 버전 수. 버전 하나가 GPU 메모리 1 GB 남짓이고 포트를 이만큼 잡아 둔다.
 MAX_LOADED = 8
 
 # 모델 서버에 단계를 묻는 시간 한도(초). 목록을 읽을 때마다 묻으므로 짧게 둔다.
@@ -39,7 +39,7 @@ HEALTH_TIMEOUT_S = 1.0
 # 예측 요청의 시간 한도(초)
 PREDICT_TIMEOUT_S = 30.0
 
-# 관리 프로세스가 로드한 판의 서버마다 상태를 적는 파일 (storage/run 안, 작업 실행기 상태 파일과 같은 자리)
+# 관리 프로세스가 로드한 버전의 서버마다 상태를 적는 파일 (storage/run 안, 작업 실행기 상태 파일과 같은 자리)
 STATE_FILE_NAME = "trained-servers.json"
 EMBEDDED_STATE_FILE_NAME = "embedded-servers.json"
 RUN_DIR_NAME = "run"
@@ -47,23 +47,27 @@ RUN_DIR_NAME = "run"
 # 같은 관리 프로세스인지 가를 때 만든 시각이 달라도 되는 차이(초)
 CREATE_TIME_TOLERANCE_S = 1.0
 
-NOT_DONE_MESSAGE = "다 학습한 판만 로드할 수 있습니다."
-NO_FILES_MESSAGE = "파일이 없는 판은 로드할 수 없습니다(정리 · 파일 지우기로 지움)."
-NO_LABELS_MESSAGE = "라벨 이름이 없는 판은 로드할 수 없습니다."
+NOT_DONE_MESSAGE = "다 학습한 버전만 로드할 수 있습니다."
+NO_FILES_MESSAGE = "파일이 없는 버전은 로드할 수 없습니다(정리 · 파일 지우기로 지움)."
+NO_LABELS_MESSAGE = "라벨 이름이 없는 버전은 로드할 수 없습니다."
+NO_VECTORS_MESSAGE = "문서 벡터가 없는 버전은 로드할 수 없습니다(학습을 끝까지 하지 못함)."
+NOT_EMBEDDING_MESSAGE = "검색 임베딩 버전만 찾을 수 있습니다."
+NOT_CLASSIFIER_MESSAGE = "문장 분류 버전만 예측할 수 있습니다."
 UNKNOWN_DEVICE_MESSAGE = "이 PC에 없는 장치입니다 · {device}"
 OTHER_DEVICE_MESSAGE = "이미 {device}에 로드되어 있습니다 · 언로드한 뒤 다시 로드하세요."
-TOO_MANY_MESSAGE = f"판은 {MAX_LOADED}개까지 로드합니다 · 다른 판을 언로드한 뒤 로드하세요."
+TOO_MANY_MESSAGE = f"버전은 {MAX_LOADED}개까지 로드합니다 · 다른 버전을 언로드한 뒤 로드하세요."
 TRAINING_ON_GPU_MESSAGE = (
     "학습이 도는 동안에는 GPU에 로드하지 않습니다 · 끝난 뒤 로드하거나 cpu로 로드하세요."
 )
-NOT_LOADED_MESSAGE = "로드되어 있지 않은 판입니다 · 먼저 로드하세요."
-NOT_READY_MESSAGE = "판이 아직 준비되지 않았습니다 · {phase}"
-SERVER_FAILED_MESSAGE = "판의 모델 서버에 묻지 못했습니다 · {detail}"
+NOT_LOADED_MESSAGE = "로드되어 있지 않은 버전입니다 · 먼저 로드하세요."
+NOT_READY_MESSAGE = "버전이 아직 준비되지 않았습니다 · {phase}"
+SERVER_FAILED_MESSAGE = "버전의 모델 서버에 묻지 못했습니다 · {detail}"
 TOO_MANY_TEXTS_MESSAGE = f"한 번에 {PREDICT_MAX_TEXTS}문장까지 예측합니다."
+TOP_RANGE_MESSAGE = f"위 문서 수는 1~{SEARCH_TOP_MAX}입니다."
 
 
 class LoadPhase(StrEnum):
-    """로드한 판의 지금 단계."""
+    """로드한 버전의 지금 단계."""
 
     # 관리 프로세스가 서버를 띄우는 중(아직 /health가 답하지 않음)
     STARTING = "starting"
@@ -97,9 +101,9 @@ PHASE_WORDS = {
 
 @dataclass(frozen=True)
 class LoadedVersion:
-    """로드한 판 하나와 지금 단계."""
+    """로드한 버전 하나와 지금 단계."""
 
-    # 로드한 줄 · 판 기록 · 데이터셋 이름
+    # 로드한 줄 · 버전 기록 · 데이터셋 이름
     loaded: LoadedModel
     model: TrainedModel
     dataset_name: str
@@ -145,6 +149,30 @@ class PredictResult:
     rows: list[Prediction]
     ms: float
     max_len: int
+
+
+@dataclass(frozen=True)
+class SearchRow:
+    """질의 하나로 찾은 문서들(검색 임베딩 버전)."""
+
+    # 넣은 질의 · 토큰 수(특수 토큰 포함, 잘린 뒤) · 잘린 토큰 수
+    text: str
+    tokens: int
+    cut: int
+
+    # 위 문서마다 (문서 번호, 점수), 점수가 높은 것부터
+    hits: list[tuple[int, float]]
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """찾기 한 번의 결과."""
+
+    # 질의마다 찾은 문서 · 모델 서버의 계산 시간(밀리초) · 질의 최대 토큰 길이 · 찾은 문서 풀의 크기(학습 때 문서 수)
+    rows: list[SearchRow]
+    ms: float
+    max_len: int
+    documents: int
 
 
 # ---------- 상태 파일 (관리 프로세스가 쓴다) ----------
@@ -208,7 +236,7 @@ def remove_server_state(settings: Settings) -> None:
 
 
 def model_path(settings: Settings, model: TrainedModel) -> Path | None:
-    """판의 모델 파일 폴더(절대 경로). 파일을 지웠거나 없으면 None."""
+    """버전의 모델 파일 폴더(절대 경로). 파일을 지웠거나 없으면 None."""
     if model.folder is None:
         return None
     folder = settings.storage_path / model.folder
@@ -224,18 +252,22 @@ async def load(
     device: str,
     training_active: bool,
 ) -> LoadedModel:
-    """판을 로드한다(원하는 상태를 적음). 같은 장치에 이미 로드되어 있으면 그 줄. 커밋한다.
+    """버전을 로드한다(원하는 상태를 적음). 같은 장치에 이미 로드되어 있으면 그 줄. 커밋한다.
 
-    데이터셋 · 판이 없으면 NotFoundError. 다 학습하지 않았거나 파일 · 라벨 이름이 없거나 없는 장치면 InvalidInputError.
+    데이터셋 · 버전이 없으면 NotFoundError. 다 학습하지 않았거나 파일 · 라벨 이름이 없거나 없는 장치면 InvalidInputError.
     다른 장치에 로드되어 있거나, 너무 많이 로드했거나, 학습이 도는데 GPU에 로드하려 하면 ConflictError.
     training_active는 부른 쪽이 잰다(학습이 기다리거나 도는지).
     """
     model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
     if model.status != TrainingStatus.DONE:
         raise InvalidInputError(NOT_DONE_MESSAGE)
-    if model_path(settings, model) is None:
+    folder = model_path(settings, model)
+    if folder is None:
         raise InvalidInputError(NO_FILES_MESSAGE)
-    if not model.settings.get("label_names"):
+    if training_service.task_of(model) == training_service.TASK_EMBEDDING:
+        if not (folder / training_service.VECTORS_FILE).is_file():
+            raise InvalidInputError(NO_VECTORS_MESSAGE)
+    elif not model.settings.get("label_names"):
         raise InvalidInputError(NO_LABELS_MESSAGE)
     found = next((item for item in devices.list_devices() if item.key == device), None)
     if found is None:
@@ -262,7 +294,7 @@ async def load(
 
 
 async def unload(db: AsyncSession, *, dataset_id: int, number: int) -> bool:
-    """판을 언로드한다(관리 프로세스가 서버를 종료한다). 로드되어 있지 않았으면 False. 커밋한다. 판이 없으면 NotFoundError."""
+    """버전을 언로드한다(관리 프로세스가 서버를 종료한다). 로드되어 있지 않았으면 False. 커밋한다. 버전이 없으면 NotFoundError."""
     model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
     loaded = await db.scalar(select(LoadedModel).where(LoadedModel.trained_model_id == model.id))
     if loaded is None:
@@ -273,7 +305,7 @@ async def unload(db: AsyncSession, *, dataset_id: int, number: int) -> bool:
 
 
 async def unload_all(db: AsyncSession) -> int:
-    """로드한 판을 모두 언로드한다(DENT를 실행할 때: 종료하면 언로드한 것으로 보고 다음 실행에 다시 로드하지 않는다). 언로드한 수. 커밋한다."""
+    """로드한 버전을 모두 언로드한다(DENT를 실행할 때: 종료하면 언로드한 것으로 보고 다음 실행에 다시 로드하지 않는다). 언로드한 수. 커밋한다."""
     rows = list(await db.scalars(select(LoadedModel)))
     for row in rows:
         await db.delete(row)
@@ -282,12 +314,12 @@ async def unload_all(db: AsyncSession) -> int:
 
 
 async def loaded_model_ids(db: AsyncSession) -> set[int]:
-    """로드된 판 기록 번호들(정리 · 지우기가 건너뛴다)."""
+    """로드된 버전 기록 번호들(정리 · 지우기가 건너뛴다)."""
     return set(await db.scalars(select(LoadedModel.trained_model_id)))
 
 
 async def count_loaded(db: AsyncSession) -> int:
-    """로드한 판 수."""
+    """로드한 버전 수."""
     return int(await db.scalar(select(func.count()).select_from(LoadedModel)) or 0)
 
 
@@ -297,7 +329,7 @@ async def count_loaded(db: AsyncSession) -> int:
 async def list_loaded(
     db: AsyncSession, *, settings: Settings, transport: httpx.AsyncBaseTransport | None = None
 ) -> list[LoadedVersion]:
-    """로드한 판과 지금 단계(모델 서버에 함께 묻는다). 로드한 순서대로."""
+    """로드한 버전과 지금 단계(모델 서버에 함께 묻는다). 로드한 순서대로."""
     rows = list(
         await db.execute(
             select(LoadedModel, TrainedModel, Dataset.name)
@@ -318,7 +350,7 @@ async def list_loaded(
 
 
 def server_specs(settings: Settings, versions: list[LoadedVersion]) -> list[ServerSpec]:
-    """관리 프로세스가 띄울 서버들. 파일을 그사이 지운 판은 뺀다."""
+    """관리 프로세스가 띄울 서버들. 파일을 그사이 지운 버전은 뺀다."""
     specs = []
     for version in versions:
         folder = model_path(settings, version.model)
@@ -389,11 +421,37 @@ def _with_phase(
 
 
 def log_name(loaded_id: int) -> str:
-    """로드한 판 서버의 로그 파일 이름(storage/logs 안)."""
+    """로드한 버전 서버의 로그 파일 이름(storage/logs 안)."""
     return f"model-trained-{loaded_id}.log"
 
 
 # ---------- 예측 ----------
+
+
+async def _ask_server(
+    db: AsyncSession,
+    *,
+    model: TrainedModel,
+    path: str,
+    body: dict[str, Any],
+    transport: httpx.AsyncBaseTransport | None,
+) -> dict[str, Any]:
+    """로드한 버전의 모델 서버에 묻는다. 로드되어 있지 않거나 준비 전이면 ConflictError, 답하지 않으면 ExternalServiceError."""
+    loaded = await db.scalar(select(LoadedModel).where(LoadedModel.trained_model_id == model.id))
+    if loaded is None:
+        raise ConflictError(NOT_LOADED_MESSAGE)
+    url = f"http://{LOOPBACK_HOST}:{loaded.port}"
+    async with httpx.AsyncClient(timeout=PREDICT_TIMEOUT_S, transport=transport) as client:
+        health = await _health(client, loaded.port)
+        if health is None or health.get("status") != LoadPhase.READY:
+            phase = PHASE_WORDS[LoadPhase.LOADING if health else LoadPhase.STARTING]
+            raise ConflictError(NOT_READY_MESSAGE.format(phase=phase))
+        try:
+            response = await client.post(f"{url}{path}", json=body)
+            response.raise_for_status()
+            return response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise ExternalServiceError(SERVER_FAILED_MESSAGE.format(detail=error)) from None
 
 
 async def predict(
@@ -405,30 +463,20 @@ async def predict(
     texts: list[str],
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> PredictResult:
-    """로드한 판으로 문장들을 예측한다(학습과 같은 토크나이저 · 최대 길이 · 라벨 차례).
+    """로드한 버전으로 문장들을 예측한다(학습과 같은 토크나이저 · 최대 길이 · 라벨 차례).
 
-    판이 없으면 NotFoundError, 문장이 너무 많으면 InvalidInputError, 로드되어 있지 않거나 준비 전이면 ConflictError,
-    모델 서버가 답하지 않으면 ExternalServiceError.
+    버전이 없으면 NotFoundError, 문장이 너무 많거나 분류 버전이 아니면 InvalidInputError,
+    로드되어 있지 않거나 준비 전이면 ConflictError, 모델 서버가 답하지 않으면 ExternalServiceError.
     """
     if len(texts) > PREDICT_MAX_TEXTS:
         raise InvalidInputError(TOO_MANY_TEXTS_MESSAGE)
     model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
-    loaded = await db.scalar(select(LoadedModel).where(LoadedModel.trained_model_id == model.id))
-    if loaded is None:
-        raise ConflictError(NOT_LOADED_MESSAGE)
+    if training_service.task_of(model) != training_service.TASK_CLASSIFICATION:
+        raise InvalidInputError(NOT_CLASSIFIER_MESSAGE)
     names = [str(name) for name in model.settings.get("label_names") or []]
-    url = f"http://{LOOPBACK_HOST}:{loaded.port}"
-    async with httpx.AsyncClient(timeout=PREDICT_TIMEOUT_S, transport=transport) as client:
-        health = await _health(client, loaded.port)
-        if health is None or health.get("status") != LoadPhase.READY:
-            phase = PHASE_WORDS[LoadPhase.LOADING if health else LoadPhase.STARTING]
-            raise ConflictError(NOT_READY_MESSAGE.format(phase=phase))
-        try:
-            response = await client.post(f"{url}/v1/classify", json={"texts": texts})
-            response.raise_for_status()
-            body = response.json()
-        except (httpx.HTTPError, ValueError) as error:
-            raise ExternalServiceError(SERVER_FAILED_MESSAGE.format(detail=error)) from None
+    body = await _ask_server(
+        db, model=model, path="/v1/classify", body={"texts": texts}, transport=transport
+    )
     rows = []
     for text, row in zip(texts, body["rows"], strict=True):
         labels = [
@@ -441,3 +489,44 @@ async def predict(
         )
     max_len = int(model.settings.get("max_len") or body.get("max_len") or 0)
     return PredictResult(rows=rows, ms=float(body.get("ms") or 0), max_len=max_len)
+
+
+async def search(
+    db: AsyncSession,
+    *,
+    dataset_id: int,
+    number: int,
+    texts: list[str],
+    top: int = SEARCH_TOP_DEFAULT,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> SearchResult:
+    """로드한 검색 임베딩 버전으로 질의마다 문서를 찾는다(학습이 끝날 때 저장한 문서 벡터에서, 점수가 높은 것부터).
+
+    버전이 없으면 NotFoundError, 질의가 너무 많거나 위 문서 수가 범위 밖이거나 검색 버전이 아니면 InvalidInputError,
+    로드되어 있지 않거나 준비 전이면 ConflictError, 모델 서버가 답하지 않으면 ExternalServiceError.
+    """
+    if len(texts) > PREDICT_MAX_TEXTS:
+        raise InvalidInputError(TOO_MANY_TEXTS_MESSAGE)
+    if not 1 <= top <= SEARCH_TOP_MAX:
+        raise InvalidInputError(TOP_RANGE_MESSAGE)
+    model = await training_service.get_model(db, dataset_id=dataset_id, number=number)
+    if training_service.task_of(model) != training_service.TASK_EMBEDDING:
+        raise InvalidInputError(NOT_EMBEDDING_MESSAGE)
+    body = await _ask_server(
+        db, model=model, path="/v1/search", body={"texts": texts, "top": top}, transport=transport
+    )
+    rows = [
+        SearchRow(
+            text=text,
+            tokens=int(row["tokens"]),
+            cut=int(row["cut"]),
+            hits=[(int(document), float(score)) for document, score in row["hits"]],
+        )
+        for text, row in zip(texts, body["rows"], strict=True)
+    ]
+    return SearchResult(
+        rows=rows,
+        ms=float(body.get("ms") or 0),
+        max_len=int(body.get("max_len") or 0),
+        documents=int(body.get("documents") or 0),
+    )

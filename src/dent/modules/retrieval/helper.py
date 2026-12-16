@@ -8,7 +8,7 @@
   3 하드 네거티브  오답 찾기(규칙 · 학습할 모델) → 거짓 오답 확인(판정 모델 확인 · 정답과 같은 오답)
 단계는 닿은 때 재서 문제가 없으면 건너뛴다. 허락이 필요한 단계에 닿으면 계획을 보이고 멈춰 기다린다(asking).
 사람이 답하면 같은 실행이 새 작업으로 그 단계부터 이어 돈다(허락이면 그 일을 하고, 아니면 건너뛴다).
-train · valid · test는 나누지 않는다(한 덩어리).
+질의의 학습 · 평가 분할은 데이터 쪽(splitting)이 정하고 도우미는 분할과 상관없이 모든 질의를 정리한다.
 규칙 먼저: 판단이 필요 없는 고치기(StepDef.rules: 글자 정리 · 합치기 · 질의 안 만들 청크 표시 · 판정 모델 확인 받기 …)는
 LLM이 고르지 않고 단계 처음에 한다. 남은 것이 있고 LLM 몫(goal)이 있을 때만 LLM이 판단 도구로 돈다.
 문: 허락 단계와 다음 흐름 단계에 들어가기 전에 앞 단계들의 검사를 다시 잰다. 심각이 남았으면 막고(남은 문제 카드),
@@ -311,26 +311,40 @@ def initial_steps() -> list[dict[str, Any]]:
 # ---------- 시작 · 허락 · 되돌리기 (API) ----------
 
 
-async def start_helper(db: AsyncSession, *, dataset_id: int) -> HelperRun:
-    """도우미를 시작한다. 뜻 분석이 없거나 오래됐고 임베딩이 연결돼 있으면 뜻 분석을 먼저 대기열에 넣는다.
+# 명시적으로 고른 규칙 실행은 모델·뜻 분석·생성 작업과 분리한다.
+LOCAL_RULES = (
+    ("clean_documents", "문서의 깨진 글자와 HTML 정리", edits.clean_documents),
+    ("remove_exact_negatives", "정답과 글이 같은 오답 연결 해제", edits.remove_exact_negatives),
+)
 
-    데이터셋이 없으면 NotFoundError, LLM이 없으면 InvalidInputError, 이미 도는 중이면 ConflictError.
-    """
+
+async def start_helper(db: AsyncSession, *, dataset_id: int, rules_only: bool = False) -> HelperRun:
+    """기본 실행에는 LLM이 필요하다. 규칙만 요청하면 모델을 읽거나 뜻 분석을 시작하지 않는다."""
     await retrieval_service.get_dataset(db, dataset_id=dataset_id)
-    connection = await connections.get_connection(db, role=ConnectionRole.LLM)
-    if connection is None or connection.model is None:
-        raise InvalidInputError(LLM_NOT_CONNECTED_MESSAGE)
+    model = None
+    if not rules_only:
+        connection = await connections.get_connection(db, role=ConnectionRole.LLM)
+        if connection is None or connection.model is None:
+            raise InvalidInputError(LLM_NOT_CONNECTED_MESSAGE)
+        model = connection.model
     latest = await helper_service.latest_run(
         db, module=retrieval_service.MODULE_NAME, dataset_id=dataset_id
     )
     if latest is not None and latest.status in (HelperRunStatus.RUNNING, HelperRunStatus.ASKING):
         raise ConflictError(ALREADY_RUNNING_MESSAGE)
-    await _refresh_analysis_if_needed(db, dataset_id=dataset_id)
+    if rules_only:
+        steps = [
+            {"key": key, "no": no, "title": title, "status": STEP_TODO}
+            for no, (key, title, _) in enumerate(LOCAL_RULES)
+        ]
+    else:
+        await _refresh_analysis_if_needed(db, dataset_id=dataset_id)
+        steps = initial_steps()
     run = helper_service.new_run(
         module=retrieval_service.MODULE_NAME,
         dataset_id=dataset_id,
-        model=connection.model,
-        steps=initial_steps(),
+        model=model,
+        steps=steps,
     )
     db.add(run)
     await flush_or_conflict(db, message=ALREADY_RUNNING_MESSAGE)
@@ -338,7 +352,7 @@ async def start_helper(db: AsyncSession, *, dataset_id: int) -> HelperRun:
         db,
         module=retrieval_service.MODULE_NAME,
         kind=HELPER_JOB_KIND,
-        params={"run_id": run.id},
+        params={"run_id": run.id, **({"rules_only": True} if rules_only else {})},
         dataset_id=dataset_id,
     )
     run.job_id = job.id
@@ -1806,6 +1820,55 @@ def _open_check(check: CheckRead) -> OpenCheck:
 # ---------- 작업 처리 (jobs.py가 부른다) ----------
 
 
+async def _run_rules(db: AsyncSession, run: HelperRun) -> None:
+    """단계별 변경 기록과 완료 상태를 함께 저장한다. 재시도하면 완료한 단계는 건너뛴다."""
+    steps = [dict(row) for row in run.steps]
+    for no, (key, title, apply_rule) in enumerate(LOCAL_RULES):
+        if steps[no]["status"] == STEP_DONE:
+            continue
+        if await helper_service.is_stop_requested(db, run_id=run.id):
+            raise AgentStopped()
+        steps[no]["status"] = STEP_RUNNING
+        await helper_service.set_steps(db, run_id=run.id, steps=steps, step_now=no)
+        await db.commit()
+        log = edits.ChangeLog()
+        count = await apply_rule(db, dataset_id=run.dataset_id, log=log)
+        if await helper_service.is_stop_requested(db, run_id=run.id):
+            raise AgentStopped()
+        steps[no].update(status=STEP_DONE, facts={"rule": 1, "changed": count})
+        await helper_service.set_steps(db, run_id=run.id, steps=steps, step_now=no)
+        if count:
+            await helper_changes.record(
+                db,
+                run_id=run.id,
+                step=no,
+                dataset_id=run.dataset_id,
+                log=log,
+                action=title,
+                tool=key,
+            )
+        else:
+            await helper_service.add_event(
+                db,
+                run_id=run.id,
+                step=no,
+                kind=HelperEventKind.NOTICE,
+                payload={"text": "이 규칙으로 바꿀 항목이 없습니다."},
+            )
+            await db.commit()
+    await helper_service.add_event(
+        db,
+        run_id=run.id,
+        step=len(steps) - 1,
+        kind=HelperEventKind.NOTICE,
+        payload={
+            "text": "규칙 정리 완료 · 문서 나누기, 질문 생성, AI 판정과 오답 찾기는 실행하지 않았습니다."
+        },
+    )
+    await helper_service.finish_run(db, run_id=run.id, status=HelperRunStatus.DONE)
+    await db.commit()
+
+
 async def run_helper(
     db: AsyncSession,
     *,
@@ -1816,6 +1879,7 @@ async def run_helper(
     fix: list[str] | None = None,
     round_no: int = 0,
     waited_fix: bool = False,
+    rules_only: bool = False,
     transport: httpx.AsyncBaseTransport | None = None,
     decision_model_transport: httpx.AsyncBaseTransport | None = None,
     embedding_transport: httpx.AsyncBaseTransport | None = None,
@@ -1828,6 +1892,9 @@ async def run_helper(
     if run.status != HelperRunStatus.RUNNING:
         return
     try:
+        if rules_only:
+            await _run_rules(db, run)
+            return
         llm_connection = await connections.get_connection(db, role=ConnectionRole.LLM)
         if llm_connection is None or llm_connection.model is None:
             raise ExternalServiceError(LLM_NOT_CONNECTED_MESSAGE)

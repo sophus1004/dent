@@ -25,38 +25,60 @@ export interface ModuleJobKind {
   retry?: (job: JobRead) => Promise<void>
 }
 
+// 작업 공간은 각 모듈이 이미 읽은 요약만 쓴다. 진단 전에는 문제 수를 추정하지 않는다.
+export interface WorkspaceSummary {
+  id: number
+  name: string
+  updated_at: string
+  importing: boolean
+  size: string
+  hint: string
+  action?: string
+  tab?: string
+  dataView?: string
+}
+
 export interface DentModule {
+  workspace: {
+    icon: LucideIcon
+    color: string
+    description: string
+    list: () => WorkspaceSummary[] | null
+    failed: () => boolean
+    reload: () => Promise<void>
+  }
   // 모듈 이름. 주소의 첫 칸이고 백엔드 API·테이블 앞머리와 같다. 예: 'classification' → #/classification/new
   id: string
   // 화면에 보일 이름. 예: '분류'
   name: string
   // 이 모듈의 화면 주소들. 모두 '/{id}'로 시작한다.
   routes: RouteRecordRaw[]
-  // 사이드바 '모듈' 아래에 보일 이 모듈의 칸
-  SidebarSection: Component
   // 홈 위쪽: 현황 숫자와 데이터셋(없으면 빈 칸 안내)
   HomeSection: Component
   // 홈 아래 왼쪽: 최근 가져오기. 오른쪽에는 system의 시스템 칸이 붙는다.
   RecentCard: Component
-  commands: ModuleCommand[]
+  // 첫 명령은 이 유형의 파일 가져오기다.
+  commands: [ModuleCommand, ...ModuleCommand[]]
   // 이 모듈이 넣는 작업 종류. 키는 백엔드 작업의 kind (예: 'map')
   jobKinds: Record<string, ModuleJobKind>
   // 이 모듈이 넣은 작업이 끝났을 때(완료 · 실패 · 멈춤) 부른다. 예: 가져오기가 끝나면 사이드바 목록을 다시 읽는다.
   onJobFinished?: (job: JobRead) => void
   // 데이터셋의 학습한 모델을 보는 화면 주소(모델 화면의 [데이터셋]). 학습이 없는 모듈은 두지 않는다(데이터셋 첫 화면으로 간다).
   modelsPath?: (datasetId: number) => string
-  // 로드한 판을 써 보는 화면 주소(문장 하나 · 평가 데이터, 판 로드 한 줄의 [써 보기]). 없으면 버튼을 두지 않는다.
+  // 로드한 버전을 써 보는 화면 주소(문장 하나 · 평가 데이터, 버전 로드 한 줄의 [써 보기]). 없으면 버튼을 두지 않는다.
   tryPath?: (datasetId: number, number: number) => string
+  // 학습 항목의 이름(모델 화면 · 그래프의 '데이터' 줄, 예: '문장' · '질의'). 없으면 '학습'
+  itemName?: string
 }
 
-// 같은 데이터로 학습한 판 견주기. 데이터셋 화면이 리더보드 부품(system/models/Board* · ComparePanel · Item*)에 넘긴다.
-// 판마다 남긴 평가셋 예측으로 모듈이 잰다.
+// 같은 데이터로 학습한 버전 견주기. 데이터셋 화면이 리더보드 부품(system/models/Board* · ComparePanel · Item*)에 넘긴다.
+// 버전마다 남긴 평가셋 예측으로 모듈이 잰다.
 export interface ModuleVersionTools {
-  // 두 판을 평가셋 항목마다 견준다(네 칸 · 부호 검정 · 칸마다 항목)
+  // 두 버전을 평가셋 항목마다 견준다(네 칸 · 부호 검정 · 칸마다 항목)
   compare: (datasetId: number, a: number, b: number, signal?: AbortSignal) => Promise<VersionCompareRead>
-  // 판들을 기준 판과 견준다(우연과 가를 수 없는 판 가운데 가장 빠른 판을 권함으로)
+  // 버전들을 기준 버전과 견준다(우연과 가를 수 없는 버전 가운데 가장 빠른 버전을 권함으로)
   agreement: (datasetId: number, against: number, numbers: number[], signal?: AbortSignal) => Promise<VersionAgreementRead[]>
-  // 문장으로 보기: 항목 이름(예: '문장') · 판 N개가 항목마다 고른 답 · 정답 바꾸기 · 항목을 데이터에서 여는 주소
+  // 문장으로 보기: 항목 이름(예: '문장') · 버전 N개가 항목마다 고른 답 · 정답 바꾸기 · 항목을 데이터에서 여는 주소
   itemName: string
   items: (
     datasetId: number,
@@ -66,6 +88,11 @@ export interface ModuleVersionTools {
   ) => Promise<VersionItemsRead>
   relabel: (recordId: number, labelId: number) => Promise<void>
   itemPath: (datasetId: number, recordId: number) => string
+  // 모든 버전이 같은 다른 답을 고른 항목의 이름(없으면 '라벨 의심') · 그 답으로 고치는 단추 글(답 → 글, 없으면 '<답>으로 바꾸기')
+  suspectName?: string
+  relabelText?: (answer: string) => string
+  // 학습 쪽(교차 검증) 예측이 있는지(없으면 [평가셋 | 학습 쪽]을 두지 않는다, 없으면 있음)
+  hasTrainSet?: boolean
 }
 
 const MODULES_KEY: InjectionKey<DentModule[]> = Symbol('dent-modules')

@@ -1,6 +1,6 @@
 """학습의 바탕 테스트: 장치 맞음 · 권함, 학습 프로세스 띄우기
 (진행 넘기기 · 결과 읽기 · 실패 까닭 · 멈추면 프로세스 끝내기), 바탕 모델 폴더 찾기, 지운 데이터셋의 모델 파일 정리,
-판 번호 매기기(마지막 번호 뒤로 · 데이터셋 수정 시각은 그대로), 학습 · 평가 데이터 지문.
+버전 번호 매기기(마지막 번호 뒤로 · 데이터셋 수정 시각은 그대로), 학습 · 평가 데이터 지문.
 
 학습 프로세스는 PyTorch 없이 도는 가짜 파이썬 글(-c)로 바꿔 잰다.
 """
@@ -15,7 +15,7 @@ from dent.system import training
 from dent.system.config import get_settings
 from dent.system.devices import Device
 from dent.system.exceptions import ExternalServiceError, InvalidInputError
-from dent.system.models import Dataset
+from dent.system.models import Dataset, TrainedModel, TrainingStatus
 from tests.system.helpers import make_trained_line
 
 GIB = 1024**3
@@ -73,6 +73,24 @@ def test_device_fits_recommends_cpu_when_no_gpu_fits():
 
     # 확인
     assert [row.key for row in fits if row.recommended] == ["cpu"]
+
+
+def test_no_recommended_device_when_the_cpu_cannot_fit_either():
+    devices = [
+        Device(key="mps", label="GPU", name="M4", total_bytes=24 * GIB, free_bytes=5 * GIB),
+        Device(key="cpu", label="CPU", name="10코어", total_bytes=24 * GIB, free_bytes=5 * GIB),
+    ]
+    fits = training.device_fits(need_bytes=30 * GIB, seconds_by_kind={"cpu": 600}, devices=devices)
+    assert all(row.fit == "no" and not row.recommended for row in fits)
+
+
+def test_cpu_fit_checks_available_memory_and_falls_back_to_total_if_unknown():
+    cpu = Device(key="cpu", label="CPU", name="", total_bytes=16 * GIB, free_bytes=4 * GIB)
+    assert training.fit_of(cpu, 5 * GIB) == "no"
+    assert training.fit_of(cpu, 4 * GIB) == "slow"
+    total_only = Device(key="cpu", label="CPU", name="", total_bytes=4 * GIB)
+    assert training.fit_of(total_only, 5 * GIB) == "no"
+    assert training.fit_of(Device(key="cpu", label="CPU", name=""), 5 * GIB) == "slow"
 
 
 def test_fit_of_apple_gpu_is_tight_beyond_free_memory_within_the_metal_limit():
@@ -230,10 +248,8 @@ async def test_discard_orphan_models_removes_only_folders_of_deleted_datasets(db
 
 
 async def test_next_number_continues_after_the_last_number_and_keeps_the_dataset_time(db_session):
-    # 준비: 판 #1 · #2 기록만 남았지만 마지막으로 매긴 번호는 #3
-    dataset = await make_trained_line(
-        db_session, "고객 문의", [(1, 0.90, True, False), (2, 0.95, False, False)]
-    )
+    # 준비: 버전 #1 · #2 기록만 남았지만 마지막으로 매긴 번호는 #3
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.90, False), (2, 0.95, False)])
     dataset.last_model_number = 3
     await db_session.commit()
     updated_at = await db_session.scalar(select(Dataset.updated_at).where(Dataset.id == dataset.id))
@@ -243,7 +259,7 @@ async def test_next_number_continues_after_the_last_number_and_keeps_the_dataset
     second = await training.next_number(db_session, dataset_id=dataset.id)
     await db_session.commit()
 
-    # 확인: 번호는 다시 쓰지 않고, 판 번호는 데이터가 아니라 뜻 분석 이후 바뀜을 재는 시각을 건드리지 않는다
+    # 확인: 번호는 다시 쓰지 않고, 버전 번호는 데이터가 아니라 뜻 분석 이후 바뀜을 재는 시각을 건드리지 않는다
     assert (first, second) == (4, 5)
     stamp = await db_session.scalar(select(Dataset.updated_at).where(Dataset.id == dataset.id))
     assert stamp == updated_at
@@ -276,17 +292,17 @@ def test_data_key_changes_when_a_label_or_the_split_changes():
     assert len({training.data_key(rows), relabeled, moved}) == 3
 
 
-async def test_files_to_keep_keeps_the_used_version_then_the_highest_scores(db_session):
-    # 준비: #1 0.95 · #2 0.90(쓰는 판) · #3 0.97 · #4 0.99(파일 없음) · #5 0.93
+async def test_files_to_keep_keeps_the_highest_scores_with_files(db_session):
+    # 준비: #1 0.95 · #2 0.90 · #3 0.97 · #4 0.99(파일 없음) · #5 0.93
     dataset = await make_trained_line(
         db_session,
         "고객 문의",
         [
-            (1, 0.95, False, True),
-            (2, 0.90, True, True),
-            (3, 0.97, False, True),
-            (4, 0.99, False, False),
-            (5, 0.93, False, True),
+            (1, 0.95, True),
+            (2, 0.90, True),
+            (3, 0.97, True),
+            (4, 0.99, False),
+            (5, 0.93, True),
         ],
     )
     models = await training.list_models(db_session, dataset_id=dataset.id)
@@ -294,9 +310,38 @@ async def test_files_to_keep_keeps_the_used_version_then_the_highest_scores(db_s
     # 실행
     kept = training.files_to_keep(models, count=3)
 
-    # 확인: 쓰는 판이 먼저, 그다음 파일 있는 판의 점수 순으로 셋까지
-    assert [model.number for model in kept] == [2, 3, 1]
+    # 확인: 파일 있는 버전의 점수 순으로 셋까지
+    assert [model.number for model in kept] == [3, 1, 5]
     training.remove_dataset_models(get_settings(), dataset_id=dataset.id)
+
+
+def test_embedding_keeps_latest_checkpoint_and_compares_scores_only_on_like_data():
+    def version(n, score, key, eval_count=25):
+        return TrainedModel(
+            number=n,
+            settings={"task": training.TASK_EMBEDDING},
+            folder=f"model-{n}",
+            status=TrainingStatus.DONE,
+            data_key=key,
+            score=score,
+            eval_count=eval_count,
+        )
+
+    old = [version(1, 0.99, "old"), version(2, 0.98, "old"), version(3, 0.97, "old")]
+    first = version(4, 0.93, "new")
+    assert training.best_of([*old, first]) is first
+    assert training.files_to_keep([*old, first], count=3) == [first, *old[:2]]
+
+    newest = version(5, 0.91, "new")
+    models = [newest, *old, first]
+    assert training.best_of(models) is first
+    assert training.files_to_keep(models, count=1) == [newest]
+    assert training.files_to_keep(models, count=2) == [newest, first]
+
+    newest.eval_count = 30
+    assert training.best_of(models) is newest
+    newest.kept = False
+    assert training.files_to_keep(models, count=1) == [first]
 
 
 async def test_keep_files_setting_defaults_to_three_and_rejects_out_of_range(db_session):
@@ -306,3 +351,49 @@ async def test_keep_files_setting_defaults_to_three_and_rejects_out_of_range(db_
     assert await training.get_keep_files(db_session) == 1
     with pytest.raises(InvalidInputError):
         await training.set_keep_files(db_session, count=0)
+
+
+async def test_keep_files_of_a_dataset_falls_back_to_the_last_value(db_session):
+    # 준비: 지난번 값 5 · 데이터셋 하나는 2로 정함
+    own = Dataset(module="classification", name="규정")
+    other = Dataset(module="classification", name="고객 문의")
+    db_session.add_all([own, other])
+    await db_session.flush()
+    await training.set_keep_files(db_session, count=5)
+    await training.remember_keep_files(db_session, count=2, dataset_id=own.id)
+    await training.set_keep_files(db_session, count=5)
+
+    # 실행 · 확인: 정한 데이터셋은 제 값, 정하지 않은 데이터셋은 지난번 값
+    assert await training.get_keep_files(db_session, dataset_id=own.id) == 2
+    assert await training.get_keep_files(db_session, dataset_id=other.id) == 5
+    assert await training.get_keep_files(db_session) == 5
+
+
+# ---------- 부호 검정 · 버전 종류 ----------
+
+
+def test_sign_test_p_is_one_without_disagreement_and_small_for_one_sided_wins():
+    # 실행 · 확인: 엇갈림이 없으면 1, 4 : 0이면 1/16
+    assert training.sign_test_p(0, 0) == 1.0
+    assert training.sign_test_p(0, 4) == 1 / 16
+    assert training.sign_test_p(2, 2) == 11 / 16
+
+
+async def test_task_of_treats_old_versions_as_classification(db_session):
+    # 준비
+    dataset = await make_trained_line(db_session, "고객 문의", [(1, 0.9, False), (2, 0.8, False)])
+    models = await training.list_models(db_session, dataset_id=dataset.id)
+    models[0].settings = {"task": training.TASK_EMBEDDING}
+
+    # 실행 · 확인
+    assert training.task_of(models[0]) == training.TASK_EMBEDDING
+    assert training.task_of(models[1]) == training.TASK_CLASSIFICATION
+
+
+async def test_rolled_back_version_does_not_displace_the_best_kept_model(db_session):
+    dataset = await make_trained_line(db_session, "되돌림", [(1, 0.9, True), (2, 0.9, True)])
+    models = await training.list_models(db_session, dataset_id=dataset.id)
+    models[0].kept = False
+    kept = training.files_to_keep(models, count=1)
+    assert kept == [training.best_of(models)]
+    assert kept[0].number == 1

@@ -44,8 +44,7 @@ from dent.modules.classification.schemas import (
 )
 from dent.system import datasets as datasets_service
 from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
-from dent.system.models import TrainedModel
-from dent.system.splits import Split
+from dent.system.models import TrainedModel, TrainingStatus
 from dent.system.text import make_text_hash
 
 # 한 쪽에 보여 줄 수 있는 최대 문장 수
@@ -63,6 +62,11 @@ DUPLICATE_KEY = (Record.text_hash, Record.label_id)
 
 STALE_RECORD_MESSAGE = "다른 곳에서 먼저 고쳤습니다. 새로 불러오세요."
 FOREIGN_LABEL_MESSAGE = "이 데이터셋의 라벨이 아닙니다."
+SPLIT_REQUIRED_MESSAGE = "옮길 분할을 고르세요."
+SPLIT_FILTER_MESSAGE = "분할 거르기는 분할 번호 · none입니다."
+
+# 분할 거르기의 '분할 없음'
+SPLIT_NONE = "none"
 
 # 상태 거르기 이름 → 조건
 STATUS_CONDITIONS: dict[str, ColumnElement[bool]] = {
@@ -143,15 +147,17 @@ async def list_records(
         conditions.append(Record.text_hash == same_text.scalar_subquery())
     if model_bucket is not None:
         conditions.append(Record.id.in_(_model_bucket_ids(dataset_id, model_bucket)))
-    if split is not None:
-        conditions.append(Record.split == split)
+    if split == SPLIT_NONE:
+        conditions.append(Record.split_id.is_(None))
+    elif split is not None:
+        conditions.append(Record.split_id == _split_number(split))
 
     total = await db.scalar(select(func.count()).select_from(Record).where(*conditions))
     is_grouped = problem in GROUPED_PROBLEMS or same_as is not None
     order = (Record.text_hash, Record.id) if is_grouped else (Record.id,)
     query = (
         select(Record)
-        .options(selectinload(Record.label))
+        .options(selectinload(Record.label), selectinload(Record.split))
         .where(*conditions)
         .order_by(*order)
         .limit(limit)
@@ -185,7 +191,7 @@ async def get_record(db: AsyncSession, *, record_id: int) -> Record:
     # populate_existing: 같은 세션에서 방금 UPDATE한 값을 DB에서 새로 읽는다.
     query = (
         select(Record)
-        .options(selectinload(Record.label))
+        .options(selectinload(Record.label), selectinload(Record.split))
         .where(Record.id == record_id)
         .execution_options(populate_existing=True)
     )
@@ -242,11 +248,13 @@ async def bulk_update(db: AsyncSession, *, dataset_id: int, data: RecordBulkUpda
 
     데이터셋이 없으면 NotFoundError, set_label에 값이 없거나 틀리면 InvalidInputError.
     이 데이터셋에 없는 번호와 이미 그 상태인 문장은 건드리지 않는다.
-    to_train · to_eval은 묶음(같은 글 · 근접 중복)째 옮긴다(새로 만든 문장을 평가로 옮기면 InvalidInputError).
+    move_split는 묶음(같은 글 · 근접 중복)째 split_id의 분할로 옮긴다(분할이 없으면 NotFoundError,
+    새로 만든 문장을 평가용으로 옮기면 InvalidInputError).
     """
     await classification_service.get_dataset(db, dataset_id=dataset_id)
-    if data.action in ("to_train", "to_eval"):
-        side = Split.TRAIN if data.action == "to_train" else Split.EVAL
+    if data.action == "move_split":
+        if data.split_id is None:
+            raise InvalidInputError(SPLIT_REQUIRED_MESSAGE)
         mine = list(
             await db.scalars(
                 select(Record.id).where(
@@ -254,11 +262,9 @@ async def bulk_update(db: AsyncSession, *, dataset_id: int, data: RecordBulkUpda
                 )
             )
         )
-        moved = await splitting.move(db, dataset_id=dataset_id, record_ids=mine, split=side)
-        if moved:
-            await datasets_service.touch_dataset(db, dataset_id=dataset_id)
-        await db.commit()
-        return moved
+        return await splitting.move(
+            db, dataset_id=dataset_id, record_ids=mine, split_id=data.split_id
+        )
     needs_change, changes = await _bulk_change(db, dataset_id=dataset_id, data=data)
     changed_ids = await db.scalars(
         update(Record)
@@ -484,12 +490,29 @@ async def _bulk_change(
 
 
 def _model_bucket_ids(dataset_id: int, bucket: str) -> Select[tuple[int]]:
-    """쓰는 모델이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)의 문장 번호들. 쓰는 모델이 없으면 없음."""
-    used = (
+    """가장 좋은 버전이 틀린 문장 가운데 그 칸(데이터 탓 · 모델 탓 · 애매)의 문장 번호들. 버전이 없으면 없음.
+
+    가장 좋은 버전은 system training.best_of와 같은 규칙이다(다 학습함 · 점수 있음 · 데이터를 되돌리지 않음, 점수 → 새 버전 순).
+    """
+    best = (
         select(TrainedModel.id)
-        .where(TrainedModel.dataset_id == dataset_id, TrainedModel.is_used)
+        .where(
+            TrainedModel.dataset_id == dataset_id,
+            TrainedModel.status == TrainingStatus.DONE.value,
+            TrainedModel.score.is_not(None),
+            TrainedModel.kept.is_not(False),
+        )
+        .order_by(TrainedModel.score.desc(), TrainedModel.number.desc())
+        .limit(1)
         .scalar_subquery()
     )
     return select(ModelPrediction.record_id).where(
-        ModelPrediction.model_id == used, ModelPrediction.bucket == bucket
+        ModelPrediction.model_id == best, ModelPrediction.bucket == bucket
     )
+
+
+def _split_number(value: str) -> int:
+    """분할 거르기 값(분할 번호)을 수로. 수가 아니면 InvalidInputError."""
+    if not value.isdigit():
+        raise InvalidInputError(SPLIT_FILTER_MESSAGE)
+    return int(value)

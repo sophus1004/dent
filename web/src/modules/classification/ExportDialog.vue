@@ -21,10 +21,17 @@ import { fmt } from '@/system/format'
 import { errorMessage } from '@/system/http'
 import type { ExportRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
+import ExportPurpose from '@/system/exports/ExportPurpose.vue'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/system/ui/dialog'
 
 import { createExport, previewExport } from '@/modules/classification/api'
-import type { DatasetRead, ExportCreate, ExportFormat, ExportPreviewRead, RecordSource } from '@/modules/classification/types'
+import type {
+  DatasetRead,
+  ExportCreate,
+  ExportFormat,
+  ExportPreviewRead,
+  RecordSource,
+} from '@/modules/classification/types'
 
 const props = defineProps<{
   dataset: DatasetRead
@@ -32,8 +39,19 @@ const props = defineProps<{
 
 const open = defineModel<boolean>('open', { required: true })
 
+const PURPOSES: { name: string; formats: ExportFormat[] }[] = [
+  { name: '분류 모델 학습', formats: ['train_jsonl', 'labels'] },
+  { name: '표로 검토', formats: ['train_table'] },
+  { name: '라벨 목록', formats: ['labels'] },
+]
+
 const FORMATS: { key: ExportFormat; name: string; columns: string[]; note: string }[] = [
-  { key: 'train_jsonl', name: '학습 · jsonl', columns: ['text', 'label', 'label_text', 'source'], note: 'SetFit · datasets' },
+  {
+    key: 'train_jsonl',
+    name: '학습 · jsonl',
+    columns: ['text', 'label', 'label_text', 'source'],
+    note: 'SetFit · datasets',
+  },
   { key: 'train_table', name: '학습 · 표', columns: ['text', 'label', 'label_text'], note: 'csv · pandas' },
   { key: 'labels', name: '라벨 목록', columns: ['id2label', 'label2id'], note: 'json · transformers' },
 ]
@@ -133,41 +151,59 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
     >
       <DialogHeader class="flex-row items-center gap-2 border-b px-[18px] py-3.5 pr-12 text-left">
         <Download class="size-4 text-muted-foreground" />
-        <DialogTitle class="text-title font-semibold">내보내기</DialogTitle>
+        <DialogTitle class="text-[19px] font-bold">내보내기</DialogTitle>
         <span class="truncate text-ui text-muted-foreground">{{ dataset.name }}</span>
         <DialogDescription class="sr-only">학습 파일 · 라벨 목록 만들기</DialogDescription>
       </DialogHeader>
 
       <template v-if="!made.length">
-        <div :class="ROW">
-          <span :class="LABEL">파일 모양</span>
-          <div class="grid gap-2 sm:grid-cols-3">
-            <button
-              v-for="format in FORMATS"
-              :key="format.key"
-              type="button"
-              class="grid gap-1.5 rounded-[10px] border p-2.5 text-left text-ui transition-shadow"
-              :class="choice.formats.includes(format.key) ? 'border-primary shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)]' : 'hover:border-border-strong'"
-              :aria-pressed="choice.formats.includes(format.key)"
-              :data-format="format.key"
-              @click="toggle(choice.formats, format.key)"
-            >
-              <span class="flex items-center gap-1.5 font-[650]">
-                <span
-                  class="grid size-[15px] place-items-center rounded-[4px]"
-                  :class="choice.formats.includes(format.key) ? 'bg-primary text-primary-foreground' : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'"
-                >
-                  <Check v-if="choice.formats.includes(format.key)" class="size-[11px]" :stroke-width="3" />
+        <ExportPurpose v-model="choice.formats" :presets="PURPOSES">
+          <div :class="ROW">
+            <span :class="LABEL">파일 모양</span>
+            <div class="grid gap-2 sm:grid-cols-3">
+              <button
+                v-for="format in FORMATS"
+                :key="format.key"
+                type="button"
+                class="grid gap-1.5 rounded-[10px] border p-2.5 text-left text-ui transition-shadow"
+                :class="
+                  choice.formats.includes(format.key)
+                    ? 'border-primary shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_16%,transparent)]'
+                    : 'hover:border-border-strong'
+                "
+                :aria-pressed="choice.formats.includes(format.key)"
+                :data-format="format.key"
+                @click="toggle(choice.formats, format.key)"
+              >
+                <span class="flex items-center gap-1.5 font-[650]">
+                  <span
+                    class="grid size-[15px] place-items-center rounded-[4px]"
+                    :class="
+                      choice.formats.includes(format.key)
+                        ? 'bg-primary text-primary-foreground'
+                        : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'
+                    "
+                  >
+                    <Check v-if="choice.formats.includes(format.key)" class="size-[11px]" :stroke-width="3" />
+                  </span>
+                  {{ format.name }}
                 </span>
-                {{ format.name }}
-              </span>
-              <span class="flex flex-wrap gap-1">
-                <span v-for="column in format.columns" :key="column" :class="COLUMN_CHIP">{{ column }}</span>
-              </span>
-              <span class="text-meta text-muted-foreground">{{ format.note }}</span>
-            </button>
+                <span class="flex flex-wrap gap-1">
+                  <span v-for="column in format.columns" :key="column" :class="COLUMN_CHIP">{{ column }}</span>
+                </span>
+                <span class="text-meta text-muted-foreground">{{ format.note }}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        </ExportPurpose>
+        <p class="border-b px-5 py-3 text-ui text-muted-foreground" aria-live="polite">
+          선택한 파일
+          <b class="ml-2 font-semibold text-foreground">{{
+            FORMATS.filter((f) => choice.formats.includes(f.key))
+              .map((f) => f.name)
+              .join(' / ') || '없음'
+          }}</b>
+        </p>
 
         <div :class="ROW">
           <span :class="LABEL">넣을 출처</span>
@@ -183,7 +219,11 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
             >
               <span
                 class="grid size-3.5 place-items-center rounded-[4px]"
-                :class="choice.sources.includes(source.key) ? 'bg-primary text-primary-foreground' : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'"
+                :class="
+                  choice.sources.includes(source.key)
+                    ? 'bg-primary text-primary-foreground'
+                    : 'shadow-[inset_0_0_0_1.5px_var(--border-strong)]'
+                "
               >
                 <Check v-if="choice.sources.includes(source.key)" class="size-2.5" :stroke-width="3" />
               </span>
@@ -195,7 +235,12 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
         <div v-if="choice.formats.includes('train_table')" :class="ROW">
           <span :class="LABEL">출처 · 묶음 칸</span>
           <label class="flex cursor-pointer flex-wrap items-center gap-2 pt-1 text-ui">
-            <input v-model="choice.source_column" type="checkbox" class="size-4 accent-[var(--primary)]" data-field="source-column" />
+            <input
+              v-model="choice.source_column"
+              type="checkbox"
+              class="size-4 accent-[var(--primary)]"
+              data-field="source-column"
+            />
             학습 표에 넣기
             <span :class="COLUMN_CHIP">source</span>
             <span :class="COLUMN_CHIP">label_source</span>
@@ -207,8 +252,8 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
         <div :class="ROW">
           <span :class="LABEL">넣지 않음</span>
           <span class="pt-1 text-ui text-muted-foreground" data-export-left-out>
-            학습 제외 <b class="font-semibold text-foreground">{{ fmt(preview?.excluded ?? 0) }}</b>
-            · 라벨 없음 <b class="font-semibold text-foreground">{{ fmt(preview?.unlabeled ?? 0) }}</b>
+            학습 제외 <b class="font-semibold text-foreground">{{ fmt(preview?.excluded ?? 0) }}</b> · 라벨 없음
+            <b class="font-semibold text-foreground">{{ fmt(preview?.unlabeled ?? 0) }}</b>
             · 휴지통
           </span>
         </div>
@@ -218,13 +263,18 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
           <pre
             class="max-h-40 overflow-auto rounded-lg bg-[color-mix(in_oklab,var(--muted)_70%,var(--card))] px-3 py-2 font-mono text-[11.5px] leading-[1.55] break-all whitespace-pre-wrap"
             data-export-line
-          >{{ preview?.line ?? '—' }}</pre>
+            >{{ preview?.line ?? '—' }}</pre
+          >
         </div>
 
         <div :class="ROW">
           <span :class="LABEL">파일</span>
           <div class="grid gap-2 sm:grid-cols-2">
-            <div v-for="file in preview?.files ?? []" :key="file.file_name" class="grid gap-0.5 rounded-[10px] border px-3 py-2">
+            <div
+              v-for="file in preview?.files ?? []"
+              :key="file.file_name"
+              class="grid gap-0.5 rounded-[10px] border px-3 py-2"
+            >
               <b class="truncate text-ui font-semibold">{{ file.file_name }}</b>
               <span class="text-meta text-muted-foreground">
                 <template v-if="file.format === 'labels'">라벨 {{ fmt(file.labels) }}</template>
@@ -251,7 +301,11 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
           </span>
         </div>
 
-        <div v-if="previewError || createError" class="flex items-start gap-2 border-b px-[18px] py-3 text-ui" role="alert">
+        <div
+          v-if="previewError || createError"
+          class="flex items-start gap-2 border-b px-[18px] py-3 text-ui"
+          role="alert"
+        >
           <TriangleAlert class="mt-0.5 size-4 shrink-0 text-danger" />
           <span class="font-semibold text-danger-ink">실패</span>
           <span class="text-muted-foreground">{{ createError ?? previewError }}</span>
@@ -270,7 +324,9 @@ const COLUMN_CHIP = 'rounded-[5px] bg-muted px-1.5 font-mono text-[11px] text-mu
         <ExportFiles :items="made" />
         <div class="flex items-center gap-2 border-t px-[18px] py-3">
           <span class="text-meta text-muted-foreground">7일 보관</span>
-          <Button type="button" variant="quiet" class="ml-auto" data-action="export-again" @click="made = []">다른 파일 만들기</Button>
+          <Button type="button" variant="quiet" class="ml-auto" data-action="export-again" @click="made = []"
+            >다른 파일 만들기</Button
+          >
           <Button type="button" variant="outline" @click="open = false">닫기</Button>
         </div>
       </template>

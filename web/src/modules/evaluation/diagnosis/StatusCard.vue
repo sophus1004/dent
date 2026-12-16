@@ -68,6 +68,32 @@ const nextTodo = computed(() => {
 
 <template>
   <section class="@container card overflow-hidden" aria-label="종합 상태">
+    <div class="flex flex-wrap items-center gap-3 border-b bg-linear-to-r from-accent to-card px-6 py-5">
+      <div class="min-w-0 flex-[1_1_18rem]">
+        <div class="mb-1 text-ui font-semibold text-accent-foreground">다음 할 일</div>
+        <p data-next-title>
+          {{
+            firstProblem
+              ? checkWords(firstProblem.key).name + ' 항목을 먼저 확인하세요.'
+              : '채점기와 사람의 판정을 비교하고 평가 결과를 확인하세요.'
+          }}
+        </p>
+        <p v-if="firstProblem" class="mt-1 text-ui text-muted-foreground">
+          {{ checkWords(firstProblem.key).impact }} · {{ checkWords(firstProblem.key).fix }}
+        </p>
+      </div>
+      <div class="ml-auto flex flex-wrap gap-2 @max-[51.25rem]:ml-0 @max-[51.25rem]:w-full">
+        <Button v-if="firstProblem?.view" size="lg" class="@max-[51.25rem]:flex-1" as-child>
+          <RouterLink :to="firstProblem.view.to" data-view="primary">
+            <component :is="checkWords(firstProblem.key).icon" />
+            {{ checkWords(firstProblem.key).name }} {{ fmt(firstProblem.view.count) }}건 검토<ArrowRight />
+          </RouterLink>
+        </Button>
+        <Button v-else size="lg" as-child
+          ><RouterLink :to="`/evaluation/${overview.dataset_id}/validation`">채점기 검증<ArrowRight /></RouterLink
+        ></Button>
+      </div>
+    </div>
     <div class="flex flex-wrap items-center gap-x-8 gap-y-4 px-6 py-5">
       <div class="min-w-0">
         <div class="caps">종합 상태</div>
@@ -79,7 +105,10 @@ const nextTodo = computed(() => {
 
       <div class="flex divide-x" aria-label="등급별 검사 수">
         <div v-for="grade in GRADE_ORDER" :key="grade" class="px-5 first:pl-0">
-          <div class="flex items-center gap-1.5 text-ui" :class="overall.counts[grade] ? 'text-foreground' : 'text-muted-foreground'">
+          <div
+            class="flex items-center gap-1.5 text-ui"
+            :class="overall.counts[grade] ? 'text-foreground' : 'text-muted-foreground'"
+          >
             <component
               :is="GRADES[grade].icon"
               class="size-3.5"
@@ -87,7 +116,10 @@ const nextTodo = computed(() => {
             />
             {{ GRADES[grade].name }}
           </div>
-          <div class="text-kpi font-semibold tracking-[-0.02em]" :class="overall.counts[grade] ? GRADES[grade].textClass : 'text-subtle-foreground'">
+          <div
+            class="text-kpi font-semibold tracking-[-0.02em]"
+            :class="overall.counts[grade] ? GRADES[grade].textClass : 'text-subtle-foreground'"
+          >
             {{ overall.counts[grade] }}
           </div>
         </div>
@@ -105,7 +137,10 @@ const nextTodo = computed(() => {
         </div>
         <div>
           <div class="text-ui text-muted-foreground">사람 정답</div>
-          <div class="text-kpi font-semibold tracking-[-0.02em]" :class="overview.judged ? '' : 'text-subtle-foreground'">
+          <div
+            class="text-kpi font-semibold tracking-[-0.02em]"
+            :class="overview.judged ? '' : 'text-subtle-foreground'"
+          >
             {{ fmt(overview.judged) }}
           </div>
         </div>
@@ -122,15 +157,6 @@ const nextTodo = computed(() => {
         <dt class="text-muted-foreground">진단</dt>
         <dd class="font-semibold">{{ dateTimeText(overview.computed_at) }}</dd>
       </dl>
-
-      <div class="ml-auto flex flex-wrap gap-2 @max-[51.25rem]:ml-0 @max-[51.25rem]:w-full">
-        <Button v-if="firstProblem?.view" size="lg" class="@max-[51.25rem]:flex-1" as-child>
-          <RouterLink :to="firstProblem.view.to" data-view="primary">
-            <component :is="checkWords(firstProblem.key).icon" />
-            {{ checkWords(firstProblem.key).name }} {{ fmt(firstProblem.view.count) }}건 검토<ArrowRight />
-          </RouterLink>
-        </Button>
-      </div>
     </div>
 
     <FlowLine
@@ -148,11 +174,16 @@ const nextTodo = computed(() => {
       <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
         <Bot class="size-3.5" /><b class="text-ui font-semibold text-foreground">도우미</b>
         · LLM
-        <span class="size-1.5 rounded-full" :class="llmConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'" />
+        <span
+          class="size-1.5 rounded-full"
+          :class="llmConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'"
+        />
         {{ llmConnected ? '연결됨' : '미연결' }}
       </span>
       <span class="text-border-strong">·</span>
-      <span class="min-w-0 truncate">다음 할 일 · <b class="font-semibold text-foreground">{{ nextTodo }}</b></span>
+      <span class="min-w-0 truncate"
+        >다음 할 일 · <b class="font-semibold text-foreground">{{ nextTodo }}</b></span
+      >
       <Button
         v-if="llmConnected"
         type="button"

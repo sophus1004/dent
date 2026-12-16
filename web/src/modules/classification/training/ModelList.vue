@@ -1,20 +1,20 @@
 <!--
-  모델 판 목록 (학습 모드 · 진행 탭의 왼쪽): 새 판이 위, 학습 전 기준이 맨 아래에 붙는다.
-  줄마다 번호 · 평가셋 F1 · 앞 판과의 차(▲ 초록 · ▼ 호박) · 쓰는 중 · 데이터 되돌림 · 실패 · 멈춤 · 도는 판은 진행 막대.
-  줄을 누르면 select로 그 판을 고른다(부모가 주소의 ?model=로 둔다).
+  모델 버전 목록 (학습 모드 · 진행 탭의 왼쪽): 새 버전이 위.
+  줄마다 번호 · 평가셋 F1 · 앞 버전과의 차(▲ 초록 · ▼ 호박) · 데이터 되돌림 · 실패 · 멈춤 · 도는 버전은 진행 막대.
+  줄을 누르면 select로 그 버전을 고른다(부모가 주소의 ?model=로 둔다).
 -->
 <script setup lang="ts">
 import { Boxes } from '@lucide/vue'
 
 import { fmt } from '@/system/format'
 
-import { baselineOf, clock, deltaOf, scoreText } from '@/modules/classification/training/words'
+import { clock, deltaOf, scoreText } from '@/modules/classification/training/words'
 import type { TrainedModelRead } from '@/modules/classification/types'
 
 const props = defineProps<{
   models: TrainedModelRead[]
   selected: number | null
-  // 도는 판의 진행(%)
+  // 도는 버전의 진행(%)
   percent: number | null
 }>()
 
@@ -61,7 +61,6 @@ function deltaText(model: TrainedModelRead): { text: string; tone: string } | nu
           {{ model.status === 'failed' ? '실패' : '멈춤' }}
         </span>
         <span class="ml-auto flex gap-1">
-          <span v-if="model.is_used" class="inline-flex h-[18px] items-center rounded-[5px] bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground">쓰는 중</span>
           <span
             v-if="model.kept === false"
             class="inline-flex h-[18px] items-center rounded-[5px] px-1.5 text-[11px] font-semibold text-warning-ink shadow-[inset_0_0_0_1px_var(--border-strong)]"
@@ -74,12 +73,5 @@ function deltaText(model: TrainedModelRead): { text: string; tone: string } | nu
         <template v-if="model.fixes.relabel"> · 뒤에 고침 {{ model.fixes.relabel }}</template>
       </span>
     </button>
-    <div class="grid gap-0.5 px-3.5 py-2.5 text-ui" data-model-baseline>
-      <span class="flex items-center gap-2">
-        <b class="w-10 font-semibold text-muted-foreground">학습 전</b>
-        <b class="text-[15px] font-[650] text-muted-foreground">{{ scoreText(baselineOf(models)) }}</b>
-      </span>
-      <span class="pl-12 text-meta text-muted-foreground">임베딩 + 로지스틱 · 같은 평가셋</span>
-    </div>
   </section>
 </template>

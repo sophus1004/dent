@@ -1,9 +1,9 @@
 <!--
-  스튜디오 · 워크플로우 하나(/studio/#/flows/<번호>?v=<판>): LLM이 짜는 과정 · 물음 · 보고를 보고, 말로 답하고 고친다(손으로 고치는 곳은 없다).
-    머리   ← 워크플로우 · 이름 · 판 상태 태그 · [고치기 요청] · [배포](아직 없음)
+  스튜디오 · 워크플로우 하나(/studio/#/flows/<번호>?v=<버전>): LLM이 짜는 과정 · 물음 · 보고를 보고, 말로 답하고 고친다(손으로 고치는 곳은 없다).
+    머리   ← 워크플로우 · 이름 · 버전 상태 태그 · [고치기 요청] · [배포](아직 없음)
     왼쪽   짜는 중 · 답 기다림 · 실패: 만들기 카드(단계 줄, 물어볼 것 줄 아래 물음 칸) / 다 짬: 보고 카드 → 고치기 요청 카드
-    오른쪽 그림(읽기 전용, 바뀐 단계는 보라 · 길 예시에 올리면 그 길만) · 길 예시(로드한 판으로 한 시험) · 요청 기록(판마다 한 줄, 누르면 그 판)
-  짜는 중이면 1초마다 다시 읽는다. 짜는 중에 그림은 앞 판의 것을 보인다(새 판은 다 짠 뒤에 그림이 생긴다).
+    오른쪽 그림(읽기 전용, 바뀐 단계는 보라 · 길 예시에 올리면 그 길만) · 길 예시(로드한 버전으로 한 시험) · 요청 기록(버전마다 한 줄, 누르면 그 버전)
+  짜는 중이면 1초마다 다시 읽는다. 짜는 중에 그림은 앞 버전의 것을 보인다(새 버전은 다 짠 뒤에 그림이 생긴다).
 -->
 <script setup lang="ts">
 import { ArrowLeft, LoaderCircle, Rocket, Send, Sparkles, Workflow } from '@lucide/vue'
@@ -45,14 +45,14 @@ const sending = ref(false)
 const sendError = ref<string | null>(null)
 
 const latest = computed(() => flow.value?.versions[0] ?? null)
-// 보이는 판: 주소의 v, 없으면 가장 새 판
+// 보이는 버전: 주소의 v, 없으면 가장 새 버전
 const shown = computed<FlowVersionRead | null>(() => {
   const wanted = Number(route.query.v)
   return flow.value?.versions.find((version) => version.number === wanted) ?? latest.value
 })
 const isLatest = computed(() => shown.value != null && shown.value.number === latest.value?.number)
 const isBuilding = computed(() => latest.value?.status === 'building')
-// 그림을 그릴 판: 보이는 판에 그림이 없으면(짜는 중 · 실패) 그보다 앞의 그림이 있는 판
+// 그림을 그릴 버전: 보이는 버전에 그림이 없으면(짜는 중 · 실패) 그보다 앞의 그림이 있는 버전
 const drawn = computed(() => {
   const versions = flow.value?.versions ?? []
   const start = versions.findIndex((version) => version.number === shown.value?.number)
@@ -61,7 +61,7 @@ const drawn = computed(() => {
 const isDrawnOlder = computed(() => drawn.value != null && drawn.value.number !== shown.value?.number)
 const testRows = computed<FlowTestRow[]>(() => drawn.value?.report.tests?.rows ?? [])
 const gateThreshold = computed(() => drawn.value?.spec.steps?.find((step) => step.key === 'gate')?.threshold ?? null)
-// 고치기를 받을 수 있는지: 짜는 중이 아니고 다 짠(묻는 중 포함) 판이 있다
+// 고치기를 받을 수 있는지: 짜는 중이 아니고 다 짠(묻는 중 포함) 버전이 있다
 const canChange = computed(
   () => !isBuilding.value && (flow.value?.versions ?? []).some((version) => ['ready', 'asking'].includes(version.status)),
 )
@@ -177,7 +177,7 @@ function routeText(row: FlowTestRow): string {
         >v{{ latest.number }} · {{ STATUS_WORDS[latest.status].label }}</span>
         <span v-if="!isLatest && shown" class="text-meta text-muted-foreground">
           v{{ shown.number }} 보는 중 ·
-          <button type="button" class="font-semibold text-accent-foreground hover:underline" @click="showVersion(latest!)">가장 새 판</button>
+          <button type="button" class="font-semibold text-accent-foreground hover:underline" @click="showVersion(latest!)">가장 새 버전</button>
         </span>
       </template>
       <span class="ml-auto flex items-center gap-2">
@@ -263,8 +263,8 @@ function routeText(row: FlowTestRow): string {
             <h2 class="text-body font-semibold">그림</h2>
             <span class="text-meta text-muted-foreground">
               <template v-if="drawn">
-                v{{ drawn.number }} · 단계 {{ drawn.spec.steps?.length }}<template v-if="drawn.spec.model"> · 판 고정 #{{ drawn.spec.model.number }}</template><template v-if="gateThreshold != null"> · 문턱 {{ gateThreshold.toFixed(2) }}</template>
-                <template v-if="isDrawnOlder"> · 앞 판</template>
+                v{{ drawn.number }} · 단계 {{ drawn.spec.steps?.length }}<template v-if="drawn.spec.model"> · 버전 고정 #{{ drawn.spec.model.number }}</template><template v-if="gateThreshold != null"> · 문턱 {{ gateThreshold.toFixed(2) }}</template>
+                <template v-if="isDrawnOlder"> · 앞 버전</template>
               </template>
               <template v-else>{{ isBuilding ? '짜는 중' : '없음' }}</template>
               · 읽기 전용
@@ -306,7 +306,7 @@ function routeText(row: FlowTestRow): string {
         <section class="card overflow-hidden" aria-label="요청 기록">
           <div class="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 border-b py-2 pr-3.5 pl-[18px]">
             <h2 class="text-body font-semibold">요청 기록</h2>
-            <span class="text-meta text-muted-foreground">판마다 한 줄</span>
+            <span class="text-meta text-muted-foreground">버전마다 한 줄</span>
           </div>
           <ul class="m-0 list-none p-0" data-studio-history>
             <li v-for="version in flow.versions" :key="version.number">

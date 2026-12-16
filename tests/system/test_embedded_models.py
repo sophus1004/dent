@@ -368,7 +368,7 @@ def test_parse_choices_skips_models_no_longer_built_in():
 
 
 def test_missing_packages_counts_other_version_as_missing(monkeypatch: pytest.MonkeyPatch):
-    # 준비: 깔린 httpx와 다른 판을 고정했다고 한다
+    # 준비: 깔린 httpx와 다른 버전을 고정했다고 한다
     model = _small_model(packages=("httpx",))
     monkeypatch.setattr(embedded_models, "MODEL_PACKAGES", ("httpx==0.0.1",))
 
@@ -379,7 +379,7 @@ def test_missing_packages_counts_other_version_as_missing(monkeypatch: pytest.Mo
 def test_missing_packages_accepts_pinned_version_with_local_build_tag(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    # 준비: GPU판처럼 판 뒤에 붙임(+cu128)이 있어도 같은 판으로 본다
+    # 준비: GPU판처럼 버전 뒤에 붙임(+cu128)이 있어도 같은 버전으로 본다
     model = _small_model(packages=("httpx",))
     monkeypatch.setattr(embedded_models, "MODEL_PACKAGES", ("httpx==1.2.3",))
     monkeypatch.setattr(embedded_models.importlib.metadata, "version", lambda _name: "1.2.3+cu128")
@@ -401,7 +401,7 @@ def test_install_command_picks_build_for_this_pc_with_pinned_versions(tmp_path: 
     # 실행
     command = embedded_models.install_command("uv", "/venv/python", tmp_path / "c.txt")
 
-    # 확인: 이 PC에 맞는 PyTorch 판을 uv가 고르고(auto), 버전은 고정, DENT 패키지는 잠금 파일대로
+    # 확인: 이 PC에 맞는 PyTorch 버전을 uv가 고르고(auto), 버전은 고정, DENT 패키지는 잠금 파일대로
     assert command[:3] == ["uv", "pip", "install"]
     assert command[command.index("--torch-backend") + 1] == "auto"
     assert command[command.index("--constraint") + 1] == str(tmp_path / "c.txt")
@@ -422,7 +422,11 @@ def test_install_packages_stops_when_asked(tmp_path: Path, monkeypatch: pytest.M
 
 def test_install_packages_tells_last_line_when_install_fails(monkeypatch: pytest.MonkeyPatch):
     # 준비
-    failing = [sys.executable, "-c", "print('시작'); print('판을 찾지 못함'); raise SystemExit(2)"]
+    failing = [
+        sys.executable,
+        "-c",
+        "print('시작'); print('버전을 찾지 못함'); raise SystemExit(2)",
+    ]
     monkeypatch.setenv("UV", "uv")
     monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(embedded_models, "install_command", lambda *_args: failing)
@@ -432,7 +436,7 @@ def test_install_packages_tells_last_line_when_install_fails(monkeypatch: pytest
         embedded_models.install_packages(should_stop=lambda: False)
 
     # 확인
-    assert caught.value.message == "모델 패키지를 설치하지 못했습니다 · 판을 찾지 못함"
+    assert caught.value.message == "모델 패키지를 설치하지 못했습니다 · 버전을 찾지 못함"
 
 
 def test_parse_health_reads_verify_progress():

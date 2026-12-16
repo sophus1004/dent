@@ -1,5 +1,5 @@
 <!--
-  보고(다 짠 판): LLM 두 줄(배포해도 되나 · 무엇을 하면 나아지나) → 바뀐 단계 → 문턱 표(규칙이 고른 줄) → 시험 → 규칙 검사 → 비용
+  보고(다 짠 버전): LLM 두 줄(배포해도 되나 · 무엇을 하면 나아지나) → 바뀐 단계 → 문턱 표(규칙이 고른 줄) → 시험 → 규칙 검사 → 비용
   → 과정(접힘, 만든 단계 줄). 수는 모두 규칙이 잰 것이고 LLM은 두 줄만 쓴다.
 -->
 <script setup lang="ts">
@@ -13,7 +13,7 @@ import type { FlowVersionRead } from '@/studio/types'
 import { STEP_KEY_WORDS } from '@/studio/words'
 
 const props = defineProps<{
-  // 보이는 판
+  // 보이는 버전
   version: FlowVersionRead
 }>()
 

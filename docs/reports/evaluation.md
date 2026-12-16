@@ -232,7 +232,7 @@ DENT의 평가 모듈은 이 문제들을 **1 시험지 → 2 채점** 두 단�
 본문의 수치는 각 문헌의 본문 또는 초록에서 옮겼다. 학회 발표가 확인되지 않은 것은 arXiv로 적었다.
 
 1. Northcutt, Athalye, Mueller. *Pervasive Label Errors in Test Sets Destabilize Machine Learning Benchmarks*. NeurIPS 2021 Datasets and Benchmarks. [arXiv:2103.14749](https://arxiv.org/abs/2103.14749)
-2. Zhang et al. *A Careful Examination of Large Language Model Performance on Grade School Arithmetic*. NeurIPS 2024 Datasets and Benchmarks. [arXiv:2405.00332](https://arxiv.org/abs/2405.00332) (학회 판의 수. 첫 판은 최대 13%였다)
+2. Zhang et al. *A Careful Examination of Large Language Model Performance on Grade School Arithmetic*. NeurIPS 2024 Datasets and Benchmarks. [arXiv:2405.00332](https://arxiv.org/abs/2405.00332) (학회 버전의 수. 첫 버전은 최대 13%였다)
 3. Zheng et al. *Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena*. NeurIPS 2023 Datasets and Benchmarks. [arXiv:2306.05685](https://arxiv.org/abs/2306.05685)
 4. Wang et al. *Large Language Models are not Fair Evaluators*. ACL 2024. [ACL Anthology](https://aclanthology.org/2024.acl-long.511)
 5. Lightman et al. *Let's Verify Step by Step*. ICLR 2024. [arXiv:2305.20050](https://arxiv.org/abs/2305.20050)

@@ -130,6 +130,7 @@ FIX_SPECS = {
     "easy_negative": FixSpec(LEFT_BLOCKED, action="오답 다시 찾기"),
     "topic_skew": FixSpec(LEFT_BLOCKED, action="문서 더하기"),
     "easy_pair": FixSpec(LEFT_BLOCKED, action="질의 다시 만들기"),
+    "split_leak": FixSpec(LEFT_BLOCKED, action="분할 창 · 누수 맞추기"),
 }
 BLOCKED_SPEC = FixSpec(LEFT_BLOCKED, action="진단에서 보기")
 

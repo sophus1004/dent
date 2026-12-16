@@ -1,5 +1,5 @@
-"""학습 베이스 모델 테스트: 목록(기본 kcbert-large + 받은 모델), 저장소 살피기(판 · 모양 · 받을 파일, 인코더만),
-받기(커밋 고정 · 해시 확인 · dent.json), 받기 작업(기본은 고정한 판 · 패키지 먼저 · 종료하면 멈춤 · 다음 실행에
+"""학습 베이스 모델 테스트: 목록(기본 kcbert-large + 받은 모델), 저장소 살피기(버전 · 모양 · 받을 파일, 인코더만),
+받기(커밋 고정 · 해시 확인 · dent.json), 받기 작업(기본은 고정한 커밋 · 패키지 먼저 · 종료하면 멈춤 · 다음 실행에
 이어 받지 않음), 시스템 모델과 따로 된 폴더, API(목록 · 살피기 · 받기 409), vocab.txt 토크나이저로 세기.
 
 허깅페이스는 httpx.MockTransport로 바꿔 잰다(인터넷 없이).
@@ -59,7 +59,7 @@ def _hub(
     asked: str = "main",
     revision: str = REVISION,
 ) -> httpx.MockTransport:
-    """가짜 허깅페이스: 저장소 정보(?blobs=true, asked 판)와 파일. 가중치는 LFS(sha256), 나머지는 git blob."""
+    """가짜 허깅페이스: 저장소 정보(?blobs=true, asked 커밋)와 파일. 가중치는 LFS(sha256), 나머지는 git blob."""
 
     def sibling(path: str, content: bytes) -> dict:
         if path.endswith(".safetensors"):
@@ -135,7 +135,7 @@ async def test_download_writes_files_and_manifest_then_lists_the_model():
         get_settings(), plan, on_progress=progress, transport=transport
     )
 
-    # 확인: 기본 베이스 모델이 먼저, 받은 모델은 판 · 모양과 함께 목록에 있다
+    # 확인: 기본 베이스 모델이 먼저, 받은 모델은 커밋 · 모양과 함께 목록에 있다
     assert (model.name, model.revision, model.max_tokens, model.weight_bytes) == (
         NAME,
         REVISION,
@@ -220,7 +220,7 @@ async def test_base_models_api_lists_default_and_returns_409_when_downloading_tw
 
 DEFAULT = training.BASE_MODEL_NAME
 PINNED = training.BASE_MODEL_REVISION
-# 기본 kcbert-large의 config.json(고정한 판에서 필요한 칸만)
+# 기본 kcbert-large의 config.json(고정한 커밋에서 필요한 칸만)
 DEFAULT_CONFIG = {
     "model_type": "bert",
     "num_hidden_layers": 24,
@@ -230,7 +230,7 @@ DEFAULT_CONFIG = {
 
 
 def _default_hub() -> httpx.MockTransport:
-    """기본 kcbert-large의 가짜 저장소: 고정한 판을 물을 때만 답한다."""
+    """기본 kcbert-large의 가짜 저장소: 고정한 커밋을 물을 때만 답한다."""
     return _hub(_files(config=DEFAULT_CONFIG), name=DEFAULT, asked=PINNED, revision=PINNED)
 
 
@@ -242,13 +242,29 @@ def test_list_base_models_shows_default_before_it_is_downloaded():
     # 실행
     first = base_models.list_base_models(get_settings())[0]
 
-    # 확인: 받지 않았어도 맨 앞, 판은 고정한 커밋
+    # 확인: 받지 않았어도 맨 앞, 커밋은 고정한 커밋
     assert (first.name, first.source, first.ready, first.revision) == (
         DEFAULT,
         base_models.SOURCE_DEFAULT,
         False,
         PINNED,
     )
+
+
+def test_list_base_models_puts_the_module_default_first():
+    # 실행: 검색 학습은 bge-m3를 기본으로 고른다
+    models = base_models.list_base_models(get_settings(), default=base_models.BGE_M3)
+
+    # 확인: 받지 않았어도 맨 앞 · 고정한 커밋 · 모양은 XLM-R large(8192토큰), kcbert는 받지 않았으면 없음
+    first = models[0]
+    assert (first.name, first.source, first.ready) == (
+        "BAAI/bge-m3",
+        base_models.SOURCE_DEFAULT,
+        False,
+    )
+    assert (first.model_type, first.max_tokens) == ("xlm-roberta", 8192)
+    assert base_models.revision_of("BAAI/bge-m3") == base_models.BGE_M3.revision
+    assert DEFAULT not in [model.name for model in models]
 
 
 async def test_default_download_uses_the_pinned_revision_and_its_own_folder(db_session):

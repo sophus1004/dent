@@ -17,7 +17,7 @@ export const FIT_WORDS: Record<string, { name: string; tone: string }> = {
   slow: { name: '느림', tone: 'text-warning-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]' },
 }
 
-// 설정 칸마다 이름 · 값 글 (학습 준비 카드 · 판 자세히의 설정). 학습하는 층은 늘 전체라 칸이 아니다.
+// 설정 칸마다 이름 · 값 글 (학습 준비 카드 · 버전 자세히의 설정). 학습하는 층은 늘 전체라 칸이 아니다.
 export const SETTING_FIELDS: { key: TrainingSettingKey; name: string }[] = [
   { key: 'lr', name: '학습률' },
   { key: 'epochs', name: '최대 에폭' },
@@ -74,19 +74,11 @@ export function gigabytes(bytes: number | null | undefined): string {
   return `${(bytes / 1024 ** 3).toFixed(1)}GB`
 }
 
-/** 판의 앞 판(번호가 하나 작은 끝난 판)과의 점수 차. 없으면 null */
+/** 버전의 앞 버전(번호가 하나 작은 끝난 버전)과의 점수 차. 없으면 null */
 export function deltaOf(model: TrainedModelRead, models: TrainedModelRead[]): number | null {
   if (model.score === null) return null
   const earlier = models
     .filter((other) => other.number < model.number && other.score !== null && other.kept !== false)
     .sort((a, b) => b.number - a.number)[0]
   return earlier?.score != null ? model.score - earlier.score : null
-}
-
-/** 학습 전 기준 F1 (가장 최근 판이 잰 값). 없으면 null */
-export function baselineOf(models: TrainedModelRead[]): number | null {
-  for (const model of models) {
-    if (model.metrics.baseline != null) return model.metrics.baseline
-  }
-  return null
 }

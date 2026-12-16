@@ -16,6 +16,8 @@ from dent.modules.retrieval.models import (
     QUERY_MAX_LENGTH,
     TITLE_MAX_LENGTH,
     AnalysisStatus,
+    EvalAnswerBy,
+    EvalRunStatus,
     ExcludeReason,
     JudgmentSource,
     QuerySource,
@@ -25,8 +27,26 @@ from dent.modules.retrieval.models import (
     SuggestionDecision,
     SuggestionKind,
 )
-from dent.system.models import DATASET_NAME_MAX_LENGTH, MODEL_NAME_MAX_LENGTH
-from dent.system.schemas import HelperRunRead, SourceCreate
+from dent.system.models import (
+    DATASET_NAME_MAX_LENGTH,
+    MODEL_NAME_MAX_LENGTH,
+    UPLOAD_ID_LENGTH,
+)
+from dent.system.schemas import (
+    LOAD_DEVICE_MAX_LENGTH,
+    MAX_TRAINING_SPLITS,
+    PREDICT_TEXT_MAX_LENGTH,
+    SEARCH_TOP_DEFAULT,
+    SEARCH_TOP_MAX,
+    BaseModelRead,
+    DeviceFitRead,
+    HelperRunRead,
+    SourceCreate,
+    SplitRoleText,
+    TrainingProgressRead,
+    TrainingSplitRead,
+)
+from dent.system.training import LEARNING_RATE_RANGE
 
 # 열 이름의 최대 길이
 COLUMN_NAME_MAX_LENGTH = 500
@@ -39,6 +59,9 @@ NEGATIVE_COLUMNS_MAX = 50
 
 # 머리말 칸을 여럿 고를 때의 최대 수
 HEADER_COLUMNS_MAX = 10
+
+# 원문 속성 칸의 최대 수 (머리말 칸과 같은 까닭)
+ATTRIBUTE_COLUMNS_MAX = 10
 
 # 한 번에 고칠 수 있는 질의 · 문서 수
 BULK_MAX_ITEMS = 1_000
@@ -78,7 +101,18 @@ QueryProblem = Literal[
     "no_negative",
     "same_negative",
     "easy_negative",
+    "split_leak",
 ]
+
+# 질의의 정답 모양 (origins.AnswerShape): 하나 · 한 원문 · 같은 글 반복 · 여러 원문
+AnswerShapeName = Literal["single", "one_origin", "repeated", "scattered"]
+
+# 원문을 정한 방법: group(원문 칸) · split(나누기) · single(문서 하나)
+OriginByName = Literal["group", "split", "single"]
+
+# 원문 목록의 정렬: 조각 많은 순 · 정답 질의 많은 순 · 번호 순
+OriginSortName = Literal["parts", "queries", "number"]
+
 
 # 문서 목록의 문제 거르기 (repeat = 고르지 않은 반복 구간이 든 문서)
 DocumentProblem = Literal["broken", "repeat", "long", "duplicate", "near", "pick"]
@@ -86,8 +120,8 @@ DocumentProblem = Literal["broken", "repeat", "long", "duplicate", "near", "pick
 # 문서 쓰임 거르기: 정답으로 · 오답으로 · 안 쓰임
 DocumentUse = Literal["positive", "negative", "unused"]
 
-# 여러 질의에 한 번에 하는 일
-QueryBulkAction = Literal["exclude", "include", "trash", "restore"]
+# 여러 질의에 한 번에 하는 일 (to_train · to_eval은 묶음째 옮긴다)
+QueryBulkAction = Literal["exclude", "include", "trash", "restore", "move_split"]
 
 # 여러 문서에 한 번에 하는 일
 DocumentBulkAction = Literal["trash", "restore", "skip_generation", "allow_generation"]
@@ -141,8 +175,14 @@ class FieldMappingCreate(BaseModel):
     # 머리말 칸들: 값을 학습 글 머리말에 붙인다(제목 다음, 고른 순서대로)
     header_columns: list[str] = Field(default_factory=list, max_length=HEADER_COLUMNS_MAX)
 
-    # 묶음 칸: 값이 같은 문서를 한 묶음으로 본다(같은 원문 · 같은 제품 …)
+    # 원문 칸: 값이 같은 문서는 한 원문의 조각이다(이미 나눠 둔 원본의 원문 번호 칸)
     group_column: str | None = Field(default=None, max_length=COLUMN_NAME_MAX_LENGTH)
+
+    # 원문 속성 칸들: 값을 문서에 {칸 이름: 값}으로 두고 코퍼스 내보내기에 싣는다(시행일 · 버전 · 부서 …)
+    attribute_columns: list[str] = Field(default_factory=list, max_length=ATTRIBUTE_COLUMNS_MAX)
+
+    # 분할 칸 (선택): train → 학습, test · validation · dev … → 평가. 없거나 모르는 값이면 묶음 · 규칙으로 정한다.
+    split: str | None = Field(default=None, min_length=1, max_length=COLUMN_NAME_MAX_LENGTH)
 
     @model_validator(mode="after")
     def _check_required(self) -> "FieldMappingCreate":
@@ -171,8 +211,10 @@ class FieldMappingCreate(BaseModel):
             self.title,
             self.doc_key,
             self.group_column,
+            self.split,
             *self.negatives,
             *self.header_columns,
+            *self.attribute_columns,
         ]
         return {name for name in names if name}
 
@@ -192,6 +234,10 @@ class FieldMappingRead(BaseModel):
     doc_key: str | None
     header_columns: list[str]
     group_column: str | None
+    # 원문 속성 칸들 (짐작하지 않는다, 늘 빈 목록)
+    attribute_columns: list[str] = []
+    # 분할 열 (질의가 있는 모양만)
+    split: str | None = None
 
 
 class MappingSuggestCreate(BaseModel):
@@ -212,7 +258,7 @@ class ImportCreate(SourceCreate):
         default=None, min_length=1, max_length=DATASET_NAME_MAX_LENGTH
     )
 
-    # 필드 맞춤 (원본에 분할 열이 있어도 쓰지 않고 한 덩어리로 가져온다)
+    # 필드 맞춤 (분할 칸을 고르면 질의의 학습 · 평가를 그 값으로, 허깅페이스는 분할 이름으로 정한다)
     mapping: FieldMappingCreate
 
 
@@ -306,6 +352,9 @@ class DatasetSummaryRead(BaseModel):
     query_count: int
     document_count: int
 
+    # 분할 수
+    split_count: int
+
     # 판정 수 · 정답 · 오답 (휴지통 밖 질의 · 문서)
     judgment_count: int
     positive_count: int
@@ -355,6 +404,9 @@ class QueryRead(BaseModel):
     source_document_id: int | None
     answer: str | None
     exclude_reason: ExcludeReason | None
+    # 분할 번호 · 이름 (비면 분할 없음)
+    split_id: int | None
+    split_name: str | None
     is_trashed: bool
     trashed_at: datetime | None
     row_version: int
@@ -393,6 +445,8 @@ class QueryUpdate(BaseModel):
     excluded: bool | None = None
     # 휴지통으로(true) · 되살리기(false)
     trashed: bool | None = None
+    # 다른 분할로 옮기기 (묶음째, 분할 번호)
+    split_id: int | None = None
     row_version: int
 
 
@@ -401,6 +455,8 @@ class QueryBulkUpdate(BaseModel):
 
     query_ids: list[int] = Field(min_length=1, max_length=BULK_MAX_ITEMS)
     action: QueryBulkAction
+    # move_split일 때 받을 분할 번호
+    split_id: int | None = None
 
 
 class DocumentRead(BaseModel):
@@ -411,10 +467,12 @@ class DocumentRead(BaseModel):
     doc_key: str | None
     title: str
     text: str
-    # 머리말 칸 값 · 구획 경로 · 묶음 칸 값
+    # 머리말 칸 값 · 구획 경로 · 원문 칸 값
     header: str
     section: str
     group_key: str | None
+    # 원문 속성 {칸 이름: 값}
+    attributes: dict[str, str]
     # 학습 글 (머리말 + 떼기로 고른 구간을 뺀 본문). 임베딩 · 내보내기가 쓰는 글.
     training_text: str
     token_count: int
@@ -478,6 +536,8 @@ class JudgmentSet(BaseModel):
     """판정 하나 두기: 등급 0(오답) ~ 3."""
 
     grade: int = Field(ge=GRADE_MIN, le=GRADE_MAX)
+    # 사람이 충돌을 해결한 직후 판정을 되돌리면 검토 목록에도 복구한다.
+    restore_conflict: bool = False
 
 
 class JudgmentRead(BaseModel):
@@ -501,6 +561,7 @@ class RankedDocumentRead(BaseModel):
     # 판정 등급 (없으면 null = 모름) · 출처
     grade: int | None
     source: JudgmentSource | None
+    conflict: bool
 
     # 기준 검색 순위 · 유사도 (뜻 분석 전이면 null)
     rank: int | None
@@ -509,6 +570,21 @@ class RankedDocumentRead(BaseModel):
     # 제안(거짓 오답 · 빠진 정답 · 정답 의심)이 있으면 그 종류와 판정 모델 예 확률
     flag: SuggestionKind | None
     decision_model_probability: float | None
+
+
+class SplitPieceRead(BaseModel):
+    section: str
+    snippet: str
+    tokens: int
+    positives: int
+
+
+class DocumentSplitPreviewRead(BaseModel):
+    preview_key: str
+    limit: int
+    overlap: int
+    tokenizer: str | None
+    pieces: list[SplitPieceRead]
 
 
 class QueryDetailRead(BaseModel):
@@ -540,14 +616,159 @@ class JudgedQueryRead(BaseModel):
     decision_model_probability: float | None
 
 
+class DocumentLayersRead(BaseModel):
+    """문서 패널의 세 층: 원문 번호 · 원문 안 차례(0부터) · 조각 수 · 원문을 정한 방법 · 같은 글 문서들."""
+
+    origin: int
+    order: int
+    parts: int
+    # group(원문 칸) · split(나누기) · single(문서 하나)
+    origin_by: OriginByName
+    # 본문이 같은 다른 코퍼스 문서 (최대 LAYER_SHOWN)
+    same_body: list[DocumentBriefRead]
+
+
+class OriginSummaryRead(BaseModel):
+    """코퍼스 탭 머리: 원문 · 문서 · 같은 글 · 원문 속성 · 정답 모양."""
+
+    # 원문 수와 정한 방법(원문 칸 · 나누기 · 문서 하나)별 수
+    origins: int
+    by_group: int
+    by_split: int
+    by_single: int
+    # 코퍼스 문서 수 · 한 원문의 가장 많은 조각 수
+    documents: int
+    max_parts: int
+    # 같은 글 묶음(본문이 같은 코퍼스 문서 2개 이상) 수 · 묶음에 든 문서 수
+    same_groups: int
+    same_documents: int
+    # 원문 속성 칸 이름 (가나다순) · 속성이 있는 원문 수
+    attribute_columns: list[str]
+    with_attributes: int
+    # 정답 모양별 학습에 쓰는 질의 수 (정답이 있는 질의만, 열쇠 = 정답 모양)
+    answer_shapes: dict[str, int]
+
+
+class OriginRead(BaseModel):
+    """원문 목록의 한 줄."""
+
+    # 원문 번호 (원문에 든 문서의 가장 작은 번호)
+    id: int
+    # 원문 번호 문서의 제목 · 본문 앞부분 (제목이 없을 때 보인다)
+    title: str
+    snippet: str
+    origin_by: OriginByName
+    # 원문 칸 값 (원문 칸 원문만)
+    group_key: str | None
+    # 코퍼스 조각 수
+    parts: int
+    # 같은 글이 다른 코퍼스 문서에도 있는 조각 수
+    same_body: int
+    # 이 원문의 조각을 정답으로 둔 학습에 쓰는 질의 수
+    queries: int
+    attributes: dict[str, str]
+
+
+class OriginPageRead(BaseModel):
+    """원문 목록 한 쪽."""
+
+    items: list[OriginRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class AnswerQueryRead(BaseModel):
+    """정답이 있는 질의 한 건과 정답 모양 · 조각 수 · 조각을 가진 원문 수."""
+
+    id: int
+    text: str
+    # 정답 모양 (휴지통 밖 코퍼스 정답이 없으면 비움)
+    shape: AnswerShapeName | None
+    pieces: int
+    origins: int
+
+
+class AnswerQueryPageRead(BaseModel):
+    """코퍼스 탭의 질의 목록 한 쪽 · 정답 모양별 수 (검색어만 걸러 셈)."""
+
+    items: list[AnswerQueryRead]
+    total: int
+    limit: int
+    offset: int
+    counts: dict[str, int]
+
+
+class GraphOriginRead(BaseModel):
+    """그림의 원문 한 칸."""
+
+    id: int
+    title: str
+    snippet: str
+    origin_by: OriginByName
+    group_key: str | None
+    parts: int
+    attributes: dict[str, str]
+    # 고른 원문인지 (원문 그림)
+    selected: bool
+    # 그리지 않은 조각 수
+    hidden: int
+
+
+class GraphChunkRead(BaseModel):
+    """그림의 조각(코퍼스 문서) 한 칸."""
+
+    document: DocumentBriefRead
+    # 원문 번호 · 원문 안 차례(0부터)
+    origin: int
+    order: int
+    # 같은 글 대표 번호
+    body: int
+    # 질의 그림: positive(판정한 정답) · same(정답과 같은 글, 판정 없음)
+    mark: Literal["positive", "same"] | None
+    # 질의 그림: 조각 번호 (정답 본문마다 1부터)
+    piece: int | None
+    # 이 문서를 정답으로 둔 학습에 쓰는 질의 수
+    positives: int
+
+
+class GraphBodyRead(BaseModel):
+    """그림의 같은 글 한 칸 (본문 하나)."""
+
+    # 같은 글 대표 번호 (가장 작은 번호)
+    id: int
+    # 이 본문을 가진 코퍼스 문서 수 (그리지 않은 것 포함)
+    documents: int
+    # 질의 그림: 조각 번호
+    piece: int | None
+
+
+class OriginGraphRead(BaseModel):
+    """코퍼스 탭의 그림: 고른 원문 · 질의 둘레의 원문 → 조각 → 같은 글."""
+
+    origins: list[GraphOriginRead]
+    chunks: list[GraphChunkRead]
+    bodies: list[GraphBodyRead]
+    # 같은 글인데 그리지 않은 문서 수 (원문 · 문서 상한을 넘은 것)
+    hidden_documents: int
+    # 원문 그림: 이 원문의 조각을 정답으로 둔 질의 (앞의 일부) · 모두의 수
+    queries: list[AnswerQueryRead]
+    query_total: int
+    # 질의 그림: 고른 질의
+    query: AnswerQueryRead | None
+
+
 class DocumentDetailRead(BaseModel):
-    """문서 패널: 문서와, 쓰는 질의 · 가까운 질의(판정 없음) · 이 문서로 만든 질의 · 같은 원문의 청크."""
+    """문서 패널: 문서와, 쓰는 질의 · 가까운 질의(판정 없음) · 이 문서로 만든 질의 · 같은 원문의 조각 · 세 층."""
 
     document: DocumentRead
     uses: list[JudgedQueryRead]
     nearby: list[JudgedQueryRead]
     synthetic: list[JudgedQueryRead]
+    # 같은 원문의 다른 조각 (차례대로, 최대 LAYER_SHOWN)
     siblings: list[DocumentBriefRead]
+    # 코퍼스 문서가 아니면(휴지통 · 나누기로 대신함) null
+    layers: DocumentLayersRead | None
 
 
 # ---------- 반복 구간 ----------
@@ -705,6 +926,26 @@ class BinRead(BaseModel):
     count: int
     # 칸 색: 보통 · 주의 · 심각 · 흐림(아직 모르는 것. 예: 분석에 없는 질의)
     tone: Literal["normal", "warn", "bad", "muted"]
+    # 누르면 거를 값 (정답 모양 칸만). 없으면 누를 수 없다.
+    key: str | None = None
+
+
+class SplitSummaryRead(BaseModel):
+    """진단의 분할 줄: 분할 수 · 분할 없음 · 누수(한 묶음이 분할 둘 이상에 걸침) · AI가 만든 질의."""
+
+    # 분할 수 · 분할 없는 질의 수 (휴지통 밖)
+    splits: int
+    unassigned: int
+
+    # 분할 둘 이상에 걸친 묶음 수와 그 질의 수
+    leak_groups: int
+    leak_queries: int
+
+    # AI가 만든 질의 수 (원본 질의가 있으면 학습할 때 평가에 쓰지 않는다)
+    synthetic: int
+
+    # 등급: 누수가 있으면 warn
+    grade: Grade
 
 
 class OverviewRead(BaseModel):
@@ -715,16 +956,22 @@ class OverviewRead(BaseModel):
     document_count: int
     positive_count: int
     negative_count: int
+    unmined_documents: int = 0
     flow: FlowRead
     checks: list[CheckRead]
     kpi: KpiRead | None
 
+    # 질의의 분할 (평가용 수 · 누수)
+    split: SplitSummaryRead
+
     # 분포: 첫 정답 순위 · 질의당 오답 · 질의 유형 · 문서 길이(토큰) · 판정 출처
+    # · 정답 모양(정답이 있는 학습에 쓰는 질의, 칸의 key = AnswerShape 값, 누르면 데이터 탭 ?answer=)
     first_rank: list[BinRead]
     negatives_per_query: list[BinRead]
     query_types: list[BinRead]
     document_lengths: list[BinRead]
     judgment_sources: list[BinRead]
+    answer_shapes: list[BinRead]
 
     # 진단 시각
     computed_at: datetime
@@ -788,26 +1035,6 @@ class MapTextRead(BaseModel):
 
     text: str
     title: str
-
-
-class NegativeScanCellRead(BaseModel):
-    """오답 훑기 표의 한 칸: 순위 묶음 × 정답 대비 문턱."""
-
-    rank_from: int
-    rank_to: int
-    margin: float
-    # 판정 모델에 물은 후보 수 · 그 가운데 판정 모델 예(거짓 오답) 수 · 문턱을 통과해 남는 오답 수
-    asked: int
-    false_negatives: int
-    kept: int
-
-
-class NegativeScanRead(BaseModel):
-    """오답 훑기 결과: 질의 표본 수 · 칸들 · 잰 시각."""
-
-    queries: int
-    cells: list[NegativeScanCellRead]
-    measured_at: datetime | None
 
 
 class JobStartedRead(BaseModel):
@@ -927,7 +1154,7 @@ class ExportFileRead(BaseModel):
     format: ExportFormat
     file_name: str
 
-    # 넣은 질의 · 정답 · 오답 · 문서 수 (train · valid · test로 나누지 않고 모두)
+    # 넣은 질의 · 정답 · 오답 · 문서 수 (학습 · 평가 질의 모두, 쪽은 split 칸)
     queries: int
     positives: int
     negatives: int
@@ -953,3 +1180,532 @@ class ExportPreviewRead(BaseModel):
     warnings: dict[str, int]
     # 남은 심각 (검사 이름들). 있으면 내보낼 수 없다.
     blocked: list[str]
+
+
+# ---------- 학습 (검색 임베딩) ----------
+
+# 사람이 직접 정하는 학습 칸의 범위(넘으면 422): 학습률은 분류와 같고, 에폭 · 배치(질의 수) · 오답 수는 검색 학습의 범위
+# (한 걸음에 배치 × (1 + 오답 수)개 문서가 들어 분류보다 좁다).
+TRAINING_SETTING_RANGES: dict[str, tuple[float, float]] = {
+    "lr": LEARNING_RATE_RANGE,
+    "epochs": (1, 10),
+    "batch": (1, 64),
+    "negatives": (1, 31),
+}
+
+
+class TrainingSettingsInput(BaseModel):
+    """사람이 직접 정하는 학습 설정 칸. 비운 칸은 학습 도우미의 값을 쓴다."""
+
+    # 학습률 · 에폭 · 배치(질의 수) · 질의마다 오답 수
+    lr: float | None = Field(
+        default=None,
+        ge=TRAINING_SETTING_RANGES["lr"][0],
+        le=TRAINING_SETTING_RANGES["lr"][1],
+    )
+    epochs: int | None = Field(
+        default=None,
+        ge=TRAINING_SETTING_RANGES["epochs"][0],
+        le=TRAINING_SETTING_RANGES["epochs"][1],
+    )
+    batch: int | None = Field(
+        default=None,
+        ge=TRAINING_SETTING_RANGES["batch"][0],
+        le=TRAINING_SETTING_RANGES["batch"][1],
+    )
+    negatives: int | None = Field(
+        default=None,
+        ge=TRAINING_SETTING_RANGES["negatives"][0],
+        le=TRAINING_SETTING_RANGES["negatives"][1],
+    )
+
+
+class TrainingPlanQuery(TrainingSettingsInput):
+    """계획 다시 재기의 쿼리: 직접 정한 칸 + 장치 + 베이스 모델 + 분할마다 자리."""
+
+    # 장치를 고르지 않으면 권장 장치의 설정을 보여 준다.
+    device: str | None = Field(default=None, min_length=1, max_length=LOAD_DEVICE_MAX_LENGTH)
+
+    # 베이스 모델 이름(없으면 bge-m3)
+    base: str | None = Field(default=None, max_length=MODEL_NAME_MAX_LENGTH)
+
+    # 분할마다 이번 학습의 자리 '분할 번호:자리'(0은 분할 없는 질의, 자리 train · dev · eval · none). 없으면 분할 이름으로 짐작
+    splits: list[SplitRoleText] | None = Field(default=None, max_length=MAX_TRAINING_SPLITS)
+
+
+class TrainingCreate(BaseModel):
+    """학습 시작 입력(한 번 학습)."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 장치 글자(cuda:0 · mps · cpu)
+    device: str = Field(min_length=1, max_length=LOAD_DEVICE_MAX_LENGTH)
+
+    # 직접 정한 설정 칸(없으면 모두 학습 도우미)
+    settings: TrainingSettingsInput | None = None
+
+    # 베이스 모델 이름(없으면 bge-m3)
+    base: str | None = Field(default=None, min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
+
+    # 체크포인트를 남길 버전 수(없으면 이 데이터셋에 정한 수)
+    keep_files: int | None = None
+
+    # 분할마다 자리 '분할 번호:자리'(0은 분할 없는 질의). 없으면(null) 분할 이름으로 짐작. 적지 않은 분할은 쓰지 않는다
+    splits: list[SplitRoleText] | None = Field(default=None, max_length=MAX_TRAINING_SPLITS)
+
+
+class TrainingSettingsRead(BaseModel):
+    """한 버전을 학습하는 설정."""
+
+    lr: float
+    epochs: int
+    batch: int
+    negatives: int
+    # 질의 · 문서 최대 토큰 길이(가장 긴 글로 정함)
+    query_max_len: int
+    doc_max_len: int
+
+
+class TrainingPlanRead(BaseModel):
+    """학습 도우미의 계획 (학습 준비 카드)."""
+
+    base_model: str
+    base_ready: bool
+    bases: list[BaseModelRead]
+    missing_packages: list[str]
+
+    # 학습 · 검증 · 평가 질의 · 문서 수 · 평가 묶음이라 학습에서 뺀 AI가 만든 질의 수
+    train_queries: int
+    dev_queries: int
+    eval_queries: int
+    documents: int
+    dropped: int
+
+    # 판정 오답 수 · 오답이 모자라 무작위로 채울 학습 질의 수
+    negatives: int
+    short_negatives: int
+
+    # 평가에 든 AI가 만든 질의 수(합성 평가) · 분할 누수 묶음 수
+    synthetic_eval: int
+    split_leaks: int
+
+    # 분할마다 이번 학습의 자리(학습 · 검증 · 평가 · 안 씀)와 정답이 있는 학습에 쓰는 질의 수
+    splits: list[TrainingSplitRead]
+
+    # 이번 설정 · 학습 도우미의 값 · 직접 정한 칸 · 장치마다 학습 도우미의 설정
+    settings: TrainingSettingsRead
+    auto: TrainingSettingsRead
+    manual: list[str]
+    device_auto: dict[str, TrainingSettingsRead]
+
+    # 직접 정하는 칸의 빠른 고르기 · 범위
+    choices: dict[str, list[float]]
+    ranges: dict[str, list[float]]
+
+    # 가장 긴 질의 · 문서 토큰과 잰 방법(tokenizer · chars)
+    longest_query: int
+    longest_doc: int
+    tokens_by: str
+
+    devices: list[DeviceFitRead]
+
+    # 베이스 점수가 이미 있는지 · 베이스 재기 어림(장치 종류마다 초) · 지금 데이터 지문
+    has_base_score: bool
+    base_seconds: dict[str, int]
+    data_key: str
+
+    # 시작할 수 없는 까닭(시작할 수 있으면 null)
+    blocked: str | None
+
+    # 체크포인트를 남길 버전 수 · 고를 수 있는 범위
+    keep_files: int
+    keep_files_range: list[int]
+
+
+class TrainedModelRead(BaseModel):
+    """학습한 검색 버전 하나."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    number: int
+    status: str
+    # 평가 질의 nDCG@10. 끝나기 전이면 null
+    score: float | None
+    kept: bool | None
+    base_model: str
+    device: str
+    settings: dict[str, Any]
+    # 잰 것: nDCG@10 · Recall@10 · MRR@10 · 정답 순위 칸 · 리더보드 지표 · 곡선 · 베이스
+    metrics: dict[str, Any]
+    # 학습 · 검증 질의 수 · 평가 질의 수
+    train_count: int
+    eval_count: int
+    has_files: bool
+    error: str | None
+    data_key: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class BaseScoreRead(BaseModel):
+    """베이스 모델을 학습 없이 잰 점수(리더보드의 '베이스' 줄)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    base_model: str
+    data_key: str
+    # nDCG@10 · Recall@10 · MRR@10 · 정답 순위 칸 · 리더보드 지표 · 걸린 초
+    metrics: dict[str, Any]
+    created_at: datetime
+
+
+class TrainingStateRead(BaseModel):
+    """학습 · 모델 모드의 상태."""
+
+    plan: TrainingPlanRead
+    # 버전들(새것부터) · 가장 좋은 버전 번호
+    models: list[TrainedModelRead]
+    best: int | None
+    run: HelperRunRead | None
+    progress: TrainingProgressRead | None
+    # 베이스 점수들(데이터 지문 · 베이스 모델마다)
+    bases: list[BaseScoreRead]
+    # 가장 좋은 버전 뒤 데이터가 바뀌었는지(지문이 다름)
+    data_changed: bool
+
+
+class ResultRowRead(BaseModel):
+    """평가 질의 하나의 결과."""
+
+    query_id: int
+    text: str
+    # 첫 정답 순위 · 같은 데이터의 베이스 순위 · nDCG@10
+    rank: int
+    base_rank: int | None
+    ndcg: float
+    # 위 1 문서(번호 · 글 · 판정 등급(없으면 null, 0 오답) · 점수)
+    top_id: int | None
+    top_text: str
+    top_grade: int | None
+    top_score: float | None
+
+
+class ResultPageRead(BaseModel):
+    """평가 결과 한 쪽과 거르기마다 수(all · not_first · miss)."""
+
+    rows: list[ResultRowRead]
+    total: int
+    counts: dict[str, int]
+
+
+class ResultDocumentRead(BaseModel):
+    """위 문서 하나."""
+
+    rank: int
+    document_id: int
+    score: float
+    text: str
+    grade: int | None
+    # 정답의 중복 묶음에 든 문서인지(근접 중복)
+    near_duplicate: bool
+
+
+class ResultPositiveRead(BaseModel):
+    """정답 문서 하나와 그 순위."""
+
+    document_id: int
+    grade: int
+    rank: int
+    text: str
+
+
+class ResultDetailRead(BaseModel):
+    """평가 질의 하나 자세히(위 10 · 정답들의 순위)."""
+
+    query_id: int
+    text: str
+    rank: int
+    base_rank: int | None
+    ndcg: float
+    top: list[ResultDocumentRead]
+    positives: list[ResultPositiveRead]
+
+
+class ResultGroupRead(BaseModel):
+    """묶음 하나의 점수(length: short · mid · long · cluster: 무리 번호)."""
+
+    key: str
+    queries: int
+    ndcg: float
+    recall: float
+    misses: int
+
+
+class SearchCreate(BaseModel):
+    """써 보기: 로드한 버전으로 질의 하나 찾기."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 질의 글
+    text: str = Field(min_length=1, max_length=PREDICT_TEXT_MAX_LENGTH)
+
+    # 위 문서 수
+    top: int = Field(default=SEARCH_TOP_DEFAULT, ge=1, le=SEARCH_TOP_MAX)
+
+
+class SearchHitRead(BaseModel):
+    """찾은 문서 하나."""
+
+    rank: int
+    document_id: int
+    score: float
+    text: str
+    # 같은 질의가 데이터에 있으면 판정 등급(없으면 null)
+    grade: int | None
+
+
+class SearchAnswerRead(BaseModel):
+    """써 보기 한 번의 결과."""
+
+    text: str
+    hits: list[SearchHitRead]
+    # 토큰 수 · 잘린 토큰 수 · 계산 시간(밀리초) · 질의 최대 길이
+    tokens: int
+    cut: int
+    ms: float
+    max_len: int
+    # 찾은 문서 풀(학습 때) · 지금 문서 수
+    documents: int
+    documents_now: int
+    # 같은 질의가 데이터에 있으면 번호 · 분할 이름
+    query_id: int | None
+    split: str | None
+
+
+class CompareItemRead(BaseModel):
+    """두 버전이 갈렸거나 함께 틀린 평가 질의 하나."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # 질의 번호 · 글 · 정답 문서 글 · 앞 · 뒤 버전이 1위로 고른 문서 글
+    record_id: int
+    text: str
+    label: str | None
+    a_label: str | None
+    b_label: str | None
+
+
+class ModelCompareRead(BaseModel):
+    """두 버전 견주기(1위 기준 네 칸 · 부호 검정)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    a: int
+    b: int
+    eval_count: int
+    both_right: int
+    a_only: int
+    b_only: int
+    both_wrong: int
+    same_wrong: int
+    p: float
+    same: bool
+    items: dict[str, list[CompareItemRead]]
+
+
+class ModelAgreementRead(BaseModel):
+    """기준 버전과 견준 버전 하나."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    number: int
+    won: int
+    lost: int
+    both_wrong: int
+    p: float
+    same: bool
+
+
+class ModelItemRead(BaseModel):
+    """평가 질의 하나와 버전마다 1위로 고른 문서."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    record_id: int
+    text: str
+    label: str | None
+    current_label: str | None
+    kind: str
+    shaky: bool
+    picks: list[str | None]
+    probs: list[float]
+    # 버전마다 1위 문서 번호(판정 의심을 정답으로 붙일 때)
+    pick_ids: list[int | None]
+
+
+class LabelOptionRead(BaseModel):
+    """고를 수 있는 답 하나(판정 의심의 1위 문서)."""
+
+    id: int
+    name: str
+
+
+class ModelItemsRead(BaseModel):
+    """버전 N개의 평가 질의들(질의로 보기)."""
+
+    numbers: list[int]
+    eval: bool
+    total: int
+    counts: dict[str, int]
+    filtered_total: int
+    items: list[ModelItemRead]
+    labels: list[LabelOptionRead]
+
+
+# ---------- 평가 데이터 ----------
+
+
+class EvalPreviewCreate(BaseModel):
+    """평가 데이터 미리 보기 입력: 올린 파일 · 시트 · (고르면) 질의 칸 · 정답 칸."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 올린 파일 번호
+    upload_id: str = Field(min_length=1, max_length=UPLOAD_ID_LENGTH)
+    # 엑셀 시트 이름. 없으면 첫 시트.
+    sheet: str | None = Field(default=None, max_length=COLUMN_NAME_MAX_LENGTH)
+    # 질의 칸 · 정답 칸. 없으면 칸 이름으로 짐작한다.
+    query_column: str | None = Field(default=None, min_length=1, max_length=COLUMN_NAME_MAX_LENGTH)
+    answer_column: str | None = Field(default=None, min_length=1, max_length=COLUMN_NAME_MAX_LENGTH)
+
+
+class EvalKindRead(BaseModel):
+    """정답 종류 하나로 앞 정답들을 지금 코퍼스에서 찾아 본 몫."""
+
+    answer_by: EvalAnswerBy
+    sampled: int
+    matched: int
+
+
+class EvalSampleRead(BaseModel):
+    """미리 보기의 한 줄."""
+
+    query: str
+    answer: str
+
+
+class EvalPreviewRead(BaseModel):
+    """평가 데이터 미리 보기: 칸 · 짐작한 칸 · 수 · 정답 종류마다 찾은 몫 · 권하는 종류."""
+
+    columns: list[str]
+    query_column: str | None
+    answer_column: str | None
+    # 데이터 줄 수 · 건너뛴 줄 수 · 질의 수(같은 질의를 합친 뒤) · 정답 수
+    rows: int
+    skipped: int
+    queries: int
+    answers: int
+    sample: list[EvalSampleRead]
+    kinds: list[EvalKindRead]
+    suggested: EvalAnswerBy | None
+
+
+class EvalSetCreate(BaseModel):
+    """평가 데이터 넣기 입력."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # 올린 파일 번호 · 시트
+    upload_id: str = Field(min_length=1, max_length=UPLOAD_ID_LENGTH)
+    sheet: str | None = Field(default=None, max_length=COLUMN_NAME_MAX_LENGTH)
+    # 질의 칸 · 정답 칸
+    query_column: str = Field(min_length=1, max_length=COLUMN_NAME_MAX_LENGTH)
+    answer_column: str = Field(min_length=1, max_length=COLUMN_NAME_MAX_LENGTH)
+    # 정답 칸이 가리키는 것
+    answer_by: EvalAnswerBy
+
+
+class EvalRunCreate(BaseModel):
+    """평가 데이터를 잴 버전."""
+
+    # 버전 번호(로드되어 있어야 한다)
+    number: int = Field(ge=1)
+
+
+class EvalRunRead(BaseModel):
+    """평가 데이터를 버전 하나로 잰 한 번."""
+
+    id: int
+    eval_set_id: int
+    # 버전 번호
+    number: int
+    status: EvalRunStatus
+    error: str | None
+    # nDCG@10 · Recall@10 · MRR@10 · 모두 찾음@10 · 1위 · 정답 순위 칸 · 잰 질의 · 코퍼스에 없는 정답 · 문서 수 · 리더보드 지표
+    metrics: dict[str, Any]
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class EvalSetRead(BaseModel):
+    """평가 데이터 한 벌과 잰 기록들(새것부터)."""
+
+    id: int
+    name: str
+    answer_by: EvalAnswerBy
+    # 고른 칸 {"query", "answer", "sheet"}
+    columns: dict[str, Any]
+    query_count: int
+    answer_count: int
+    created_at: datetime
+    runs: list[EvalRunRead]
+
+
+class EvalFoundRead(BaseModel):
+    """정답 하나의 첫 순위(위 100 안, 없으면 null) · 지금 코퍼스에 없는지."""
+
+    rank: int | None
+    missing: bool
+
+
+class EvalResultRead(BaseModel):
+    """평가 데이터의 질의 하나를 찾은 결과."""
+
+    eval_query_id: int
+    text: str
+    answers: list[str]
+    # 잰 질의인지(정답 가운데 하나라도 코퍼스에 있음)
+    scored: bool
+    # 첫 정답 순위(위 100 밖이면 null) · nDCG@10 · Recall@10 · 모든 정답을 위 10에서 찾음
+    rank: int | None
+    ndcg: float
+    recall: float
+    all_found: bool
+    found: list[EvalFoundRead]
+    # 1위 문서 번호(없으면 null)
+    first_document_id: int | None
+
+
+class EvalResultPageRead(BaseModel):
+    """결과 한 쪽 · 거른 수 · 거르기마다 수(all · not_first · miss · missing)."""
+
+    rows: list[EvalResultRead]
+    total: int
+    counts: dict[str, int]
+
+
+class EvalHitRead(BaseModel):
+    """결과 자세히의 위 문서 하나: 순위 · 점수 · 글 앞부분 · 이 문서가 맞는 정답 차례들."""
+
+    rank: int
+    document_id: int
+    score: float
+    text: str
+    answers: list[int]
+
+
+class EvalResultDetailRead(EvalResultRead):
+    """질의 하나의 결과 자세히: 정답마다 순위 · 위 10."""
+
+    hits: list[EvalHitRead]

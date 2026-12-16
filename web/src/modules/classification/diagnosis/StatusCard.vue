@@ -9,12 +9,13 @@
   카드가 좁으면(도우미 창을 옆에 둘 때) 머리가 두 줄이 되고 주 버튼 줄이 한 줄 전체를 쓴다. 폭은 카드 폭으로 잰다(@container).
 -->
 <script setup lang="ts">
-import { ArrowRight, Gavel, ListChecks, Lock, Plug } from '@lucide/vue'
+import { ArrowRight, Plug, Sparkles } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import { openConnectionSettings } from '@/system/connections/connections'
 import { dateTimeText, fmt } from '@/system/format'
+import { setHelperOpen } from '@/system/helper/helperSignals'
 import { isConnected } from '@/system/readiness'
 import { Button } from '@/system/ui/button'
 
@@ -31,7 +32,7 @@ const props = defineProps<{
 
 const route = useRoute()
 
-// LLM · 판정 모델이 연결됐는지 (/readyz). 연결돼도 다음 할 일 · decision_model 평가는 아직 만들지 않아 잠겨 있다.
+// 모델 연결과 관계없이 직접 검토할 수 있다.
 const llmConnected = computed(() => isConnected('llm'))
 const decisionModelConnected = computed(() => isConnected('decision_model'))
 
@@ -47,6 +48,42 @@ const firstProblem = computed(() => {
 
 <template>
   <section class="@container card overflow-hidden" aria-label="종합 상태">
+    <div class="flex flex-wrap items-center gap-3 border-b bg-linear-to-r from-accent to-card px-6 py-5">
+      <div class="min-w-0 flex-[1_1_18rem]">
+        <div class="mb-1 text-ui font-semibold text-accent-foreground">다음 할 일</div>
+        <p data-next-title>
+          {{
+            firstProblem
+              ? CHECK_WORDS[firstProblem.key].name + ' 항목을 먼저 확인하세요.'
+              : !overview.included
+                ? '학습에 쓸 문장과 라벨을 준비하세요.'
+                : '학습 전에 데이터 분할과 평가할 문장을 확인하세요.'
+          }}
+        </p>
+        <p v-if="firstProblem" class="mt-1 text-ui text-muted-foreground">
+          {{ CHECK_WORDS[firstProblem.key].impact }} · {{ CHECK_WORDS[firstProblem.key].fix }}
+        </p>
+      </div>
+      <div class="ml-auto flex flex-wrap gap-2 @max-[51.25rem]:ml-0 @max-[51.25rem]:w-full">
+        <Button v-if="firstProblem?.view" size="lg" class="@max-[51.25rem]:flex-1" as-child>
+          <RouterLink :to="firstProblem.view.to" data-view="primary">
+            <component :is="CHECK_WORDS[firstProblem.key].icon" />
+            {{ CHECK_WORDS[firstProblem.key].name }} {{ fmt(firstProblem.view.count) }}건 보기<ArrowRight />
+          </RouterLink>
+        </Button>
+        <Button v-else-if="!overview.included" size="lg" as-child
+          ><RouterLink :to="`/classification/${overview.dataset_id}/add`">문장 추가<ArrowRight /></RouterLink
+        ></Button>
+        <Button v-else size="lg" as-child
+          ><RouterLink :to="`/classification/${overview.dataset_id}/splits`">데이터 분할 확인<ArrowRight /></RouterLink
+        ></Button>
+        <Button :variant="firstProblem ? 'ghost' : 'outline'" size="lg" as-child>
+          <RouterLink :to="{ name: 'classification-data', params: { datasetId: route.params.datasetId } }">
+            모든 문장 보기
+          </RouterLink>
+        </Button>
+      </div>
+    </div>
     <div class="flex flex-wrap items-center gap-x-8 gap-y-4 border-b px-6 py-5">
       <div class="min-w-0">
         <div class="caps">종합 상태</div>
@@ -89,55 +126,21 @@ const firstProblem = computed(() => {
         <dt class="text-muted-foreground">진단</dt>
         <dd class="font-semibold">{{ dateTimeText(overview.computed_at) }}</dd>
       </dl>
-
-      <div class="ml-auto flex flex-wrap gap-2 @max-[51.25rem]:ml-0 @max-[51.25rem]:w-full">
-        <Button v-if="firstProblem?.view" size="lg" class="@max-[51.25rem]:flex-1" as-child>
-          <RouterLink :to="firstProblem.view.to" data-view="primary">
-            <component :is="CHECK_WORDS[firstProblem.key].icon" />
-            {{ CHECK_WORDS[firstProblem.key].name }} {{ fmt(firstProblem.view.count) }}건 보기<ArrowRight />
-          </RouterLink>
-        </Button>
-        <Button :variant="firstProblem ? 'ghost' : 'outline'" size="lg" as-child>
-          <RouterLink :to="{ name: 'classification-data', params: { datasetId: route.params.datasetId } }">
-            모든 문장 보기
-          </RouterLink>
-        </Button>
-      </div>
     </div>
-
-    <div
-      class="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1.5 bg-[color-mix(in_oklab,var(--muted)_45%,var(--card))] py-1.5 pr-3.5 pl-6 text-meta text-muted-foreground"
-      data-locked="next-and-decision_model"
-    >
-      <span class="inline-flex items-center gap-1"><Lock class="size-3.5" />잠김</span>
-      <span class="h-4 w-px bg-border" />
-      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-        <ListChecks class="size-3.5" /><b class="text-ui font-semibold text-foreground">다음 할 일</b>
-        · LLM
-        <span
-          class="size-1.5 rounded-full"
-          :class="llmConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'"
-        />{{ llmConnected ? '연결됨' : '미연결' }} · 준비 중
-      </span>
-      <span class="text-border-strong">·</span>
-      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-        <Gavel class="size-3.5" /><b class="text-ui font-semibold text-foreground">판정 모델 평가</b>
-        · 라벨 불일치 · 뜻 모호 · 판정 모델
-        <span
-          class="size-1.5 rounded-full"
-          :class="decisionModelConnected ? 'bg-success' : 'ring-[1.5px] ring-subtle-foreground ring-inset'"
-        />{{ decisionModelConnected ? '연결됨' : '미연결' }} · 준비 중
-      </span>
+    <div class="flex flex-wrap items-center gap-3 bg-muted/40 px-5 py-3 text-ui text-muted-foreground">
+      <Sparkles class="size-4 text-primary" />
+      AI 도우미 {{ llmConnected ? '연결됨' : '미연결' }} · 판정 모델 {{ decisionModelConnected ? '연결됨' : '미연결' }}
+      <Button type="button" variant="outline" size="sm" class="ml-auto" @click="setHelperOpen(true)"
+        >도우미 열기</Button
+      >
       <Button
         type="button"
         variant="outline"
         size="sm"
-        class="ml-auto"
         data-action="connection-settings"
         @click="openConnectionSettings"
+        ><Plug />연결 설정</Button
       >
-        <Plug />연결 설정
-      </Button>
     </div>
   </section>
 </template>

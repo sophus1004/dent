@@ -60,8 +60,29 @@ async def test_preview_export_shows_line_and_files(client, db_session, import_tr
 
 
 async def test_export_writes_train_jsonl_table_and_beir(client, db_session, import_triplets):
-    # 준비
+    # 준비: 마지막 질의만 평가로 둔다
     finished = await import_triplets()
+    all_ids = list(
+        (
+            await db_session.scalars(
+                select(Query.id).where(Query.dataset_id == finished.dataset_id).order_by(Query.id)
+            )
+        ).all()
+    )
+    bulk = f"{API}/datasets/{finished.dataset_id}/queries/bulk"
+    splits_url = f"{API}/datasets/{finished.dataset_id}/splits"
+    for name in ("train", "test"):
+        await client.post(splits_url, json={"name": name})
+    summary = (await client.get(splits_url)).json()
+    split_ids = {split["name"]: split["id"] for split in summary["splits"]}
+    await client.post(
+        bulk,
+        json={"query_ids": all_ids, "action": "move_split", "split_id": split_ids["train"]},
+    )
+    await client.post(
+        bulk,
+        json={"query_ids": all_ids[-1:], "action": "move_split", "split_id": split_ids["test"]},
+    )
 
     # 실행
     made = await _run_exports(
@@ -92,31 +113,39 @@ async def test_export_writes_train_jsonl_table_and_beir(client, db_session, impo
             )
         ).all()
     )
-    # jsonl은 오답 풀 전체를 넣는다(학습기가 매번 고른다). 표는 칸 수(1)만큼. 모두 출처 · 묶음 칸이 있다
+    # jsonl은 오답 풀 전체를 넣는다(학습기가 매번 고른다). 표는 칸 수(1)만큼. 모두 분할 · 출처 · 묶음 칸이 있다
     # (정답 문서가 모두 달라 질의마다 혼자다).
     assert lines[0] == {
         "query": "환불은 며칠 걸리나요",
         "pos": ["환불은 영업일 기준 3일 안에 처리됩니다."],
         "neg": ["배송은 이틀 걸립니다.", "회원 가입은 무료입니다."],
+        "split": "train",
         "source": "original",
         "group": query_ids[0],
     }
     assert len(lines) == 3
     assert [line["group"] for line in lines] == query_ids
+    assert [line["split"] for line in lines] == ["train", "train", "test"]
     rows = list(csv.reader(io.StringIO(files["train_table"].read_text(encoding="utf-8"))))
-    assert rows[0] == ["anchor", "positive", "negative_1", "source", "group"]
-    assert [row[-2:] for row in rows[1:]] == [["original", str(qid)] for qid in query_ids]
+    assert rows[0] == ["anchor", "positive", "negative_1", "split", "source", "group"]
+    sides = ["train", "train", "test"]
+    assert [row[-3:] for row in rows[1:]] == [
+        [side, "original", str(qid)] for side, qid in zip(sides, query_ids, strict=True)
+    ]
     with zipfile.ZipFile(files["beir"]) as archive:
         names = set(archive.namelist())
-        qrels = archive.read("qrels/test.tsv").decode().splitlines()
+        train_qrels = archive.read("qrels/train.tsv").decode().splitlines()
+        test_qrels = archive.read("qrels/test.tsv").decode().splitlines()
         queries = [json.loads(line) for line in archive.read("queries.jsonl").decode().splitlines()]
         corpus = [json.loads(line) for line in archive.read("corpus.jsonl").decode().splitlines()]
-    # 분할이 없어 모든 질의를 BEIR의 기본 이름(test) 하나에 둔다.
-    assert {"corpus.jsonl", "queries.jsonl", "qrels/test.tsv"} <= names
-    assert qrels[0] == "query-id\tcorpus-id\tscore"
-    assert len(qrels) == 1 + 3
+    # 질의는 모두 queries.jsonl에, qrels는 분할대로 train · test로 나눈다.
+    assert {"corpus.jsonl", "queries.jsonl", "qrels/train.tsv", "qrels/test.tsv"} <= names
+    assert train_qrels[0] == test_qrels[0] == "query-id\tcorpus-id\tscore"
+    assert len(train_qrels) == 1 + 2
+    assert [line.split("\t")[0] for line in test_qrels[1:]] == [str(query_ids[-1])]
     assert [query["metadata"] for query in queries] == [
-        {"source": "original", "group": qid} for qid in query_ids
+        {"split": side, "source": "original", "group": qid}
+        for side, qid in zip(sides, query_ids, strict=True)
     ]
     assert all(item["title"] == "" for item in corpus)
 
@@ -145,7 +174,7 @@ async def test_export_table_leaves_out_source_column_when_asked(
     # 확인
     _export, path = await exports_service.find_file(db_session, export_id=made["id"])
     rows = list(csv.reader(io.StringIO(path.read_text(encoding="utf-8"))))
-    assert rows[0] == ["anchor", "positive", "negative_1"]
+    assert rows[0] == ["anchor", "positive", "negative_1", "split"]
 
 
 async def test_export_returns_409_when_bad_checks_remain(client, db_session):

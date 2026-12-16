@@ -1,4 +1,4 @@
-"""학습의 바탕 (모든 모듈이 같이 쓴다): 학습한 모델 판 · 장치 맞음 · 학습 프로세스.
+"""학습의 바탕 (모든 모듈이 같이 쓴다): 학습한 모델 버전 · 장치 맞음 · 학습 프로세스.
 
 학습은 이 PC의 GPU(없으면 CPU)에서 따로 된 프로세스(python -m dent.trainer)로 돈다. PyTorch는 그 프로세스에서만
 불러온다(API 서버 · 작업 실행기가 무거워지지 않게). 작업 실행기의 처리 함수가 run_trainer로 프로세스를 띄우고,
@@ -7,9 +7,11 @@
 학습 · 평가 분할은 데이터 쪽이 정해 항목마다 저장한다(규칙은 system/splits.py). 학습은 그 분할의 평가셋을 잠그고
 학습 쪽을 폴드로 나눠 폴드마다 다른 폴드로 학습한 모델의 예측(교차 검증 예측, OOF)을 얻는다. 모델이 틀린 것을 찾는 데 쓴다.
 
-판 파일 남기기: 학습을 시작할 때 모델 파일을 남길 판 수를 적고(지난번 값을 system_settings에 기억), 학습이 끝나면 쓰는 판과
-평가셋 점수가 높은 판부터 그 수만큼만 파일을 남긴다(files_to_keep). 판 기록 · 점수 · 예측(평가 데이터)은 자동으로 지우지 않는다.
-판마다 마지막 모델 하나만 저장한다(에폭마다 체크포인트는 두지 않는다).
+체크포인트 남기기: 데이터셋마다 남길 버전 수를 적고(비면 지난번 값, system_settings에 기억), 학습이 끝나면
+평가셋 점수가 높은 버전부터 그 수만큼만 파일을 남긴다(files_to_keep). 검색은 최신 버전 한 자리를 보장하고
+데이터가 다른 버전의 점수는 서로 비교하지 않는다.
+데이터셋의 대표가 필요한 곳은 사람이 고르지 않고 늘 가장 좋은 버전(best_of)을 쓴다. 버전 기록 · 점수 · 예측(평가 데이터)은 자동으로 지우지 않는다.
+버전마다 마지막 모델 하나만 저장한다(에폭마다 체크포인트는 두지 않는다).
 
 무엇을 학습하고 무엇을 재는지(문장 분류 · 지표 · 틀린 것)는 모듈이 정한다.
 """
@@ -18,6 +20,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import shutil
 import sys
@@ -48,12 +51,12 @@ logger = logging.getLogger("dent.training")
 # 학습한 모델을 두는 폴더 이름 (storage/models/trained/<데이터셋>/<번호>)
 TRAINED_DIR_NAME = "trained"
 
-# system_settings에서 데이터셋마다 모델 파일을 남길 판 수를 두는 열쇠
+# system_settings에서 지난번에 정한 남길 체크포인트 수(아직 정하지 않은 데이터셋이 쓴다)를 두는 열쇠
 KEEP_FILES_KEY = "kept_model_files"
-# 남길 판 수의 기본 · 범위. 기본 3: 쓰는 판과 점수가 높은 판 둘(fp16 판 하나 약 0.6~1.1GB)
+# 남길 버전 수의 기본 · 범위. 기본 3: 점수가 높은 버전 셋(fp16 버전 하나 약 0.6~1.1GB)
 DEFAULT_KEEP_FILES = 3
 KEEP_FILES_RANGE = (1, 20)
-KEEP_FILES_MESSAGE = f"남길 판 파일 수는 {KEEP_FILES_RANGE[0]}~{KEEP_FILES_RANGE[1]}입니다."
+KEEP_FILES_MESSAGE = f"남길 체크포인트 수는 {KEEP_FILES_RANGE[0]}~{KEEP_FILES_RANGE[1]}입니다."
 
 # 학습 프로세스에 넘기는 설정 파일 · 프로세스가 남기는 결과 파일 이름
 SPEC_FILE_NAME = "spec.json"
@@ -89,14 +92,21 @@ TRAINER_FAILED_MESSAGE = "학습이 실패했습니다 · {reason}"
 TRAINER_SILENT_MESSAGE = "학습 프로세스가 {minutes}분 동안 답이 없어 끝냈습니다."
 MODEL_NOT_FOUND_MESSAGE = "학습한 모델을 찾을 수 없습니다."
 
-# 기본 베이스 모델과 고정한 판(커밋): 한국어 BERT large(kcbert-large, main 판 2023-03-30). 다른 모델(bge-m3 등)은
+# 기본 베이스 모델과 고정한 커밋: 한국어 BERT large(kcbert-large, main 2023-03-30). 다른 모델(bge-m3 등)은
 # 허깅페이스 이름을 적어 받는다. 시스템 모델(임베딩 bge-m3)과 파일을 같이 쓰지 않고 따로 받는다
 # (storage/models/base/beomi--kcbert-large, system/base_models.py).
 BASE_MODEL_NAME = "beomi/kcbert-large"
 BASE_MODEL_REVISION = "48bfae4ee5ffa1c144b105ee7906d802e55e558d"
 
-# 학습 프로세스에 필요한 패키지(모델 서버와 같은 판을 같은 길로 설치한다)
+# 학습 프로세스에 필요한 패키지(모델 서버와 같은 버전을 같은 길로 설치한다)
 TRAINING_PACKAGES = ("torch", "transformers")
+
+# 버전의 종류(버전 기록 settings의 task, 학습 프로세스 spec의 task): 문장 분류(기록에 없으면 이것) · 검색 임베딩
+TASK_CLASSIFICATION = "classification"
+TASK_EMBEDDING = "embedding"
+
+# 검색 임베딩 버전의 체크포인트 폴더에 학습 프로세스가 남기는 문서 벡터(로드할 때 있어야 한다)
+VECTORS_FILE = "vectors.npy"
 
 # 바탕 모델(kcbert-large = BERT large, bge-m3 = XLM-R large도 같음)의 층 수. 학습하는 층을 이만큼 고르면 전체 층을 학습한다(임베딩은 얼린 채).
 BASE_MODEL_LAYERS = 24
@@ -106,7 +116,7 @@ LEARNING_RATE_RANGE = (1e-6, 1e-3)
 EPOCHS_RANGE = (1, 20)
 BATCH_RANGE = (1, 128)
 FOLDS_RANGE = (2, 10)
-# 자동 개선의 시간 상한(분)으로 적을 수 있는 범위: 1분 ~ 24시간. 0은 '나아지지 않을 때까지'라 범위 밖에서 따로 받는다.
+# 되풀이 학습의 시간 상한(분)으로 적을 수 있는 범위: 1분 ~ 24시간. 0은 '나아지지 않을 때까지'라 범위 밖에서 따로 받는다.
 TRAINING_MINUTES_RANGE = (1, 1440)
 
 
@@ -152,7 +162,7 @@ class DeviceFit:
 
 
 def missing_packages() -> list[str]:
-    """학습 프로세스에 필요한데 설치되지 않았거나 고정한 판과 다른 패키지(torch · transformers)."""
+    """학습 프로세스에 필요한데 설치되지 않았거나 고정한 버전과 다른 패키지(torch · transformers)."""
     return embedded_models.missing_package_names(TRAINING_PACKAGES)
 
 
@@ -163,7 +173,11 @@ def packages_missing_message(missing: list[str]) -> str:
 
 def fit_of(device: devices_service.Device, need_bytes: int) -> str:
     """장치 하나에 학습이 들어가는지: fits(들어감) · tight(빠듯) · no(안 들어감) · slow(CPU)."""
+    if device.total_bytes is not None and need_bytes > device.total_bytes:
+        return "no"
     if not device.is_gpu:
+        if device.free_bytes is not None and need_bytes > device.free_bytes:
+            return "no"
         return "slow"
     if device.free_bytes is None or device.free_bytes >= need_bytes * FIT_MARGIN:
         return "fits"
@@ -191,10 +205,10 @@ def device_fit(device: devices_service.Device, *, need_bytes: int, seconds: int)
 
 
 def with_recommended(rows: list[DeviceFit]) -> list[DeviceFit]:
-    """들어가는 GPU 가운데 여유 메모리가 가장 큰 것을 권한 목록(없으면 CPU)."""
+    """여유가 가장 큰 GPU를 우선하고, 메모리가 부족한 장치는 CPU라도 권하지 않는다."""
     gpus = [row for row in rows if row.fit in ("fits", "tight")]
     pick = max(gpus, key=lambda row: (row.fit == "fits", row.free_bytes or 0), default=None)
-    pick = pick or next((row for row in rows if row.key == "cpu"), None)
+    pick = pick or next((row for row in rows if row.key == "cpu" and row.fit != "no"), None)
     return [
         DeviceFit(**{**row.__dict__, "recommended": pick is not None and row.key == pick.key})
         for row in rows
@@ -223,24 +237,44 @@ def device_fits(
     return with_recommended(rows)
 
 
-# ---------- 모델 판 ----------
+# ---------- 모델 버전 ----------
 
 
 def model_folder(settings: Settings, *, dataset_id: int, number: int) -> Path:
-    """모델 판의 파일 폴더 (storage/models/trained/<데이터셋>/<번호>)."""
+    """모델 버전의 체크포인트 폴더 (storage/models/trained/<데이터셋>/<번호>)."""
     return settings.embedded_models_path / TRAINED_DIR_NAME / str(dataset_id) / str(number)
 
 
-def data_key(rows: Iterable[tuple[int, int | None, bool]]) -> str:
-    """학습 · 평가 데이터 지문: (항목 번호, 정답 번호, 평가셋인지)를 항목 번호 순으로 이은 sha256의 앞자리.
+def sign_test_p(right: int, wrong: int) -> float:
+    """엇갈린 항목 right + wrong개 가운데 새로 틀림이 wrong개 이상일 확률(반반, 한쪽 정확한 부호 검정). 엇갈림이 없으면 1.
 
-    항목 · 정답 · 분할이 모두 같아야 같은 지문이다(차례는 상관없다). 정답이 지워졌으면 빈 칸으로 센다.
+    두 버전이 평가셋에서 갈린 항목만으로 차이가 우연인지 본다(분류 · 검색이 함께 쓴다).
     """
-    lines = (
-        f"{item}:{'' if answer is None else answer}:{1 if is_eval else 0}"
-        for item, answer, is_eval in sorted(rows, key=lambda row: row[0])
-    )
-    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:DATA_KEY_LENGTH]
+    total = right + wrong
+    if total == 0:
+        return 1.0
+    return sum(math.comb(total, count) for count in range(wrong, total + 1)) / 2**total
+
+
+def task_of(model: TrainedModel) -> str:
+    """버전의 종류(문장 분류 · 검색 임베딩). 종류를 적기 전의 버전은 문장 분류다."""
+    return str((model.settings or {}).get("task") or TASK_CLASSIFICATION)
+
+
+def fingerprint(parts: Iterable[object]) -> str:
+    """순서가 정해진 입력을 한 줄씩 반영한다. 본문 안의 구분자와 줄바꿈은 JSON이 이스케이프한다."""
+    digest = hashlib.sha256(b"dent-input-v2\n")
+    for part in parts:
+        digest.update(
+            json.dumps(part, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        )
+        digest.update(b"\n")
+    return digest.hexdigest()[:DATA_KEY_LENGTH]
+
+
+def data_key(rows: Iterable[tuple[int, object, bool]]) -> str:
+    """(항목 번호, 학습 입력과 정답, 평가 여부)를 항목 번호 순으로 반영한다."""
+    return fingerprint(sorted(rows, key=lambda row: row[0]))
 
 
 def remove_dataset_models(settings: Settings, *, dataset_id: int) -> None:
@@ -268,7 +302,7 @@ async def discard_orphan_models(db: AsyncSession, *, settings: Settings) -> int:
 
 
 async def next_number(db: AsyncSession, *, dataset_id: int) -> int:
-    """데이터셋의 다음 판 번호 (#1부터). 지운 판의 번호는 다시 쓰지 않는다. 커밋은 부른 쪽이 한다."""
+    """데이터셋의 다음 버전 번호 (#1부터). 지운 버전의 번호는 다시 쓰지 않는다. 커밋은 부른 쪽이 한다."""
     last = await db.scalar(
         select(func.max(TrainedModel.number)).where(TrainedModel.dataset_id == dataset_id)
     )
@@ -277,7 +311,7 @@ async def next_number(db: AsyncSession, *, dataset_id: int) -> int:
         .where(Dataset.id == dataset_id)
         .values(
             last_model_number=func.greatest(Dataset.last_model_number, int(last or 0)) + 1,
-            # 판 번호는 데이터가 아니다. 데이터셋 수정 시각(뜻 분석 이후 바뀜을 잰다)을 건드리지 않는다.
+            # 버전 번호는 데이터가 아니다. 데이터셋 수정 시각(뜻 분석 이후 바뀜을 잰다)을 건드리지 않는다.
             updated_at=Dataset.updated_at,
         )
         .returning(Dataset.last_model_number)
@@ -288,7 +322,7 @@ async def next_number(db: AsyncSession, *, dataset_id: int) -> int:
 
 
 async def list_models(db: AsyncSession, *, dataset_id: int) -> list[TrainedModel]:
-    """데이터셋의 모델 판들, 새것부터."""
+    """데이터셋의 모델 버전들, 새것부터."""
     rows = await db.scalars(
         select(TrainedModel)
         .where(TrainedModel.dataset_id == dataset_id)
@@ -299,7 +333,7 @@ async def list_models(db: AsyncSession, *, dataset_id: int) -> list[TrainedModel
 
 
 async def get_model(db: AsyncSession, *, dataset_id: int, number: int) -> TrainedModel:
-    """데이터셋의 판 하나. 없으면 NotFoundError."""
+    """데이터셋의 버전 하나. 없으면 NotFoundError."""
     model = await db.scalar(
         select(TrainedModel)
         .where(TrainedModel.dataset_id == dataset_id, TrainedModel.number == number)
@@ -310,74 +344,116 @@ async def get_model(db: AsyncSession, *, dataset_id: int, number: int) -> Traine
     return model
 
 
-async def used_model(db: AsyncSession, *, dataset_id: int) -> TrainedModel | None:
-    """데이터셋의 쓰는 모델. 없으면 None."""
-    return await db.scalar(
-        select(TrainedModel)
-        .where(TrainedModel.dataset_id == dataset_id, TrainedModel.is_used)
-        .execution_options(populate_existing=True)
-    )
+def _score_order(models: Sequence[TrainedModel]) -> list[TrainedModel]:
+    """검색은 비교할 수 있는 데이터 안에서만 점수를 비교한다. 최근에 쓴 데이터 묶음이 먼저다."""
+    groups: dict[tuple[str | None, int, int], list[TrainedModel]] = {}
+    for model in sorted(models, key=lambda item: item.number, reverse=True):
+        key: tuple[str | None, int, int] = (None, 0, 0)
+        if task_of(model) == TASK_EMBEDDING:
+            # 지문 없는 검색 버전의 평가 조건은 다른 버전과 같다고 볼 수 없다.
+            key = (model.data_key, model.eval_count, 0 if model.data_key else model.number)
+        groups.setdefault(key, []).append(model)
+    return [
+        model
+        for group in groups.values()
+        for model in sorted(group, key=lambda item: (item.score is None, -(item.score or 0.0)))
+    ]
 
 
-async def set_used(db: AsyncSession, *, model: TrainedModel) -> None:
-    """이 판을 쓰는 모델로 둔다(다른 판은 내린다). 커밋은 부른 쪽이 한다."""
-    # 부분 UNIQUE(쓰는 모델 하나)를 넘지 않게 먼저 내리고 올린다.
-    await db.execute(
-        update(TrainedModel)
-        .where(TrainedModel.dataset_id == model.dataset_id, TrainedModel.is_used)
-        .values(is_used=False)
-    )
-    await db.flush()
-    await db.execute(update(TrainedModel).where(TrainedModel.id == model.id).values(is_used=True))
+def best_of(models: Sequence[TrainedModel]) -> TrainedModel | None:
+    """가장 좋은 버전: 다 학습한 버전 가운데 평가셋 점수가 가장 높은 버전(같으면 새 버전). 데이터를 되돌린 버전은 뺀다.
+
+    데이터셋의 대표가 필요한 곳(모듈의 진단 · 거르기 · 머리 점수)이 쓴다. 없으면 None.
+    """
+    scored = [
+        model
+        for model in models
+        if model.status == TrainingStatus.DONE
+        and model.score is not None
+        and model.kept is not False
+    ]
+    return _score_order(scored)[0] if scored else None
 
 
-async def get_keep_files(db: AsyncSession) -> int:
-    """데이터셋마다 모델 파일을 남길 판 수. 저장한 적 없거나 범위 밖이면 기본값."""
+async def best_model(db: AsyncSession, *, dataset_id: int) -> TrainedModel | None:
+    """데이터셋의 가장 좋은 버전(best_of). 없으면 None."""
+    return best_of(await list_models(db, dataset_id=dataset_id))
+
+
+async def get_keep_files(db: AsyncSession, *, dataset_id: int | None = None) -> int:
+    """체크포인트를 남길 버전 수. 데이터셋을 주면 그 데이터셋에 정한 수, 정한 적 없으면 지난번에 정한 값,
+    그것도 없거나 범위 밖이면 기본값."""
+    if dataset_id is not None:
+        own = await db.scalar(select(Dataset.kept_model_files).where(Dataset.id == dataset_id))
+        if is_keep_files(own):
+            return own
     value = await db.scalar(select(Setting.value).where(Setting.key == KEEP_FILES_KEY))
+    return value if is_keep_files(value) else DEFAULT_KEEP_FILES
+
+
+def is_keep_files(value: Any) -> bool:
+    """남길 체크포인트 수로 쓸 수 있는 값인지(범위 안의 정수)."""
     low, high = KEEP_FILES_RANGE
-    is_valid = isinstance(value, int) and low <= value <= high
-    return value if is_valid else DEFAULT_KEEP_FILES
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def check_keep_files(count: int) -> None:
+    """남길 체크포인트 수가 범위 안인지. 밖이면 InvalidInputError."""
+    if not is_keep_files(count):
+        raise InvalidInputError(KEEP_FILES_MESSAGE)
 
 
 async def set_keep_files(db: AsyncSession, *, count: int) -> int:
-    """남길 판 파일 수를 저장한다. 범위 밖이면 InvalidInputError. 다음에 학습이 끝날 때부터 따른다."""
-    low, high = KEEP_FILES_RANGE
-    if not low <= count <= high:
-        raise InvalidInputError(KEEP_FILES_MESSAGE)
+    """새 데이터셋이 처음 쓸 남길 체크포인트 수를 저장한다. 범위 밖이면 InvalidInputError."""
+    check_keep_files(count)
     await remember_keep_files(db, count=count)
     await db.commit()
     return count
 
 
-async def remember_keep_files(db: AsyncSession, *, count: int) -> None:
-    """남길 판 파일 수를 적어 둔다(범위는 부른 쪽이 본다). 커밋은 부른 쪽이 한다."""
+async def remember_keep_files(
+    db: AsyncSession, *, count: int, dataset_id: int | None = None
+) -> None:
+    """남길 체크포인트 수를 적어 둔다: 데이터셋을 주면 그 데이터셋의 수, 늘 지난번 값(다음에 처음 정하는 데이터셋의 값)도.
+
+    범위는 부른 쪽이 본다. 커밋은 부른 쪽이 한다.
+    """
     await db.execute(
         insert(Setting)
         .values(key=KEEP_FILES_KEY, value=count)
         .on_conflict_do_update(index_elements=[Setting.key], set_={"value": count})
     )
+    if dataset_id is not None:
+        await db.execute(
+            update(Dataset)
+            .where(Dataset.id == dataset_id)
+            # 남길 수는 데이터가 아니다. 데이터셋 수정 시각(뜻 분석 이후 바뀜을 잰다)을 건드리지 않는다.
+            .values(kept_model_files=count, updated_at=Dataset.updated_at)
+        )
 
 
 def files_to_keep(models: Sequence[TrainedModel], *, count: int) -> list[TrainedModel]:
-    """모델 파일을 남길 판(남기는 차례대로): 쓰는 판, 그다음 평가셋 점수가 높은 판부터 모두 count개까지.
+    """모델 파일을 남길 버전(남기는 차례대로). 검색은 최신 체크포인트 하나를 먼저 확보한다.
 
-    파일이 있고 다 학습한 판만 센다. 점수가 같으면 새 판을 먼저 남긴다.
+    파일이 있고 다 학습한 버전만 센다. 되돌린 버전은 후순위다. 점수가 같으면 새 버전을 먼저 남긴다.
     """
     with_files = [
         model
         for model in models
         if model.folder is not None and model.status == TrainingStatus.DONE
     ]
-    used = [model for model in with_files if model.is_used]
-    others = sorted(
-        (model for model in with_files if not model.is_used),
-        key=lambda model: (model.score is None, -(model.score or 0.0), -model.number),
-    )
-    return [*used, *others][:count]
+    active = [model for model in with_files if model.kept is not False]
+    ordered = _score_order(active)
+    if active and task_of(active[0]) == TASK_EMBEDDING:
+        latest = max(active, key=lambda item: item.number)
+        ordered.remove(latest)
+        ordered.insert(0, latest)
+    ordered.extend(_score_order([model for model in with_files if model.kept is False]))
+    return ordered[:count]
 
 
 async def stop_unfinished(db: AsyncSession, *, dataset_id: int) -> None:
-    """끝나지 않은 판(대기 · 학습 중)을 멈춘 것으로 둔다(실행이 멈추거나 끊긴 뒤). 커밋은 부른 쪽이 한다."""
+    """끝나지 않은 버전(대기 · 학습 중)을 멈춘 것으로 둔다(실행이 멈추거나 끊긴 뒤). 커밋은 부른 쪽이 한다."""
     await db.execute(
         update(TrainedModel)
         .where(

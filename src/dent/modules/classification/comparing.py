@@ -1,12 +1,12 @@
-"""학습한 판 견주기(모델 화면의 리더보드): 같은 데이터로 학습한 판들이 평가셋 문장마다 어떻게 갈렸는지.
+"""학습한 버전 견주기(모델 화면의 리더보드): 같은 데이터로 학습한 버전들이 평가셋 문장마다 어떻게 갈렸는지.
 
-문장으로 보기(items)는 판 N개가 문장마다 맞혔는지(k/N)를 보인다: 모든 판이 같은 다른 라벨을 고른 문장은 라벨 의심,
-모두 틀렸는데 제각각이면 애매, 같은 설정의 판끼리 맞힘이 갈리면 흔들림(설정이 아니라 학습의 우연).
+문장으로 보기(items)는 버전 N개가 문장마다 맞혔는지(k/N)를 보인다: 모든 버전이 같은 다른 라벨을 고른 문장은 라벨 의심,
+모두 틀렸는데 제각각이면 애매, 같은 설정의 버전끼리 맞힘이 갈리면 흔들림(설정이 아니라 학습의 우연).
 
-평가셋 문장마다 두 판이 맞혔는지로 네 칸(둘 다 맞음 · 앞 판만 맞힘 · 뒤 판만 맞힘 · 둘 다 틀림)을 세고, 엇갈린 문장으로
-한쪽 부호 검정을 한다(학습 도우미가 판을 유지 · 되돌릴 때 쓰는 검정 · 문턱과 같다). 점수가 조금 달라도 엇갈린 문장이
-몇 개뿐이면 우연과 가를 수 없다. 맞혔는지는 학습할 때의 라벨로 잰다(판마다 남긴 예측).
-데이터 지문이 다른 판은 평가셋이나 라벨이 달라 견주지 않는다.
+평가셋 문장마다 두 버전이 맞혔는지로 네 칸(둘 다 맞음 · 앞 버전만 맞힘 · 뒤 버전만 맞힘 · 둘 다 틀림)을 세고, 엇갈린 문장으로
+한쪽 부호 검정을 한다(학습 도우미가 버전을 유지 · 되돌릴 때 쓰는 검정 · 문턱과 같다). 점수가 조금 달라도 엇갈린 문장이
+몇 개뿐이면 우연과 가를 수 없다. 맞혔는지는 학습할 때의 라벨로 잰다(버전마다 남긴 예측).
+데이터 지문이 다른 버전은 평가셋이나 라벨이 달라 견주지 않는다.
 """
 
 from dataclasses import dataclass, field
@@ -23,14 +23,14 @@ from dent.system.models import TrainedModel, TrainingStatus
 # 칸마다 보일 문장 수(엇갈린 문장은 보통 수십 개라 이만큼이면 다 보인다)
 COMPARE_ITEMS_MAX = 50
 
-# 한 번에 1위와 견줄 수 있는 판 수(리더보드 한 데이터의 판)
+# 한 번에 1위와 견줄 수 있는 버전 수(리더보드 한 데이터의 버전)
 MAX_AGREEMENT_VERSIONS = 200
 
-NOT_DONE_MESSAGE = "다 학습한 판만 견줄 수 있습니다."
-OTHER_DATA_MESSAGE = "데이터가 다른 판은 견줄 수 없습니다(라벨이나 분할이 바뀌었습니다)."
-SAME_VERSION_MESSAGE = "서로 다른 판 둘을 고르세요."
+NOT_DONE_MESSAGE = "다 학습한 버전만 견줄 수 있습니다."
+OTHER_DATA_MESSAGE = "데이터가 다른 버전은 견줄 수 없습니다(라벨이나 분할이 바뀌었습니다)."
+SAME_VERSION_MESSAGE = "서로 다른 버전 둘을 고르세요."
 
-# 문장 칸: 앞 판만 맞힘 · 뒤 판만 맞힘 · 둘 다 틀림(보일 문장이 있는 칸)
+# 문장 칸: 앞 버전만 맞힘 · 뒤 버전만 맞힘 · 둘 다 틀림(보일 문장이 있는 칸)
 KIND_A_ONLY = "a_only"
 KIND_B_ONLY = "b_only"
 KIND_BOTH_WRONG = "both_wrong"
@@ -38,11 +38,11 @@ KIND_BOTH_WRONG = "both_wrong"
 
 @dataclass
 class CompareItem:
-    """두 판이 갈렸거나 함께 틀린 평가셋 문장 하나."""
+    """두 버전이 갈렸거나 함께 틀린 평가셋 문장 하나."""
 
     record_id: int
     text: str
-    # 학습할 때의 라벨 · 앞 판이 고른 라벨 · 뒤 판이 고른 라벨(라벨을 지웠으면 None)
+    # 학습할 때의 라벨 · 앞 버전이 고른 라벨 · 뒤 버전이 고른 라벨(라벨을 지웠으면 None)
     label: str | None
     a_label: str | None
     b_label: str | None
@@ -50,12 +50,12 @@ class CompareItem:
 
 @dataclass
 class Comparison:
-    """두 판 견주기."""
+    """두 버전 견주기."""
 
-    # 앞 판 · 뒤 판 번호
+    # 앞 버전 · 뒤 버전 번호
     a: int
     b: int
-    # 두 판이 함께 예측한 평가셋 문장 수와 네 칸
+    # 두 버전이 함께 예측한 평가셋 문장 수와 네 칸
     eval_count: int
     both_right: int
     a_only: int
@@ -72,10 +72,10 @@ class Comparison:
 
 @dataclass
 class Agreement:
-    """기준 판과 견준 판 하나."""
+    """기준 버전과 견준 버전 하나."""
 
     number: int
-    # 이 판만 맞힘 · 기준 판만 맞힘 · 둘 다 틀림
+    # 이 버전만 맞힘 · 기준 버전만 맞힘 · 둘 다 틀림
     won: int
     lost: int
     both_wrong: int
@@ -89,12 +89,12 @@ def chance(won: int, lost: int) -> float:
 
 
 def is_chance(p: float) -> bool:
-    """두 판의 차이가 우연과 가를 수 없는지(학습 도우미의 되돌림 문턱과 같은 기준)."""
+    """두 버전의 차이가 우연과 가를 수 없는지(학습 도우미의 되돌림 문턱과 같은 기준)."""
     return p > classification_training.ROLLBACK_P
 
 
 async def compare(db: AsyncSession, *, dataset_id: int, a: int, b: int) -> Comparison:
-    """두 판을 평가셋 문장마다 견준다. 판이 없으면 NotFoundError, 같은 판 · 다 학습하지 않음 · 데이터가 다르면 InvalidInputError."""
+    """두 버전을 평가셋 문장마다 견준다. 버전이 없으면 NotFoundError, 같은 버전 · 다 학습하지 않음 · 데이터가 다르면 InvalidInputError."""
     if a == b:
         raise InvalidInputError(SAME_VERSION_MESSAGE)
     first = await _done_model(db, dataset_id=dataset_id, number=a)
@@ -154,10 +154,10 @@ async def compare(db: AsyncSession, *, dataset_id: int, a: int, b: int) -> Compa
 async def agreement(
     db: AsyncSession, *, dataset_id: int, against: int, numbers: list[int]
 ) -> list[Agreement]:
-    """판들을 기준 판(예: 1위)과 평가셋 문장마다 견준다. 기준 판이 없으면 NotFoundError, 다 학습하지 않았으면 InvalidInputError.
+    """버전들을 기준 버전(예: 1위)과 평가셋 문장마다 견준다. 기준 버전이 없으면 NotFoundError, 다 학습하지 않았으면 InvalidInputError.
 
-    다 학습하지 않았거나 기준 판과 데이터가 다르거나 함께 예측한 평가셋 문장이 없는 판은 건너뛴다
-    (리더보드는 같은 데이터의 판만 묻고, 견줄 문장이 없으면 우연인지 알 수 없다).
+    다 학습하지 않았거나 기준 버전과 데이터가 다르거나 함께 예측한 평가셋 문장이 없는 버전은 건너뛴다
+    (리더보드는 같은 데이터의 버전만 묻고, 견줄 문장이 없으면 우연인지 알 수 없다).
     """
     base = await _done_model(db, dataset_id=dataset_id, number=against)
     candidates = list(
@@ -218,7 +218,7 @@ def _check_same_data(first: TrainedModel, second: TrainedModel) -> None:
 async def _eval_answers(
     db: AsyncSession, *, model_ids: list[int]
 ) -> dict[int, dict[int, tuple[int | None, int | None]]]:
-    """판마다 평가셋 문장 → (학습할 때의 라벨, 판이 고른 라벨)."""
+    """버전마다 평가셋 문장 → (학습할 때의 라벨, 버전이 고른 라벨)."""
     rows = await db.execute(
         select(
             ModelPrediction.model_id,
@@ -245,49 +245,49 @@ async def _label_names(db: AsyncSession, *, dataset_id: int) -> dict[int | None,
     return {label_id: name for label_id, name in rows}
 
 
-# ---------- 문장으로 보기: 판 N개가 문장마다 맞혔는지(k/N) ----------
+# ---------- 문장으로 보기: 버전 N개가 문장마다 맞혔는지(k/N) ----------
 
-# 문장의 칸: 모든 판이 맞힘 · 판마다 갈림 · 모두 같은 다른 라벨(라벨 의심) · 모두 틀렸는데 제각각(애매)
+# 문장의 칸: 모든 버전이 맞힘 · 버전마다 갈림 · 모두 같은 다른 라벨(라벨 의심) · 모두 틀렸는데 제각각(애매)
 KIND_ALL_RIGHT = "all_right"
 KIND_SPLIT = "split"
 KIND_SUSPECT = "suspect"
 KIND_MIXED = "mixed"
 
-# 거르기: 위 칸 + 틀린 판 있음(wrong) · 흔들림(shaky: 같은 설정의 판끼리 맞힘이 갈림)
+# 거르기: 위 칸 + 틀린 버전 있음(wrong) · 흔들림(shaky: 같은 설정의 버전끼리 맞힘이 갈림)
 FILTER_WRONG = "wrong"
 FILTER_SHAKY = "shaky"
 
 # 한 쪽에 보일 문장 수 상한
 MAX_ITEM_PAGE = 200
 
-# 같은 설정인지 볼 학습 설정 칸(베이스 모델 · 부모 판과 함께)
+# 같은 설정인지 볼 학습 설정 칸(베이스 모델 · 부모 버전과 함께)
 SAME_SETTING_KEYS = ("lr", "epochs", "batch", "max_len", "folds")
 
 
 @dataclass
 class VersionItem:
-    """문장 하나와 판마다 고른 라벨."""
+    """문장 하나와 버전마다 고른 라벨."""
 
     record_id: int
     text: str
     # 학습할 때의 라벨 · 지금 라벨(그 뒤 고쳤으면 다르다)
     label: str | None
     current_label: str | None
-    # 칸(KIND_*) · 같은 설정의 판끼리 맞힘이 갈렸는지
+    # 칸(KIND_*) · 같은 설정의 버전끼리 맞힘이 갈렸는지
     kind: str
     shaky: bool
-    # 판마다(요청한 차례) 고른 라벨 · 그 확률
+    # 버전마다(요청한 차례) 고른 라벨 · 그 확률
     picks: list[str | None]
     probs: list[float]
 
 
 @dataclass
 class VersionItems:
-    """판 N개의 문장들(평가셋 또는 학습 쪽)."""
+    """버전 N개의 문장들(평가셋 또는 학습 쪽)."""
 
     numbers: list[int]
     in_eval: bool
-    # 모든 판이 예측한 문장 수와 칸마다 수(흔들림 포함)
+    # 모든 버전이 예측한 문장 수와 칸마다 수(흔들림 포함)
     total: int
     counts: dict[str, int]
     # 거른 문장 수와 한 쪽
@@ -320,9 +320,9 @@ async def items(
     limit: int,
     offset: int,
 ) -> VersionItems:
-    """판들이 문장마다 고른 라벨(판 차례는 numbers 그대로). 판이 없으면 NotFoundError, 다 학습하지 않았거나 데이터가 다르면 InvalidInputError.
+    """버전들이 문장마다 고른 라벨(버전 차례는 numbers 그대로). 버전이 없으면 NotFoundError, 다 학습하지 않았거나 데이터가 다르면 InvalidInputError.
 
-    맞혔는지는 학습할 때의 라벨로 잰다. 틀린 판이 많은 문장부터(같으면 문장 번호 순).
+    맞혔는지는 학습할 때의 라벨로 잰다. 틀린 버전이 많은 문장부터(같으면 문장 번호 순).
     """
     models = [await _done_model(db, dataset_id=dataset_id, number=number) for number in numbers]
     for model in models[1:]:
@@ -342,7 +342,7 @@ async def items(
     by_record: dict[int, dict[int, tuple[int | None, int | None, float]]] = {}
     for model_id, record_id, label_id, predicted_label_id, prob in rows:
         by_record.setdefault(record_id, {})[model_id] = (label_id, predicted_label_id, float(prob))
-    # 같은 설정의 판들(흔들림: 이들끼리 맞힘이 갈리면 설정이 아니라 학습의 우연이다)
+    # 같은 설정의 버전들(흔들림: 이들끼리 맞힘이 갈리면 설정이 아니라 학습의 우연이다)
     same_setting: dict[tuple, list[int]] = {}
     for position, model in enumerate(models):
         same_setting.setdefault(_setting_key(model), []).append(position)

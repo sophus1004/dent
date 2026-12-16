@@ -244,7 +244,7 @@ PAIR_CHECKS = [key for key, spec in CHECKS.items() if spec.unit == "pair"]
 SHORT_ANSWER_LENGTH = 5
 
 # 긴 응답의 글자 수 (넘으면 길다). 한국어 약 4천 토큰으로, 흔한 최대 길이(4,096)에서 뒤가 잘린다.
-# 학습할 모델의 토크나이저로 세는 것은 다음 판이다.
+# 학습할 모델의 토크나이저로 세는 것은 다음 버전이다.
 LONG_ANSWER_LENGTH = 6_000
 
 # 잘린 응답으로 보지 않는 마지막 줄의 글자 수 (서명 · 번호 · 짧은 목록 끝은 문장 부호가 없어도 된다)

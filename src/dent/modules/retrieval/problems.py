@@ -31,7 +31,6 @@ from dent.modules.retrieval.service import (
     DOCUMENT_ACTIVE,
     IS_NEGATIVE,
     IS_POSITIVE,
-    QUERY_ACTIVE,
 )
 from dent.modules.retrieval.text_rules import (
     EASY_PAIR_MIN_CHARS,
@@ -106,7 +105,13 @@ def query_problem(
             func.char_length(Query.text) > max_tokens * LONG_QUERY_CHARS_PER_TOKEN,
         )
     if problem == "conflict":
-        return exists().where(Judgment.query_id == Query.id, Judgment.conflict.is_(True))
+        # 나누기 전 원문은 되돌리기용으로만 남는다. 검토할 수 있는 판정만 센다.
+        return exists(
+            select(1)
+            .select_from(Judgment)
+            .join(Document, Document.id == Judgment.document_id)
+            .where(Judgment.query_id == Query.id, Judgment.conflict.is_(True), DOCUMENT_ACTIVE)
+        )
     if problem == "duplicate":
         other = aliased(Query)
         return exists().where(
@@ -322,11 +327,6 @@ def document_use(use: str) -> ColumnElement[bool]:
     if use == "negative":
         return exists(uses.where(IS_NEGATIVE))
     return ~exists(uses)
-
-
-def active_query_in(dataset_id: int) -> ColumnElement[bool]:
-    """데이터셋의 휴지통 밖 질의."""
-    return and_(Query.dataset_id == dataset_id, QUERY_ACTIVE)
 
 
 def active_document_in(dataset_id: int) -> ColumnElement[bool]:

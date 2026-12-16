@@ -1,5 +1,5 @@
 <!--
-  판 로드 한 줄: 판을 보는 곳마다(모델 화면 곁 패널 · 판 자세히 · 그래프 자세히 · 스튜디오) 같은 모양으로 둔다.
+  버전 로드 한 줄: 버전을 보는 곳마다(모델 화면 곁 패널 · 버전 자세히 · 그래프 자세히 · 스튜디오) 같은 모양으로 둔다.
     파일 없음  '파일 없음 · 로드할 수 없음' · [로드] 막힘
     언로드됨  장치 고르기(장치가 둘 이상일 때) · [로드]
     로드됨     점(초록) · 로드됨 · 장치 · 메모리 · 불러온 초 · [써 보기](모듈이 tryPath를 주면) · [언로드]
@@ -28,7 +28,7 @@ import { Button } from '@/system/ui/button'
 import { Segmented, type SegmentedOption } from '@/system/ui/segmented'
 
 const props = defineProps<{
-  // 판: 데이터셋 · 판 번호 · 모듈 이름
+  // 버전: 데이터셋 · 버전 번호 · 모듈 이름
   datasetId: number
   number: number
   module: string

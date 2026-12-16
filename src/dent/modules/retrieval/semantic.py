@@ -309,7 +309,7 @@ async def list_map_points(db: AsyncSession, *, dataset_id: int) -> MapPointsRead
 async def map_matches(db: AsyncSession, *, dataset_id: int, q: str) -> tuple[list[int], list[int]]:
     """검색어가 든 휴지통 밖 질의 · 코퍼스 문서 번호들 (지도 강조)."""
     await retrieval_service.get_dataset(db, dataset_id=dataset_id)
-    pattern = f"%{_escape_like(q)}%"
+    pattern = retrieval_service.contains_pattern(q)
     query_ids = list(
         await db.scalars(
             select(Query.id)
@@ -1020,7 +1020,3 @@ def _flag_sum(conditions: list[tuple[int, ColumnElement[bool]]]) -> ColumnElemen
 def _rounded(column: InstrumentedAttribute[float]) -> ColumnElement[float]:
     """좌표를 COORD_DECIMALS 자리로 줄여 float으로."""
     return cast(func.round(cast(column, Numeric), COORD_DECIMALS), Float)
-
-
-def _escape_like(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

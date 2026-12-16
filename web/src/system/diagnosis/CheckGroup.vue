@@ -7,7 +7,7 @@
 -->
 <script setup lang="ts">
 import type { LucideIcon } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import CheckTable from '@/system/diagnosis/CheckTable.vue'
 import { GRADE_ORDER, GRADES, gradeCounts, type Check, type CheckWords } from '@/system/diagnosis/grades'
@@ -28,11 +28,25 @@ defineSlots<{
 
 const counts = computed(() => gradeCounts(props.checks))
 const shownGrades = computed(() => GRADE_ORDER.filter((grade) => counts.value[grade] > 0))
+// 통과한 항목은 필요할 때 펼친다. 진행 중인 검사와 통과 항목만 있는 경우에는 전부 표시한다.
+const expanded = ref(false)
+watch(
+  () => props.name,
+  () => {
+    expanded.value = false
+  },
+)
+const canFold = computed(
+  () => !props.pending?.length && counts.value.good > 0 && counts.value.good < props.checks.length,
+)
+const visible = computed(() =>
+  canFold.value && !expanded.value ? props.checks.filter((c) => c.grade !== 'good') : props.checks,
+)
 </script>
 
 <template>
   <section class="card overflow-hidden" :aria-label="name">
-    <div class="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b py-1.5 pr-3.5 pl-[18px]">
+    <div class="flex min-h-14 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b py-1.5 pr-3.5 pl-[18px]">
       <h2 class="inline-flex items-center gap-2 text-body font-semibold whitespace-nowrap">
         <component :is="icon" class="size-4 text-muted-foreground" />{{ name }}
       </h2>
@@ -40,7 +54,11 @@ const shownGrades = computed(() => GRADE_ORDER.filter((grade) => counts.value[gr
         <slot name="facts" />
       </span>
       <span class="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5">
-        <span v-if="shownGrades.length" class="inline-flex items-center gap-2.5 text-meta font-semibold" aria-label="등급별 수">
+        <span
+          v-if="shownGrades.length"
+          class="inline-flex items-center gap-2.5 text-meta font-semibold"
+          aria-label="등급별 수"
+        >
           <span
             v-for="grade in shownGrades"
             :key="grade"
@@ -54,6 +72,15 @@ const shownGrades = computed(() => GRADE_ORDER.filter((grade) => counts.value[gr
         <slot name="actions" />
       </span>
     </div>
-    <CheckTable :checks="checks" :words="words" :pending="pending" />
+    <CheckTable :checks="visible" :words="words" :pending="pending" />
+    <button
+      v-if="canFold"
+      type="button"
+      class="w-full border-t py-3 text-ui font-semibold text-muted-foreground hover:bg-accent/40 hover:text-primary"
+      :aria-expanded="expanded"
+      @click="expanded = !expanded"
+    >
+      통과한 검사 {{ counts.good }}개 {{ expanded ? '접기' : '보기' }}
+    </button>
   </section>
 </template>

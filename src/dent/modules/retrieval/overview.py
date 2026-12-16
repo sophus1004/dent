@@ -4,6 +4,10 @@
 문제인 질의 · 문서를 고르는 조건은 problems.py와 같아서, 진단의 수와 데이터 탭의 거르기가 맞는다.
 뜻 분석이 만드는 검사(근접 중복 · 정답 의심 · 거짓 오답 · 빠진 정답 · 쉬운 오답 · 주제 쏠림 · 기준 검색 점수)는
 가장 최근에 다 만든 분석의 결과를 쓴다. 분석이 없으면 그 검사는 보이지 않고 흐름 항목은 '뜻 분석 뒤'다.
+질의의 학습 · 평가 분할은 질의마다 저장한다(splitting). '분할 누수'는 한 묶음이 양쪽에 걸친 것 · 평가셋이 빈 것 · 합성 평가를
+알린다. 흐름 항목에는 넣지 않는다(흐름의 '지금'을 붙잡지 않고, 내보내기를 막지 않는다).
+분포의 '정답 모양'(하나 · 한 원문 · 같은 글 반복 · 여러 원문, origins.py)은 등급을 매기지 않는다: 데이터의 결함이 아니라
+운영 검색이 정답을 어떻게 모아야 하는지 알리는 모양이다.
 """
 
 from collections import Counter
@@ -14,7 +18,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.modules.retrieval import problems
+from dent.modules.retrieval import origins, problems, splitting
 from dent.modules.retrieval import service as retrieval_service
 from dent.modules.retrieval.models import (
     DEFAULT_EASY_PAIR_CAP,
@@ -41,6 +45,7 @@ from dent.modules.retrieval.schemas import (
     KpiRead,
     LadderStepRead,
     OverviewRead,
+    SplitSummaryRead,
 )
 from dent.modules.retrieval.service import (
     DOCUMENT_ACTIVE,
@@ -50,6 +55,7 @@ from dent.modules.retrieval.service import (
     QUERY_INCLUDED,
 )
 from dent.modules.retrieval.text_rules import query_type
+from dent.system import splits
 
 # ---------- 등급 경계 ----------
 
@@ -121,6 +127,14 @@ QUERY_TYPE_NAMES = {
     "why_how": "왜 · 어떻게",
     "keyword": "검색어형",
     "other": "그 밖",
+}
+
+# 정답 모양의 이름 (분포 칸, 이 차례로 보인다)
+ANSWER_SHAPE_NAMES = {
+    origins.AnswerShape.SINGLE: "하나",
+    origins.AnswerShape.ONE_ORIGIN: "한 원문",
+    origins.AnswerShape.REPEATED: "같은 글 반복",
+    origins.AnswerShape.SCATTERED: "여러 원문",
 }
 
 # 판정 출처의 이름 (분포 칸)
@@ -253,6 +267,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
     negative_count = int(judgment_rows.get(False, 0))
     # 질의를 만들 문서 (입구와 상관없이: 문서만 모양의 문서 · 더한 문서 · 나눈 지문의 답 없는 청크)
     query_targets = await count_documents(problems.generation_target(analysis_id))
+    split = await _split_summary(db, dataset_id=dataset_id)
     checks: list[CheckRead] = []
 
     # ----- 1 문서 -----
@@ -432,6 +447,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
                 count=duplicate,
             )
         )
+        checks.append(_split_check(split))
         no_positive = await count_queries(query_problem("no_positive"), included=True)
         checks.append(
             _check(
@@ -634,7 +650,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
                 grade="good" if lacking == 0 else "warn",
                 value=f"{lacking:,}",
                 unit="질의",
-                sub=f"오답 {wanted}개 못 채움 · group {wanted + 1}",
+                sub=f"질문당 오답 {wanted}개 미만",
                 ladder=_count_ladder(),
                 target="queries",
                 problem="no_negative",
@@ -642,6 +658,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
             )
         )
 
+    unmined_documents = await retrieval_service.count_unmined_documents(db, dataset_id=dataset_id)
     flow = _flow(
         checks,
         entry=entry,
@@ -654,9 +671,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
         if query_count
         else 0,
         query_targets=query_targets,
-        unmined_documents=await retrieval_service.count_unmined_documents(
-            db, dataset_id=dataset_id
-        ),
+        unmined_documents=unmined_documents,
         teacher=await _teacher_count(db, dataset_id=dataset_id),
         kpi_text=_kpi_text(analysis),
     )
@@ -666,9 +681,11 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
         document_count=document_count,
         positive_count=positive_count,
         negative_count=negative_count,
+        unmined_documents=unmined_documents,
         flow=flow,
         checks=checks,
         kpi=_kpi(analysis, settings),
+        split=split,
         first_rank=await _first_rank_bins(
             db, dataset_id=dataset_id, analysis_id=analysis_id, total=included_count
         ),
@@ -680,7 +697,47 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
             db, dataset_id=dataset_id, max_tokens=settings.doc_max_tokens if settings else 512
         ),
         judgment_sources=await _source_bins(db, dataset_id=dataset_id),
+        answer_shapes=await _answer_shape_bins(db, dataset_id=dataset_id) if positive_count else [],
         computed_at=datetime.now(UTC),
+    )
+
+
+async def _split_summary(db: AsyncSession, *, dataset_id: int) -> SplitSummaryRead:
+    """진단의 분할 줄: 분할 수 · 분할 없음 · 누수 묶음(분할 둘 이상에 걸침) · AI가 만든 질의."""
+    unassigned = await db.scalar(
+        select(func.count()).where(
+            Query.dataset_id == dataset_id, QUERY_ACTIVE, Query.split_id.is_(None)
+        )
+    )
+    leaked = await splitting.leaks(db, dataset_id=dataset_id)
+    leak_queries = sum(len(group) for group in leaked)
+    return SplitSummaryRead(
+        splits=len(await splits.list_splits(db, dataset_id=dataset_id)),
+        unassigned=int(unassigned or 0),
+        leak_groups=len(leaked),
+        leak_queries=leak_queries,
+        synthetic=await splitting.synthetic_count(db, dataset_id=dataset_id),
+        grade="warn" if leak_queries else "good",
+    )
+
+
+def _split_check(split: SplitSummaryRead) -> CheckRead:
+    """분할 누수: 한 묶음이 분할 둘 이상에 걸친 질의 수."""
+    parts = [f"분할 {split.splits:,}"]
+    if split.unassigned:
+        parts.append(f"분할 없음 {split.unassigned:,}")
+    return _check(
+        "split_leak",
+        stage=2,
+        item=None,
+        grade=split.grade,
+        value=f"{split.leak_queries:,}",
+        unit="질의",
+        sub=" · ".join(parts),
+        ladder=_count_ladder(),
+        target="queries",
+        problem="split_leak",
+        count=split.leak_queries,
     )
 
 
@@ -851,6 +908,7 @@ CHECK_NAMES = {
     "short_long": "짧은 · 긴 질의",
     "conflict": "판정 충돌",
     "duplicate_query": "질의 중복",
+    "split_leak": "분할 누수",
     "no_positive": "정답 없음",
     "suspect": "정답 의심",
     "context": "문맥 의존",
@@ -1083,6 +1141,29 @@ async def _length_bins(db: AsyncSession, *, dataset_id: int, max_tokens: int) ->
     ]
     bins.append(BinRead(label=f"{edges[-1]}+", count=int(counts[-1]), tone="warn"))
     return bins
+
+
+async def _answer_shape_bins(db: AsyncSession, *, dataset_id: int) -> list[BinRead]:
+    """정답이 있는 학습에 쓰는 질의의 정답 모양. 칸을 누르면 그 모양의 질의(데이터 탭 ?answer=)."""
+    shapes = origins.answer_shapes(dataset_id).subquery()
+    rows = dict(
+        (
+            await db.execute(
+                select(shapes.c.shape, func.count())
+                .join(Query, Query.id == shapes.c.query_id)
+                .where(QUERY_INCLUDED)
+                .group_by(shapes.c.shape)
+            )
+        )
+        .tuples()
+        .all()
+    )
+    if not rows:
+        return []
+    return [
+        BinRead(label=name, count=int(rows.get(shape.value, 0)), tone="normal", key=shape.value)
+        for shape, name in ANSWER_SHAPE_NAMES.items()
+    ]
 
 
 async def _source_bins(db: AsyncSession, *, dataset_id: int) -> list[BinRead]:

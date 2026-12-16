@@ -1,21 +1,21 @@
-// 그래프 화면의 줄과 줄기. 판 · 접힌 판들 · 베이스 모델을 새것부터 줄로 두고(베이스 모델은 그 나무의 맨 아래),
+// 그래프 화면의 줄과 줄기. 버전 · 접힌 버전들 · 베이스 모델을 새것부터 줄로 두고(베이스 모델은 그 나무의 맨 아래),
 // 깃 그래프처럼 줄기(lane)를 매긴다. 선은 '가중치를 이어받음' 하나만이고 부모는 하나뿐이라 갈라지기만 한다.
 // 나무는 베이스 모델마다 하나이고, 화면은 깃에서 저장소를 고르듯 나무 하나를 골라 본다.
-// 판이 든 나무는 부모를 따라 올라간 맨 위 판의 베이스 모델이다.
-// 처음부터 학습한 끝 판이 한 데이터셋에 여럿이면 한 줄로 접는다(쓰는 판 · 가장 좋은 판 · 고른 판 · 학습 중인 판은 접지 않는다).
+// 버전이 든 나무는 부모를 따라 올라간 맨 위 버전의 베이스 모델이다.
+// 처음부터 학습한 끝 버전이 한 데이터셋에 여럿이면 한 줄로 접는다(가장 좋은 버전 · 고른 버전 · 학습 중인 버전은 접지 않는다).
 import type { GraphRead, GraphRootRead, GraphVersionRead } from '@/system/types'
 
 export type RowKind = 'root' | 'version' | 'group'
 
 export interface GraphRow {
-  // 줄 열쇠: v:<판 번호> · g:<베이스 모델>:<데이터셋> · r:<베이스 모델>
+  // 줄 열쇠: v:<버전 번호> · g:<베이스 모델>:<데이터셋> · r:<베이스 모델>
   key: string
   kind: RowKind
   // 부모 줄 열쇠(베이스 모델은 없음)
   parent: string | null
   // 베이스 모델 이름
   root: string
-  // 판 줄이면 그 판, 접힌 줄이면 그 판들
+  // 버전 줄이면 그 버전, 접힌 줄이면 그 버전들
   version: GraphVersionRead | null
   members: GraphVersionRead[]
   // 차례를 정하는 때(ms)
@@ -27,19 +27,19 @@ export interface GraphFilter {
   root: string | null
   // 데이터셋 하나만
   datasetId: number | null
-  // 판 · 데이터셋 이름에 든 글
+  // 버전 · 데이터셋 이름에 든 글
   query: string
   // 초점: 이 줄의 조상 · 자손만
   focus: string | null
 }
 
-// 학습이 기다리거나 도는 판
+// 학습이 기다리거나 도는 버전
 const ACTIVE_STATUSES = new Set(['queued', 'running'])
 
-// 처음부터 학습한 끝 판이 이 수 이상이면 접는다
+// 처음부터 학습한 끝 버전이 이 수 이상이면 접는다
 const GROUP_MIN = 2
 
-// 접힌 줄 이름에 판 번호를 이만큼까지 적고 나머지는 '외 n'
+// 접힌 줄 이름에 버전 번호를 이만큼까지 적고 나머지는 '외 n'
 const GROUP_NAME_NUMBERS = 4
 
 export const versionKey = (id: number): string => `v:${id}`
@@ -54,14 +54,13 @@ export interface TreeSummary {
   // 베이스 모델 이름 · 출처(default 기본 베이스 모델 · other)
   name: string
   source: GraphRootRead['source']
-  // 이 나무의 판 · 이어 학습한 판 · 데이터셋 · 쓰는 판 수
+  // 이 나무의 버전 · 이어 학습한 버전 · 데이터셋 수
   versions: number
   continued: number
   datasets: number
-  used: number
 }
 
-/** 판이 든 나무(베이스 모델): 부모를 따라 올라간 맨 위 판의 베이스 모델. */
+/** 버전이 든 나무(베이스 모델): 부모를 따라 올라간 맨 위 버전의 베이스 모델. */
 export function treeOf(version: GraphVersionRead, byId: Map<number, GraphVersionRead>): string {
   let current = version
   const seen = new Set<number>([version.id])
@@ -72,7 +71,7 @@ export function treeOf(version: GraphVersionRead, byId: Map<number, GraphVersion
   return current.base_model
 }
 
-/** 나무마다 수, 판이 많은 나무부터(같으면 이름 순). 판이 없는 베이스 모델은 뺀다. */
+/** 나무마다 수, 버전이 많은 나무부터(같으면 이름 순). 버전이 없는 베이스 모델은 뺀다. */
 export function treeSummaries(data: GraphRead): TreeSummary[] {
   const byId = new Map(data.versions.map((version) => [version.id, version]))
   const groups = new Map<string, GraphVersionRead[]>()
@@ -87,12 +86,11 @@ export function treeSummaries(data: GraphRead): TreeSummary[] {
       versions: versions.length,
       continued: versions.filter((version) => version.parent_id !== null).length,
       datasets: new Set(versions.map((version) => version.dataset_id)).size,
-      used: versions.filter((version) => version.is_used).length,
     }))
     .sort((a, b) => b.versions - a.versions || a.name.localeCompare(b.name))
 }
 
-/** 판 · 접힌 판들 · 베이스 모델 줄(차례 없음). expanded에 든 접힌 줄은 펼친다. */
+/** 버전 · 접힌 버전들 · 베이스 모델 줄(차례 없음). expanded에 든 접힌 줄은 펼친다. */
 export function buildRows(data: GraphRead, picked: string | null, expanded: Set<string>, folding: boolean): GraphRow[] {
   const byId = new Map(data.versions.map((version) => [version.id, version]))
   const trees = new Map(data.versions.map((version) => [version.id, treeOf(version, byId)]))
@@ -107,7 +105,7 @@ export function buildRows(data: GraphRead, picked: string | null, expanded: Set<
   for (const version of data.versions) {
     if (!folding) break
     const isFromScratchEnd = parentKeyOf(version) === rootKey(treeName(version)) && !withChildren.has(version.id)
-    const isPlain = !version.is_used && !version.is_best && !ACTIVE_STATUSES.has(version.status) && versionKey(version.id) !== picked
+    const isPlain = !version.is_best && !ACTIVE_STATUSES.has(version.status) && versionKey(version.id) !== picked
     const key = groupKey(treeName(version), version.dataset_id)
     if (!isFromScratchEnd || !isPlain || expanded.has(key)) continue
     buckets.set(key, [...(buckets.get(key) ?? []), version])
@@ -143,7 +141,7 @@ export function buildRows(data: GraphRead, picked: string | null, expanded: Set<
   }
   for (const name of new Set(rows.map((row) => row.root))) {
     const times = rows.filter((row) => row.root === name).map((row) => row.time)
-    // 베이스 모델은 그 나무의 가장 오래된 판 바로 아래
+    // 베이스 모델은 그 나무의 가장 오래된 버전 바로 아래
     rows.push({ key: rootKey(name), kind: 'root', parent: null, root: name, version: null, members: [], time: Math.min(...times) - 1 })
   }
   return rows
@@ -181,7 +179,7 @@ export function descendantsOf(key: string, rows: GraphRow[]): Set<string> {
   return found
 }
 
-/** 줄 이름: 판 '데이터셋 #n' · 접힌 판들 '데이터셋 #1 · #3' · 베이스 모델 이름. */
+/** 줄 이름: 버전 '데이터셋 #n' · 접힌 버전들 '데이터셋 #1 · #3' · 베이스 모델 이름. */
 export function rowName(row: GraphRow): string {
   if (row.kind === 'root') return row.root
   if (row.kind === 'version' && row.version) return `${row.version.dataset_name} #${row.version.number}`
@@ -246,7 +244,7 @@ export function howText(row: GraphRow, byKey: Map<string, GraphRow>): string {
   if (row.kind === 'root') return '베이스 모델'
   if (row.kind === 'group') {
     const allGone = row.members.every((member) => !member.has_files)
-    return ['처음부터', `판 ${row.members.length}`, allGone ? '파일 지움' : ''].filter(Boolean).join(' · ')
+    return ['처음부터', `버전 ${row.members.length}`, allGone ? '파일 지움' : ''].filter(Boolean).join(' · ')
   }
   const version = row.version as GraphVersionRead
   const parent = row.parent !== null ? byKey.get(row.parent)?.version : null
@@ -273,7 +271,7 @@ export function deltaText(delta: number): string {
   return `${delta >= 0 ? '+' : '−'}${Math.abs(delta).toFixed(3)}`
 }
 
-/** 판 하나가 학습 중인지(기다리거나 도는 중) */
+/** 버전 하나가 학습 중인지(기다리거나 도는 중) */
 export function isActive(version: GraphVersionRead): boolean {
   return ACTIVE_STATUSES.has(version.status)
 }

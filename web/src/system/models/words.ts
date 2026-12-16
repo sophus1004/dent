@@ -10,13 +10,13 @@ export function scoreText(score: number | null): string {
   return score === null ? '—' : score.toFixed(3)
 }
 
-/** 줄 이름 아래 '기본 하나': 쓰는 판 · 점수 · 판 수(학습한 모델) / 판(베이스 모델) / 토크나이저만. */
+/** 줄 이름 아래 '기본 하나': 가장 좋은 버전 · 점수 · 버전 수(학습한 모델) / 커밋(베이스 모델) / 토크나이저만. */
 export function entryLine(entry: ModelEntryRead): string {
   if (entry.source === 'trained') {
-    const used = entry.used_number !== null ? `쓰는 #${entry.used_number} · ${scoreText(entry.used_score)}` : '쓰는 판 없음'
-    return `${used} · 판 ${entry.versions}`
+    const best = entry.best_number !== null ? `가장 좋은 #${entry.best_number} · ${scoreText(entry.best_score)}` : '다 학습한 버전 없음'
+    return `${best} · 버전 ${entry.versions}`
   }
-  if (entry.source === 'base') return `학습 베이스 · 판 ${entry.revision?.slice(0, 7) ?? '—'}`
+  if (entry.source === 'base') return `학습 베이스 · 커밋 ${entry.revision?.slice(0, 7) ?? '—'}`
   return '토크나이저만'
 }
 
@@ -36,14 +36,19 @@ export function settingsText(settings: Record<string, unknown>): string {
   if (epochs !== null) parts.push(`최대 ${epochs}에폭`)
   const batch = number('batch')
   if (batch !== null) parts.push(`배치 ${batch}`)
+  const negatives = number('negatives')
+  if (negatives !== null) parts.push(`오답 ${negatives}`)
   const maxLen = number('max_len')
-  if (maxLen !== null) parts.push(`${maxLen}토큰`)
+  const docLen = number('doc_max_len')
+  // 검색 임베딩은 질의(max_len) · 문서 길이가 따로다
+  if (docLen !== null) parts.push(`질의 ${maxLen ?? '—'} · 문서 ${docLen}토큰`)
+  else if (maxLen !== null) parts.push(`${maxLen}토큰`)
   const folds = number('folds')
   if (folds !== null) parts.push(`${folds}폴드`)
   return parts.join(' · ') || '—'
 }
 
-/** 판의 결정 낱말: 유지 · 되돌림 · (아직이면 빈 글). */
+/** 버전의 결정 낱말: 유지 · 되돌림 · (아직이면 빈 글). */
 export function keptText(version: TrainedVersionRead): string {
   if (version.kept === true) return '유지'
   if (version.kept === false) return '되돌림'

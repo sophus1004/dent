@@ -18,7 +18,7 @@ import numpy as np
 
 from dent.system import neighbors
 
-# 과제 무리 수와 씨앗 값 (같은 데이터면 같은 무리)
+# 과제 무리 수와 랜덤 시드 (같은 데이터면 같은 무리)
 TASK_CLUSTERS = 8
 TASK_RANDOM_STATE = 42
 TASK_N_INIT = 4

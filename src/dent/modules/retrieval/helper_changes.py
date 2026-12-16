@@ -218,7 +218,7 @@ async def _revert_judgment(db: AsyncSession, change: HelperChange, *, dataset_id
         "source": state.get("source") or JudgmentSource.HUMAN.value,
         "conflict": bool(state.get("conflict", False)),
     }
-    for name in ("teacher_score", "overlap"):
+    for name in ("teacher_score", "overlap", "import_id"):
         if name in state:
             values[name] = state[name]
     if judgment is not None:

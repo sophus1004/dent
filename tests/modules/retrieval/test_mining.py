@@ -264,6 +264,7 @@ async def test_mine_again_for_all_queries_when_corpus_grew(client, db_session):
     job_id = await _mine(client, db_session, dataset_id)
 
     # 확인
+    assert overview.unmined_documents == 5
     assert (mine.state, mine.text) == ("todo", "새 문서 5 · 다시 찾기")
     job = await jobs.get_job(db_session, job_id=job_id)
     await db_session.refresh(job)

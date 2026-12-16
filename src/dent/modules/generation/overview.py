@@ -37,8 +37,6 @@ from dent.system.contamination import DATASET_SHARE_LIMIT
 # 해시 · 따로 된 조건으로 세는 검사 (open_checks 표시가 아니라)
 NOT_MARK_CHECKS = {CheckKey.DUPLICATE, CheckKey.NO_ANSWER, CheckKey.SAFETY_EXAMPLES}
 
-# 도구 대화가 있을 때만 보이는 검사
-TOOL_CHECKS = {CheckKey.TOOL_CALL}
 
 # 흐름의 지금 단계가 '내보내기'일 때의 번호 (1 지시 · 2 응답 · 3 선호 다음)
 EXPORT_STAGE = 4

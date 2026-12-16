@@ -1,6 +1,6 @@
-"""스튜디오 워크플로우: LLM이 요청을 읽고 짜고(가짜 LLM), 규칙이 판 · 문턱 · 물을 것 · 시험 길을 정하는지.
+"""스튜디오 워크플로우: LLM이 요청을 읽고 짜고(가짜 LLM), 규칙이 버전 · 문턱 · 물을 것 · 시험 길을 정하는지.
 
-만들기 → 묻는 중(웹훅 주소 · 짐작한 표) → 답하기 → 다 짬(바뀐 단계 · 로드한 판으로 시험), 모양이 틀린 답은 한 번 더 묻고
+만들기 → 묻는 중(웹훅 주소 · 짐작한 표) → 답하기 → 다 짬(바뀐 단계 · 로드한 버전으로 시험), 모양이 틀린 답은 한 번 더 묻고
 그래도 틀리면 실패, 규칙 위반(LLM 없음 422 · 짜는 중 409 · 묻지 않는데 답 409 · 없는 워크플로우 404).
 """
 
@@ -112,7 +112,7 @@ async def _connect_llm(db_session) -> None:
 
 
 async def _version_line(db_session) -> tuple[int, int]:
-    """로드할 수 있는 판(문턱 표 · 평가셋 100)이 있는 데이터셋 번호와 판 기록 번호."""
+    """로드할 수 있는 버전(문턱 표 · 평가셋 100)이 있는 데이터셋 번호와 버전 기록 번호."""
     dataset = await make_loadable_line(db_session)
     model = await training.get_model(db_session, dataset_id=dataset.id, number=1)
     model.metrics = {"thresholds": THRESHOLDS}
@@ -122,7 +122,7 @@ async def _version_line(db_session) -> tuple[int, int]:
 
 
 async def _run_latest(db_session, body: dict[str, Any], **transports: Any) -> None:
-    """가장 새 판의 짜기 작업을 작업 실행기처럼 돌린다."""
+    """가장 새 버전의 짜기 작업을 작업 실행기처럼 돌린다."""
     flow_id = body["id"]
     version = await db_session.scalar(
         select(FlowVersion)
@@ -150,7 +150,7 @@ async def test_build_asks_for_the_webhook_then_finishes_with_the_answer(client, 
     await _connect_llm(db_session)
     llm = fake_llm(model_id)
 
-    # 실행: 만들기 → 짜기 → 답하기 → 짜기(판을 로드한 뒤)
+    # 실행: 만들기 → 짜기 → 답하기 → 짜기(버전을 로드한 뒤)
     created = await client.post(f"{API}/flows", json={"request": REQUEST})
     await _run_latest(db_session, created.json(), llm_transport=llm)
     asking = (await client.get(f"{API}/flows/{created.json()['id']}")).json()
@@ -171,7 +171,7 @@ async def test_build_asks_for_the_webhook_then_finishes_with_the_answer(client, 
     ready = (await client.get(f"{API}/flows/{created.json()['id']}")).json()
     listed = (await client.get(f"{API}/flows")).json()
 
-    # 확인: 첫 판은 묻는 중(웹훅 주소 · 짐작한 표), 문턱은 규칙(0.99를 맞는 가장 낮은 0.8), 판이 언로드되어 있어 시험은 건너뜀
+    # 확인: 첫 버전은 묻는 중(웹훅 주소 · 짐작한 표), 문턱은 규칙(0.99를 맞는 가장 낮은 0.8), 버전이 언로드되어 있어 시험은 건너뜀
     assert created.status_code == status.HTTP_201_CREATED
     first = asking["versions"][0]
     assert first["status"] == "asking"
@@ -198,7 +198,7 @@ async def test_build_asks_for_the_webhook_then_finishes_with_the_answer(client, 
         "ask",
         "report",
     ]
-    # 확인: 답한 판은 다 짬, 바뀐 단계(출구 · 표) · 로드한 판으로 시험(환불 0.95 ≥ 0.8 → 정산팀)
+    # 확인: 답한 버전은 다 짬, 바뀐 단계(출구 · 표) · 로드한 버전으로 시험(환불 0.95 ≥ 0.8 → 정산팀)
     second = ready["versions"][0]
     assert (second["number"], second["kind"], second["status"]) == (2, "answer", "ready")
     assert set(second["report"]["changed"]) >= {"out", "map"}
@@ -224,7 +224,7 @@ async def test_build_fails_when_the_plan_shape_stays_wrong(client, db_session):
     await _run_latest(db_session, created.json(), llm_transport=fake_llm(model_id, garbage=True))
     flow = (await client.get(f"{API}/flows/{created.json()['id']}")).json()
 
-    # 확인: 한 번 더 묻고도 틀리면 판은 실패(까닭)
+    # 확인: 한 번 더 묻고도 틀리면 버전은 실패(까닭)
     version = flow["versions"][0]
     assert version["status"] == "failed"
     assert "정해진 모양" in version["error"]
@@ -244,7 +244,7 @@ async def test_requests_are_refused_while_building_or_when_nothing_is_asked(clie
     assert busy.status_code == status.HTTP_409_CONFLICT
     assert missing.status_code == status.HTTP_404_NOT_FOUND
 
-    # 실행 · 확인: 다 짠 뒤(묻는 중)에는 고치기를 받고, 고친 판이 짜는 중이면 답하기도 409
+    # 실행 · 확인: 다 짠 뒤(묻는 중)에는 고치기를 받고, 고친 버전이 짜는 중이면 답하기도 409
     await _run_latest(db_session, created.json(), llm_transport=fake_llm(model_id))
     changed = await client.post(
         f"{API}/flows/{flow_id}/change", json={"text": "AS는 늘 사람이 보게 해 줘"}
@@ -263,7 +263,7 @@ async def test_candidates_list_versions_the_llm_can_pick(client, db_session):
     # 실행
     response = await client.get(f"{API}/candidates")
 
-    # 확인: 파일 · 라벨 이름이 있는 판만, LLM에 보이는 모양 그대로
+    # 확인: 파일 · 라벨 이름이 있는 버전만, LLM에 보이는 모양 그대로
     assert response.status_code == status.HTTP_200_OK
     assert [(item["id"], item["name"], item["loaded"]) for item in response.json()] == [
         (model_id, "고객 문의 #1", False)

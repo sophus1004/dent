@@ -67,7 +67,7 @@ async def test_preview_export_shows_line_counts_and_left_checks(client, db_sessi
         "text": "환불은 언제 되나요",
         "label": 0,
         "label_text": "환불",
-        "split": made.records[0].split,
+        "split": _split_name(made, made.records[0]),
         "source": "original",
         "label_source": "original",
         "group": made.records[0].id,
@@ -124,7 +124,7 @@ async def test_export_writes_jsonl_table_and_labels_with_same_numbers(
         "택배가 아직 안 왔어요",
         "1",
         "배송",
-        made.records[3].split,
+        _split_name(made, made.records[3]),
         "synthetic",
         "original",
         str(made.records[3].id),
@@ -218,3 +218,8 @@ async def test_export_groups_near_duplicates_of_latest_map(client, db_session, m
     first = made.records[0].id
     assert [groups[made.records[index].text] for index in (0, 1, 2)] == [first, first, first]
     assert groups[made.records[3].text] == made.records[3].id
+
+
+def _split_name(made, record) -> str:
+    """테스트 데이터셋의 문장이 든 분할 이름 (conftest: 학습용 'train' · 평가용 'test')."""
+    return "test" if record.split_id == made.splits["eval"] else "train"

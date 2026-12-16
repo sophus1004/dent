@@ -442,3 +442,29 @@ async def test_overview_counts_refusals_as_safety_examples_and_kept_ones_as_conf
     check = next(item for item in overview["checks"] if item["key"] == "safety_examples")
     assert kept.status_code == status.HTTP_200_OK
     assert (check["count"], check["total"], check["kept"], check["grade"]) == (2, 3, 1, "good")
+
+
+async def test_export_excludes_restored_invalid_prompt(client, db_session):
+    d = (await import_file(db_session, jsonl_bytes(messages_rows([CLEAN, MIXED[0]])))).dataset_id
+    endpoint = f"{API}/datasets/{d}"
+    pid = await db_session.scalar(
+        select(Prompt.id).where(Prompt.dataset_id == d).order_by(Prompt.id.desc())
+    )
+
+    async def toggle(action):
+        response = await client.post(
+            endpoint + "/conversations/bulk", json={"ids": [pid], "action": action}
+        )
+        assert response.is_success
+
+    await toggle("trash")
+    payload = {"formats": ["sft_jsonl"]}
+    started = await client.post(endpoint + "/exports", json=payload)
+    [item] = started.json()
+    await toggle("restore")
+    check = await client.post(endpoint + "/exports", json=payload)
+    await run_export_job(await jobs.get_job(db_session, job_id=item["job_id"]))
+    made = await exports_service.get_export(db_session, export_id=item["id"])
+    assert check.status_code == 409
+    assert made.status == "failed"
+    assert not exports_service.file_path(made).exists()

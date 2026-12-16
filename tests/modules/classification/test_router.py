@@ -427,7 +427,7 @@ async def test_list_records_returns_page_with_label_names(client, make_dataset):
     assert (body["total"], body["limit"], body["offset"]) == (2, 1, 0)
     item = body["items"][0]
     assert (item["text"], item["label_name"]) == ("안녕", "인사")
-    assert item["split"] in ("train", "eval")
+    assert item["split_name"] in ("train", "test")
     assert (item["duplicate_count"], item["has_conflict"], item["is_trashed"]) == (1, True, False)
     assert (item["exclude_reason"], item["row_version"], item["extra"]) == (None, 1, {})
 

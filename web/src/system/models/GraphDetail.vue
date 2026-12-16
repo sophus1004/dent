@@ -1,20 +1,19 @@
 <!--
   그래프 화면의 오른쪽 자세히: 고른 줄 하나.
-    판         머리(이름 · 쓰는 중 · 가장 좋은) · 길(베이스 모델 → … → 이 판) ·
+    버전         머리(이름 · 가장 좋은) · 길(베이스 모델 → … → 이 버전) ·
                이름: 값(점수 · 지표 · 부모 대비 · 학습 · 메모리 · 한 일 · 데이터(지문) · 설정 · 자식 · 파일) ·
-               판 로드 한 줄(LoadBar) · [이 판에서 이어 학습] [쓰는 모델로] [모델 정보] · 지우기 [파일] [기록 지우기]
-    베이스 모델  이름 · 출처 · 이 나무의 판 · 이어 학습 · 데이터셋
-  판 기록 지우기는 이 화면에만 있다(목록 · 곁 패널은 파일만). 잠김: 학습 중 · 쓰는 판 · 이어 학습한 자식 판이 있는 판.
-  지우기는 확인 창(ModelDeleteDialog)을 거치고 가장 좋은 판은 한 번 더 묻는다. 바꾸면 changed를 알린다(그래프를 다시 읽음).
+               버전 로드 한 줄(LoadBar) · [이 버전에서 이어 학습] [모델 정보] · 지우기 [파일] [기록 지우기]
+    베이스 모델  이름 · 출처 · 이 나무의 버전 · 이어 학습 · 데이터셋
+  버전 기록 지우기는 이 화면에만 있다(목록 · 곁 패널은 파일만). 잠김: 학습 중 · 이어 학습한 자식 버전이 있는 버전.
+  지우기는 확인 창(ModelDeleteDialog)을 거치고 가장 좋은 버전은 한 번 더 묻는다. 바꾸면 changed를 알린다(그래프를 다시 읽음).
 -->
 <script setup lang="ts">
-import { BadgeCheck, ChevronRight, Eraser, FileBox, FileX, GitBranchPlus, GitFork, LoaderCircle, Lock, PanelRightClose, SquareArrowOutUpRight, Trash2 } from '@lucide/vue'
+import { ChevronRight, Eraser, FileBox, FileX, GitBranchPlus, GitFork, Lock, PanelRightClose, SquareArrowOutUpRight, Trash2 } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { deleteVersion, deleteVersionFiles, useVersion } from '@/system/api'
+import { deleteVersion, deleteVersionFiles } from '@/system/api'
 import { dateTimeText, fileSize, fmt } from '@/system/format'
-import { errorMessage } from '@/system/http'
 import {
   ancestorsOf,
   deltaOf,
@@ -27,9 +26,17 @@ import {
 import LoadBar from '@/system/models/LoadBar.vue'
 import ModelDeleteDialog from '@/system/models/ModelDeleteDialog.vue'
 import { scoreText, secondsText, settingsText } from '@/system/models/words'
+import { useModules } from '@/system/module'
 import { pushToast } from '@/system/toasts'
 import type { GraphRootRead } from '@/system/types'
 import { Button } from '@/system/ui/button'
+
+const modules = useModules()
+
+/** 버전 모듈의 학습 항목 이름(문장 · 질의). 모르면 '학습' */
+function itemWord(module: string): string {
+  return modules.find((item) => item.id === module)?.itemName ?? '학습'
+}
 
 const props = defineProps<{
   row: GraphRow
@@ -51,7 +58,6 @@ const DATA_KEY_SHOWN = 7
 // 지우기 단추: 빨강 글자의 테두리 단추
 const DELETE_BUTTON_CLASS = 'text-danger-ink hover:text-danger-ink'
 
-const using = ref(false)
 const deleting = ref<'files' | 'record' | null>(null)
 const deleteOpen = ref(false)
 
@@ -76,21 +82,19 @@ const rootSource = computed(() => props.roots.find((root) => root.name === props
 const lock = computed(() => {
   if (!version.value) return null
   if (props.busy) return '학습 중 · 잠김'
-  if (version.value.is_used) return '쓰는 판 · 잠김 · 다른 판을 쓰는 모델로 두면 풀림'
   return null
 })
-const canUse = computed(() => version.value !== null && version.value.status === 'done' && !version.value.is_used && !props.busy)
 
 const deleteDialog = computed(() => {
   const item = version.value
   if (!item) return { title: '', rows: [], ack: null }
-  const ack = item.is_best ? `가장 좋은 판 · ${scoreText(item.score)}` : null
+  const ack = item.is_best ? `가장 좋은 버전 · ${scoreText(item.score)}` : null
   if (deleting.value === 'record') {
     return {
       title: `${rowName(props.row)} 기록 지우기`,
       rows: [
         { name: '지움', value: ['기록 · 점수 · 예측', item.has_files ? `파일 ${fileSize(item.size_bytes)}` : null].filter(Boolean).join(' · ') },
-        { name: '그래프', value: '끝 판 · 나무에서 빠짐' },
+        { name: '그래프', value: '끝 버전 · 나무에서 빠짐' },
         { name: '번호', value: `#${item.number} 다시 쓰지 않음` },
       ],
       ack,
@@ -105,21 +109,6 @@ const deleteDialog = computed(() => {
     ack,
   }
 })
-
-async function use(): Promise<void> {
-  const item = version.value
-  if (!item || using.value) return
-  using.value = true
-  try {
-    await useVersion(item.dataset_id, item.number)
-    pushToast({ tone: 'done', title: `쓰는 모델 #${item.number}`, detail: item.dataset_name, actions: [] })
-    emit('changed')
-  } catch (failure) {
-    pushToast({ tone: 'fail', title: '쓰는 모델로 두지 못함', detail: errorMessage(failure), actions: [] })
-  } finally {
-    using.value = false
-  }
-}
 
 function ask(kind: 'files' | 'record'): void {
   deleting.value = kind
@@ -150,13 +139,12 @@ async function remove(): Promise<void> {
     <div class="flex shrink-0 items-center gap-2 border-b py-2.5 pr-2 pl-4">
       <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground"><GitFork class="size-4" /></span>
       <b class="min-w-0 truncate text-body font-semibold" :class="{ 'font-mono text-ui': row.kind === 'root' }">{{ rowName(row) }}</b>
-      <span v-if="version?.is_used" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-accent-foreground">쓰는 중</span>
-      <span v-else-if="version?.is_best" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">가장 좋은</span>
+      <span v-if="version?.is_best" class="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">가장 좋은</span>
       <Button variant="quiet" size="icon-sm" class="ml-auto" aria-label="닫기" @click="emit('close')"><PanelRightClose /></Button>
     </div>
 
     <div class="flex-1 overflow-y-auto pb-16">
-      <!-- 길: 베이스 모델 → … → 이 판 -->
+      <!-- 길: 베이스 모델 → … → 이 버전 -->
       <div class="flex flex-wrap items-center gap-x-1 gap-y-0.5 px-4 pt-3 text-meta" data-graph-path>
         <template v-for="(item, index) in chain" :key="item.key">
           <ChevronRight v-if="index > 0" class="size-3 text-subtle-foreground" />
@@ -169,7 +157,7 @@ async function remove(): Promise<void> {
         </template>
       </div>
 
-      <!-- 판 -->
+      <!-- 버전 -->
       <template v-if="version">
         <dl class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-graph-facts>
           <dt class="text-muted-foreground">점수</dt>
@@ -197,7 +185,7 @@ async function remove(): Promise<void> {
           <dt class="text-muted-foreground">데이터</dt>
           <dd class="m-0">
             <b class="font-semibold">{{ version.dataset_name }}</b>
-            <span class="text-muted-foreground"> · 문장 {{ fmt(version.train_count) }}{{ version.data_key ? ` · 지문 ${version.data_key.slice(0, DATA_KEY_SHOWN)}` : '' }}</span>
+            <span class="text-muted-foreground"> · {{ itemWord(version.module) }} {{ fmt(version.train_count) }}{{ version.data_key ? ` · 지문 ${version.data_key.slice(0, DATA_KEY_SHOWN)}` : '' }}</span>
           </dd>
           <dt class="text-muted-foreground">설정</dt>
           <dd class="m-0 font-semibold">{{ settingsText(version.settings) }}</dd>
@@ -233,15 +221,10 @@ async function remove(): Promise<void> {
             :done="version.status === 'done'"
           />
           <!-- 기능 미구현: 사용자와 함께 구현 -->
-          <Button size="sm" data-todo="model-continue" :disabled="!version.has_files"><GitBranchPlus />이 판에서 이어 학습</Button>
-          <div class="grid grid-cols-2 gap-1.5">
-            <Button variant="outline" size="sm" :disabled="!canUse || using" data-action="graph-use" @click="use">
-              <LoaderCircle v-if="using" class="animate-spin" /><BadgeCheck v-else />{{ version.is_used ? '쓰는 중' : '쓰는 모델로' }}
-            </Button>
-            <Button variant="outline" size="sm" as-child>
-              <RouterLink :to="{ path: '/models', query: { model: `trained:${version.dataset_id}` } }"><SquareArrowOutUpRight />모델 정보</RouterLink>
-            </Button>
-          </div>
+          <Button size="sm" data-todo="model-continue" :disabled="!version.has_files"><GitBranchPlus />이 버전에서 이어 학습</Button>
+          <Button variant="outline" size="sm" as-child>
+            <RouterLink :to="{ path: '/models', query: { model: `trained:${version.dataset_id}` } }"><SquareArrowOutUpRight />모델 정보</RouterLink>
+          </Button>
         </div>
 
         <section class="mx-4 border-t pt-3" data-graph-delete>
@@ -257,7 +240,7 @@ async function remove(): Promise<void> {
               </Button>
             </div>
             <div class="mt-1.5 text-meta text-muted-foreground">
-              {{ children.length > 0 ? `자식 판 ${children.length} · 자식을 먼저 지우면 기록을 지울 수 있음` : '끝 판 · 기록을 지우면 나무에서 빠짐' }}
+              {{ children.length > 0 ? `자식 버전 ${children.length} · 자식을 먼저 지우면 기록을 지울 수 있음` : '끝 버전 · 기록을 지우면 나무에서 빠짐' }}
             </div>
           </template>
         </section>
@@ -267,7 +250,7 @@ async function remove(): Promise<void> {
       <dl v-else class="m-0 grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-ui" data-graph-root>
         <dt class="text-muted-foreground">출처</dt>
         <dd class="m-0 font-semibold">{{ rootSource === 'default' ? '기본' : '허깅페이스' }}</dd>
-        <dt class="text-muted-foreground">판</dt>
+        <dt class="text-muted-foreground">버전</dt>
         <dd class="m-0"><b class="font-semibold">{{ fmt(tree.versions) }}</b><span class="text-muted-foreground"> · 이어 학습 {{ fmt(tree.continued) }} · 데이터셋 {{ fmt(tree.datasets) }}</span></dd>
         <dt class="text-muted-foreground">처음부터</dt>
         <dd class="m-0">

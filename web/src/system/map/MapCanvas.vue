@@ -77,7 +77,7 @@ onMounted(() => {
     deselectOnEscape: false,
     deselectOnDblClick: false,
   }
-  // 끌어서 여러 점 고르기(lasso) · 돌리기를 끈다. 이 판의 타입 정의에는 새 이름(actionKeyMap)이 빠져 있고,
+  // 끌어서 여러 점 고르기(lasso) · 돌리기를 끈다. 이 버전의 타입 정의에는 새 이름(actionKeyMap)이 빠져 있고,
   // 옛 이름(keyMap)은 콘솔 경고를 내서 따로 넣는다.
   Object.assign(options, { actionKeyMap: {} })
   plot = createScatterplot(options)
@@ -134,7 +134,7 @@ async function render(): Promise<void> {
     pointSize: SIZE_BOOST_BY_LEVEL.map((boost) => props.pointSize + boost),
   })
   // 연 점 · 올린 점의 색은 색 수만큼 같은 값을 준다. 하나만 주면 라이브러리가 점 자기 색으로 칠한다.
-  // 이 판의 타입 정의에는 색 하나만 적혀 있지만 라이브러리는 색 목록도 받는다.
+  // 이 버전의 타입 정의에는 색 하나만 적혀 있지만 라이브러리는 색 목록도 받는다.
   const stateColors = {
     pointColorActive: props.colors.map(() => props.activeColor),
     pointColorHover: props.colors.map(() => props.hoverColor),

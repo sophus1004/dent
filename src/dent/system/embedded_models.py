@@ -13,8 +13,8 @@ LLM은 내장하지 않는다.
   다음에 로드할 때는 크기와 시각만 본다(2GB를 매번 다시 재지 않게). 남의 폴더에는 아무것도 쓰지 않는다.
 - 내려받기(download_files): 파일마다 .part에 받으며 sha256을 재고, 맞으면 제자리로 옮긴다. 진행은 on_progress로 알린다.
 - 상태(read_server): 모델 서버의 /health를 읽어 확인하는 중 · 불러오는 중 · 준비됨 · 실패를 돌려준다.
-- 패키지: torch · torchvision · transformers는 쓸 때만 설치한다. 받기 작업이 uv의 --torch-backend auto로 이 PC에 맞는 판
-  (NVIDIA CUDA · AMD ROCm · Apple · CPU)을 고정한 버전(MODEL_PACKAGES)으로 설치한다. 깔린 판이 고정한 판과 다르면 없는 것으로 본다.
+- 패키지: torch · torchvision · transformers는 쓸 때만 설치한다. 받기 작업이 uv의 --torch-backend auto로 이 PC에 맞는 버전
+  (NVIDIA CUDA · AMD ROCm · Apple · CPU)을 고정한 버전(MODEL_PACKAGES)으로 설치한다. 깔린 버전이 고정한 버전과 다르면 없는 것으로 본다.
 """
 
 import hashlib
@@ -641,19 +641,19 @@ def embedded_connection(settings: Settings, role: ConnectionRole) -> Connection 
 
 
 def missing_packages(models: list[EmbeddedModel]) -> list[str]:
-    """모델 서버에 필요한데 없거나 고정한 판과 다른 패키지 이름 (여러 모델이 겹치면 한 번만)."""
+    """모델 서버에 필요한데 없거나 고정한 버전과 다른 패키지 이름 (여러 모델이 겹치면 한 번만)."""
     return missing_package_names(name for model in models for name in model.packages)
 
 
 def missing_package_names(names: Iterable[str]) -> list[str]:
-    """이름의 패키지 가운데 없거나 고정한 판과 다른 것 (겹치면 한 번만, 학습 프로세스도 쓴다)."""
+    """이름의 패키지 가운데 없거나 고정한 버전과 다른 것 (겹치면 한 번만, 학습 프로세스도 쓴다)."""
     # 실행 중에 설치하므로, 이 프로세스가 기억한 폴더 목록을 믿지 않는다.
     importlib.invalidate_caches()
     return [name for name in dict.fromkeys(names) if not _has_package(name)]
 
 
 def _pinned_versions() -> dict[str, str]:
-    """MODEL_PACKAGES의 패키지 이름 → 고정한 판. 예: {'torch': '2.14.0'}"""
+    """MODEL_PACKAGES의 패키지 이름 → 고정한 버전. 예: {'torch': '2.14.0'}"""
     pinned: dict[str, str] = {}
     for spec in MODEL_PACKAGES:
         name, _, version = spec.partition("==")
@@ -662,7 +662,7 @@ def _pinned_versions() -> dict[str, str]:
 
 
 def _has_package(name: str) -> bool:
-    """패키지가 있고, 고정한 판이 있으면 그 판인지. GPU판의 붙임(+cu128 · +cpu)은 보지 않는다."""
+    """패키지가 있고, 고정한 버전이 있으면 그 버전인지. GPU판의 붙임(+cu128 · +cpu)은 보지 않는다."""
     if importlib.util.find_spec(name) is None:
         return False
     pinned = _pinned_versions().get(name)
@@ -695,7 +695,7 @@ def export_command(uv: str, output: Path) -> list[str]:
 
 
 def install_command(uv: str, python: str, constraints: Path) -> list[str]:
-    """모델 패키지를 이 PC에 맞는 판(--torch-backend auto: CUDA · ROCm · Apple · CPU)으로 설치하는 명령."""
+    """모델 패키지를 이 PC에 맞는 버전(--torch-backend auto: CUDA · ROCm · Apple · CPU)으로 설치하는 명령."""
     return [
         uv,
         "pip",
@@ -711,7 +711,7 @@ def install_command(uv: str, python: str, constraints: Path) -> list[str]:
 
 
 def install_packages(*, should_stop: Callable[[], bool]) -> None:
-    """모델 패키지를 이 PC에 맞는 판으로 설치한다. DENT의 패키지 버전은 잠금 파일대로 둔다.
+    """모델 패키지를 이 PC에 맞는 버전으로 설치한다. DENT의 패키지 버전은 잠금 파일대로 둔다.
 
     안 되면 ExternalServiceError, 멈추라고 하면 DownloadStopped.
     """

@@ -19,9 +19,14 @@ from dent.modules.classification.models import (
 from dent.system.models import DATASET_NAME_MAX_LENGTH, MODEL_NAME_MAX_LENGTH
 from dent.system.schemas import (
     DESCRIPTION_MAX_LENGTH,
+    MAX_TRAINING_SPLITS,
     BaseModelRead,
+    DeviceFitRead,
     HelperRunRead,
     SourceCreate,
+    SplitRoleText,
+    TrainingProgressRead,
+    TrainingSplitRead,
 )
 from dent.system.training import (
     BATCH_RANGE,
@@ -50,11 +55,8 @@ RecordStatusFilter = Literal["active", "included", "excluded", "trash"]
 # · 분할 누수(학습 · 평가 양쪽에 걸친 묶음)
 ProblemFilter = Literal["duplicate", "conflict", "short", "near_duplicate", "suspect", "split_leak"]
 
-# 학습 · 평가 분할
-SplitName = Literal["train", "eval"]
-
-# 여러 문장에 한 번에 하는 일 (to_train · to_eval은 묶음째 옮긴다)
-BulkAction = Literal["exclude", "include", "trash", "restore", "set_label", "to_train", "to_eval"]
+# 여러 문장에 한 번에 하는 일 (move_split은 묶음째 다른 분할로 옮긴다)
+BulkAction = Literal["exclude", "include", "trash", "restore", "set_label", "move_split"]
 
 # 진단 등급: 좋음 · 살펴볼 것 · 고칠 것
 Grade = Literal["good", "warn", "bad"]
@@ -147,6 +149,9 @@ class DatasetSummaryRead(BaseModel):
 
     # 라벨 수
     label_count: int
+
+    # 분할 수
+    split_count: int
 
     # 이 데이터셋으로 가져오는 중인지 (가져오기가 대기 중이거나 실행 중)
     importing: bool
@@ -276,6 +281,9 @@ class RecordBulkUpdate(BaseModel):
     # set_label일 때 붙일 라벨 번호
     label_id: int | None = None
 
+    # move_split일 때 받을 분할 번호
+    split_id: int | None = None
+
 
 class ChangedRead(BaseModel):
     """여러 줄을 바꾼 결과."""
@@ -305,8 +313,9 @@ class RecordRead(BaseModel):
     # 학습에서 뺀 이유: manual · duplicate. null이면 학습에 쓴다.
     exclude_reason: ExcludeReason | None
 
-    # 학습 · 평가 분할
-    split: SplitName
+    # 분할 번호 · 이름 (비면 분할 없음)
+    split_id: int | None
+    split_name: str | None
 
     # 휴지통에 있는지
     is_trashed: bool
@@ -450,30 +459,19 @@ class ShortRead(BaseModel):
     grade: Grade
 
 
-class SplitRead(BaseModel):
-    """학습 · 평가 분할: 쪽마다 문장 수 · 평가셋 몫 · 누수(한 묶음이 양쪽에 걸침)."""
+class SplitSummaryRead(BaseModel):
+    """진단의 분할 줄: 분할 수 · 분할 없음 · 누수(한 묶음이 분할 둘 이상에 걸침)."""
 
-    # 쪽마다 문장 수 (휴지통 밖)
-    train: int
-    eval: int
+    # 분할 수 · 분할 없는 문장 수 (휴지통 밖)
+    splits: int
+    unassigned: int
 
-    # 평가셋 몫(%) 설정과 고를 수 있는 값
-    share: int
-    share_choices: list[int]
-
-    # 학습 · 평가 양쪽에 걸친 묶음(같은 글 · 근접 중복) 수와 그 문장 수
+    # 분할 둘 이상에 걸친 묶음(같은 글 · 근접 중복) 수와 그 문장 수
     leak_groups: int
     leak_records: int
 
-    # 등급: 누수가 있거나 평가셋이 비면 warn
+    # 등급: 누수가 있으면 warn
     grade: Grade
-
-
-class SplitResplit(BaseModel):
-    """다시 나누기 입력: 평가셋 몫(%)."""
-
-    # 평가셋 몫 (10 · 15 · 20)
-    share: int = Field(ge=1, le=50)
 
 
 class HistogramBinRead(BaseModel):
@@ -656,7 +654,7 @@ class OverviewRead(BaseModel):
     short: ShortRead
 
     # 학습 · 평가 분할과 누수
-    split: SplitRead
+    split: SplitSummaryRead
 
     # 문장 길이 분포
     length_histogram: list[HistogramBinRead]
@@ -1077,11 +1075,14 @@ class ExportPreviewRead(BaseModel):
 
 # ---------- 학습 (학습 모드) ----------
 
-# 학습 방식: 한 번 학습 · 자동 개선
+# 학습 방식: 한 번 학습 · 되풀이 학습
 TrainingMode = Literal["once", "auto"]
 
 # 모델이 틀린 문장의 칸: 데이터 탓 · 모델 탓 · 애매
 ModelBucketName = Literal["data", "model", "unsure"]
+
+# 버전의 예측 줄 거르기(평가 결과 탭): 모두 · 맞힌 것 · 틀린 것
+RowResultName = Literal["all", "correct", "wrong"]
 
 # 장치 글자의 최대 길이 (cuda:0 · mps · cpu)
 DEVICE_MAX_LENGTH = 16
@@ -1104,9 +1105,12 @@ class TrainingSettingsInput(BaseModel):
 
 
 class TrainingPlanQuery(TrainingSettingsInput):
-    """다시 잴 계획의 쿼리: 직접 정한 설정 칸과 고른 베이스 모델(없으면 기본 베이스 모델)."""
+    """다시 잴 계획의 쿼리: 직접 정한 설정 칸 · 고른 베이스 모델(없으면 기본 베이스 모델) · 분할마다 자리."""
 
     base: str | None = Field(default=None, min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
+
+    # 분할마다 이번 학습의 자리 '분할 번호:자리'(0은 분할 없는 문장, 자리 train · eval · none). 없으면 분할 이름으로 짐작
+    splits: list[SplitRoleText] | None = Field(default=None, max_length=MAX_TRAINING_SPLITS)
 
 
 class TrainingCreate(BaseModel):
@@ -1117,46 +1121,27 @@ class TrainingCreate(BaseModel):
     # 학습할 장치 (PyTorch 장치 글자): cuda:0 · mps · cpu
     device: str = Field(min_length=1, max_length=DEVICE_MAX_LENGTH)
 
-    # 방식: 한 번 학습 · 자동 개선
+    # 방식: 한 번 학습 · 되풀이 학습
     mode: TrainingMode = "auto"
 
-    # 시간 상한(분, 1분 ~ 24시간). 0은 나아지지 않을 때까지(최대 판 수에서 멈춘다)
+    # 시간 상한(분, 1분 ~ 24시간). 0은 나아지지 않을 때까지(최대 버전 수에서 멈춘다)
     minutes: int = Field(default=30, ge=0, le=TRAINING_MINUTES_RANGE[1])
 
-    # 직접 정한 설정. 없으면(null) 학습 도우미가 모두 정한다. 자동 개선은 모든 판이 이 설정이다.
+    # 직접 정한 설정. 없으면(null) 학습 도우미가 모두 정한다. 되풀이 학습은 모든 버전이 이 설정이다.
     settings: TrainingSettingsInput | None = None
 
     # 베이스 모델 이름(허깅페이스 저장소). 없으면(null) 기본 베이스 모델(kcbert-large)
     base: str | None = Field(default=None, min_length=3, max_length=MODEL_NAME_MAX_LENGTH)
 
-    # 학습이 끝날 때 모델 파일을 남길 판 수(쓰는 판 · 점수 높은 판부터). 없으면(null) 지난번 값, 범위 밖이면 422
+    # 학습이 끝날 때 체크포인트를 남길 버전 수(점수 높은 버전부터). 없으면(null) 이 데이터셋에 정한 수 · 지난번 값, 범위 밖이면 422
     keep_files: int | None = None
 
-
-class DeviceFitRead(BaseModel):
-    """학습에 쓸 수 있는 장치 하나와 맞음."""
-
-    # 장치 글자 · 보이는 이름 · 자세한 이름
-    key: str
-    label: str
-    name: str
-
-    # 맞음: fits(들어감) · tight(빠듯) · no(안 들어감) · slow(CPU라 느림)
-    fit: Literal["fits", "tight", "no", "slow"]
-
-    # 필요한 메모리 · 여유 메모리(바이트). 모르면 null
-    need_bytes: int
-    free_bytes: int | None
-
-    # 모델 하나 학습의 어림(초)
-    seconds: int
-
-    # 학습 도우미가 고른 장치인지
-    recommended: bool
+    # 분할마다 자리 '분할 번호:자리'(0은 분할 없는 문장). 없으면(null) 분할 이름으로 짐작. 적지 않은 분할은 쓰지 않는다
+    splits: list[SplitRoleText] | None = Field(default=None, max_length=MAX_TRAINING_SPLITS)
 
 
 class TrainingSettingsRead(BaseModel):
-    """한 판을 학습하는 설정."""
+    """한 버전을 학습하는 설정."""
 
     # 학습하는 층 수(늘 전체) · 학습률 · 최대 에폭 · 배치 크기 · 최대 토큰 길이 · 폴드 수
     unfreeze: int
@@ -1191,11 +1176,14 @@ class TrainingPlanRead(BaseModel):
     # 장치마다 학습 도우미의 설정 (배치가 장치 종류에 따라 다르다)
     device_auto: dict[str, TrainingSettingsRead]
 
-    # 설정 찾기(학습률)에 드는 시간이 판 하나 어림의 몇 배인지. 학습률을 직접 정했으면 null(찾지 않음)
+    # 설정 찾기(학습률)에 드는 시간이 버전 하나 어림의 몇 배인지. 학습률을 직접 정했으면 null(찾지 않음)
     search_share: float | None
 
     # 분할 누수: 학습 · 평가 양쪽에 걸친 묶음 수 (데이터 쪽에서 맞춘다)
     split_leaks: int
+
+    # 분할마다 이번 학습의 자리(학습 · 평가 · 안 씀)와 학습에 쓸 수 있는 문장 수
+    splits: list[TrainingSplitRead]
 
     # 학습에 쓰는 문장 가운데 가장 긴 토큰 수(특수 토큰 포함)와 잰 방법(tokenizer · chars). 최대 길이는 이보다 조금 크게
     longest_tokens: int
@@ -1205,7 +1193,7 @@ class TrainingPlanRead(BaseModel):
     choices: dict[str, list[float]]
     ranges: dict[str, list[float]]
 
-    # 자동 개선의 시간 상한(분)으로 적을 수 있는 범위 · 최대 판 수(시간이 남아도 여기서 멈춘다)
+    # 되풀이 학습의 시간 상한(분)으로 적을 수 있는 범위 · 최대 버전 수(시간이 남아도 여기서 멈춘다)
     minutes_range: list[int]
     max_models: int
 
@@ -1215,17 +1203,17 @@ class TrainingPlanRead(BaseModel):
     # 시작할 수 없는 까닭. 시작할 수 있으면 null
     blocked: str | None
 
-    # 학습이 끝날 때 모델 파일을 남길 판 수(지난번 값, 처음이면 기본) · 적을 수 있는 범위
+    # 학습이 끝날 때 모델 파일을 남길 버전 수(지난번 값, 처음이면 기본) · 적을 수 있는 범위
     keep_files: int
     keep_files_range: list[int]
 
 
 class TrainedModelRead(BaseModel):
-    """학습한 모델 판 하나 (모델 목록 · 머리)."""
+    """학습한 모델 버전 하나 (모델 목록 · 머리)."""
 
     model_config = ConfigDict(from_attributes=True)
 
-    # 데이터셋 안의 판 번호 (#1, #2 …)
+    # 데이터셋 안의 버전 번호 (#1, #2 …)
     number: int
 
     # 상태: queued · running · done · failed · stopped
@@ -1237,25 +1225,22 @@ class TrainedModelRead(BaseModel):
     # 학습 도우미의 결정: 유지(true) · 데이터 되돌림(false) · 아직(null)
     kept: bool | None
 
-    # 쓰는 모델인지
-    is_used: bool
-
     # 바탕 모델 · 장치 · 설정
     base_model: str
     device: str
     settings: dict[str, Any]
 
-    # 잰 것: 정확도 · 매크로 F1 · 라벨별 · 헷갈린 쌍 · 모자람 · 곡선 · 틀린 것 수 · 학습 전 기준 · 새로 맞힘/틀림
+    # 잰 것: 정확도 · 매크로 F1 · 라벨별 · 헷갈린 쌍 · 모자람 · 곡선 · 틀린 것 수 · 새로 맞힘/틀림
     metrics: dict[str, Any]
 
-    # 이 판 뒤에 데이터 도우미가 고친 것 (라벨 바꾸기 수 · 되돌린 수 …)
+    # 이 버전 뒤에 데이터 도우미가 고친 것 (라벨 바꾸기 수 · 되돌린 수 …)
     fixes: dict[str, Any]
 
     # 학습에 쓴 문장 수 · 잠근 평가셋 문장 수
     train_count: int
     eval_count: int
 
-    # 모델 파일이 남아 있는지 (쓰는 모델 · 가장 좋은 판만 남긴다)
+    # 체크포인트가 남아 있는지 (남길 수만큼 점수 높은 버전부터 남긴다)
     has_files: bool
 
     # 실패 까닭
@@ -1267,29 +1252,10 @@ class TrainedModelRead(BaseModel):
     finished_at: datetime | None
 
 
-class TrainingProgressRead(BaseModel):
-    """도는 학습의 작업 진행."""
-
-    # 작업 상태 · 단계 이름(예: '학습 #3') · 단계 시작 시각
-    status: str
-    phase: str | None
-    phase_started_at: str | None
-
-    # 진행: 한 걸음 · 전체 걸음
-    done: int | None
-    total: int | None
-
-    # 시작할 때 고른 것 (장치 · 방식 · 시간)
-    params: dict[str, Any]
-
-    # 작업이 시작한 시각
-    started_at: str | None
-
-
 class StaleRead(BaseModel):
-    """쓰는 모델을 학습한 뒤 바뀐 학습 문장 수 (데이터 모드의 '다시 학습 권함')."""
+    """가장 좋은 버전을 학습한 뒤 바뀐 학습 문장 수 (데이터 모드의 '다시 학습 권함')."""
 
-    # 판 번호
+    # 버전 번호
     number: int
 
     # 그 뒤 바뀐 문장 수 · 휴지통 밖 전체
@@ -1298,25 +1264,24 @@ class StaleRead(BaseModel):
 
 
 class TrainingStateRead(BaseModel):
-    """학습 모드의 상태: 계획 · 모델 판 · 도는 학습 · 쓰는 모델 뒤 바뀐 것."""
+    """학습 모드의 상태: 계획 · 모델 버전 · 도는 학습 · 가장 좋은 버전 뒤 바뀐 것."""
 
     plan: TrainingPlanRead
     models: list[TrainedModelRead]
 
-    # 쓰는 모델 · 가장 좋은 판 번호. 없으면 null
-    used: int | None
+    # 가장 좋은 버전 번호(데이터셋의 대표: 진단 · 거르기 · 머리 점수). 없으면 null
     best: int | None
 
     # 마지막 학습 도우미 실행과 (도는 중이면) 작업 진행
     run: HelperRunRead | None
     progress: TrainingProgressRead | None
 
-    # 쓰는 모델 뒤 바뀐 것. 판이 없으면 null
+    # 가장 좋은 버전 뒤 바뀐 것. 버전이 없으면 null
     stale: StaleRead | None
 
 
 class ModelRowRead(BaseModel):
-    """판이 예측한 문장 하나 (틀린 것 · 평가셋 탭)."""
+    """버전이 예측한 문장 하나 (틀린 것 · 평가셋 탭)."""
 
     record_id: int
     text: str
@@ -1339,38 +1304,42 @@ class ModelRowRead(BaseModel):
 
 
 class ModelRowPageRead(BaseModel):
-    """판의 예측 한 쪽."""
+    """버전의 예측 한 쪽."""
 
     items: list[ModelRowRead]
     total: int
     limit: int
     offset: int
 
+    # 고른 예측(평가셋 · 교차 검증) 가운데 맞힌 수 · 틀린 수(칸 · 맞음 거르기와 상관없이)
+    correct_count: int
+    wrong_count: int
+
 
 class CompareItemRead(BaseModel):
-    """두 판이 갈렸거나 함께 틀린 평가셋 문장 하나."""
+    """두 버전이 갈렸거나 함께 틀린 평가셋 문장 하나."""
 
     model_config = ConfigDict(from_attributes=True)
 
     record_id: int
     text: str
 
-    # 학습할 때의 라벨 · 앞 판이 고른 라벨 · 뒤 판이 고른 라벨
+    # 학습할 때의 라벨 · 앞 버전이 고른 라벨 · 뒤 버전이 고른 라벨
     label: str | None
     a_label: str | None
     b_label: str | None
 
 
 class ModelCompareRead(BaseModel):
-    """두 판 견주기(모델 화면): 평가셋 네 칸 · 엇갈린 문장의 부호 검정 · 칸마다 문장."""
+    """두 버전 견주기(모델 화면): 평가셋 네 칸 · 엇갈린 문장의 부호 검정 · 칸마다 문장."""
 
     model_config = ConfigDict(from_attributes=True)
 
-    # 앞 판 · 뒤 판 번호
+    # 앞 버전 · 뒤 버전 번호
     a: int
     b: int
 
-    # 두 판이 함께 예측한 평가셋 문장 수와 네 칸(둘 다 맞음 · 앞 판만 · 뒤 판만 · 둘 다 틀림)
+    # 두 버전이 함께 예측한 평가셋 문장 수와 네 칸(둘 다 맞음 · 앞 버전만 · 뒤 버전만 · 둘 다 틀림)
     eval_count: int
     both_right: int
     a_only: int
@@ -1389,13 +1358,13 @@ class ModelCompareRead(BaseModel):
 
 
 class ModelAgreementRead(BaseModel):
-    """기준 판(예: 1위)과 견준 판 하나(리더보드의 권함)."""
+    """기준 버전(예: 1위)과 견준 버전 하나(리더보드의 권함)."""
 
     model_config = ConfigDict(from_attributes=True)
 
     number: int
 
-    # 이 판만 맞힘 · 기준 판만 맞힘 · 둘 다 틀림
+    # 이 버전만 맞힘 · 기준 버전만 맞힘 · 둘 다 틀림
     won: int
     lost: int
     both_wrong: int
@@ -1405,12 +1374,12 @@ class ModelAgreementRead(BaseModel):
     same: bool
 
 
-# 문장으로 보기의 거르기: 틀린 판 있음 · 라벨 의심 · 애매 · 갈림 · 흔들림 · 모두 맞음
+# 문장으로 보기의 거르기: 틀린 버전 있음 · 라벨 의심 · 애매 · 갈림 · 흔들림 · 모두 맞음
 ModelItemFilter = Literal["wrong", "suspect", "mixed", "split", "shaky", "all_right"]
 
 
 class ModelItemRead(BaseModel):
-    """문장 하나와 판마다 고른 라벨(문장으로 보기)."""
+    """문장 하나와 버전마다 고른 라벨(문장으로 보기)."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -1421,11 +1390,11 @@ class ModelItemRead(BaseModel):
     label: str | None
     current_label: str | None
 
-    # 칸(all_right · split · suspect · mixed) · 같은 설정의 판끼리 맞힘이 갈렸는지
+    # 칸(all_right · split · suspect · mixed) · 같은 설정의 버전끼리 맞힘이 갈렸는지
     kind: str
     shaky: bool
 
-    # 판마다(요청한 차례) 고른 라벨 · 그 확률
+    # 버전마다(요청한 차례) 고른 라벨 · 그 확률
     picks: list[str | None]
     probs: list[float]
 
@@ -1438,13 +1407,13 @@ class LabelOptionRead(BaseModel):
 
 
 class ModelItemsRead(BaseModel):
-    """판 N개의 문장들(문장으로 보기)."""
+    """버전 N개의 문장들(문장으로 보기)."""
 
-    # 판 번호들(칸 차례) · 평가셋인지
+    # 버전 번호들(칸 차례) · 평가셋인지
     numbers: list[int]
     eval: bool
 
-    # 모든 판이 예측한 문장 수 · 칸마다 수(all_right · split · suspect · mixed · shaky)
+    # 모든 버전이 예측한 문장 수 · 칸마다 수(all_right · split · suspect · mixed · shaky)
     total: int
     counts: dict[str, int]
 
@@ -1456,8 +1425,22 @@ class ModelItemsRead(BaseModel):
     labels: list[LabelOptionRead]
 
 
+class ConfusionCellRead(BaseModel):
+    """평가셋 혼동 표의 칸 하나."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # 정답 라벨 · 예측 라벨 · 문장 수
+    label: str
+    predicted: str
+    count: int
+
+
 class TrainedModelDetailRead(TrainedModelRead):
-    """판 하나 자세히: 칸마다 확신이 큰 보기 몇 개를 더한다."""
+    """버전 하나 자세히: 칸마다 확신이 큰 보기 몇 개와 평가셋 혼동 표를 더한다."""
 
     # 칸(data · model · unsure)마다 보기
     samples: dict[str, list[ModelRowRead]]
+
+    # 평가셋 혼동 표(정답 × 예측, 빈 칸은 뺌)
+    confusion: list[ConfusionCellRead]

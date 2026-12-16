@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from dent.modules.retrieval import lengths, repeats
 from dent.modules.retrieval import service as retrieval_service
@@ -34,7 +35,7 @@ from dent.modules.retrieval.models import (
     SuggestionDecision,
     SuggestionKind,
 )
-from dent.modules.retrieval.service import DOCUMENT_ACTIVE, QUERY_ACTIVE
+from dent.modules.retrieval.service import DOCUMENT_ACTIVE, QUERY_ACTIVE, QUERY_INCLUDED
 from dent.modules.retrieval.text_rules import (
     HEADER_SEPARATOR,
     SECTION_RESERVE_TOKENS,
@@ -46,11 +47,8 @@ from dent.modules.retrieval.text_rules import (
     lexical_overlap,
 )
 from dent.system import datasets as datasets_service
-from dent.system.exceptions import InvalidInputError, NotFoundError
+from dent.system.exceptions import ConflictError, InvalidInputError, NotFoundError
 from dent.system.text import make_text_hash
-
-# 한 번에 읽고 고치는 문서 수
-EDIT_CHUNK = 2_000
 
 # 나눌 청크 수를 어림할 때 실제 규칙으로 나눠 보는 긴 문서의 최대 수 (나머지는 그 평균으로 센다).
 # 구획(번호 단위)으로 나뉘는 문서는 길이만으로 세면 크게 틀린다(규정 22문서: 길이로 56 · 실제 519).
@@ -238,20 +236,37 @@ async def split_sample(
     )
 
 
-async def split_document(
+@dataclass(frozen=True)
+class DocumentSplit:
+    """미리 보기와 저장에 같은 분할 규칙 및 판정 배치를 사용한다."""
+
+    document: Document
+    chunks: list[Chunk]
+    limit: int
+    overlap: int
+    tokenizer: str | None
+    assignments: list[tuple[Judgment, int]]
+
+    @property
+    def fingerprint(self) -> str:
+        destinations = sorted((row.query_id, row.grade, index) for row, index in self.assignments)
+        parts = [(piece.tokens, piece.section, piece.text) for piece in self.chunks]
+        return make_text_hash(
+            repr((self.document.row_version, self.limit, self.overlap, parts, destinations))
+        )
+
+
+async def prepare_split(
     db: AsyncSession,
     *,
     document_id: int,
     max_tokens: int | None = None,
-    log: ChangeLog | None = None,
-) -> list[int]:
-    """긴 문서 하나를 청크로 나눈다. 원문은 가리고(replaced_at) 청크 문서를 더한다. 청크 번호들.
-
-    구조 표지(제목 줄 · 번호 단위)가 있으면 구획부터 나누고 청크마다 구획 경로를 머리말로 둔다.
-    판정은 답이 든 청크(질의의 답 근거가 든 청크, 없으면 글자가 가장 많이 겹치는 청크)로 옮긴다.
-    원문의 판정은 그대로 두어 되돌릴 때 쓴다. 없으면 NotFoundError, 나눌 만큼 길지 않으면 InvalidInputError.
-    """
-    document = await db.get(Document, document_id, populate_existing=True)
+    for_update: bool = False,
+) -> DocumentSplit:
+    """실제 구획·길이 설정과 정답 근거에 따라 나눌 조각과 판정 위치를 구한다."""
+    document = await db.get(
+        Document, document_id, populate_existing=True, with_for_update=for_update
+    )
     if document is None:
         raise NotFoundError(DOCUMENT_NOT_FOUND_MESSAGE)
     if document.replaced_at is not None:
@@ -259,12 +274,40 @@ async def split_document(
     settings = await retrieval_service.find_settings(db, dataset_id=document.dataset_id)
     limit = max_tokens or (settings.doc_max_tokens if settings else DEFAULT_DOC_MAX_TOKENS)
     overlap = settings.chunk_overlap if settings else DEFAULT_CHUNK_OVERLAP
-    count = (await lengths.counting(db, dataset_id=document.dataset_id)).count
-    chunks = _chunks_of(document, limit=limit, overlap=overlap, count=count)
+    counting = await lengths.counting(db, dataset_id=document.dataset_id)
+    chunks = _chunks_of(document, limit=limit, overlap=overlap, count=counting.count)
     if document.token_count <= limit or len(chunks) < 2:
         raise InvalidInputError(NOT_LONG_MESSAGE)
+    judgments = (
+        await db.execute(
+            select(Judgment, Query.text, Query.answer)
+            .join(Query, Query.id == Judgment.query_id)
+            .where(Judgment.document_id == document.id)
+        )
+    ).tuples()
+    texts = [piece.text for piece in chunks]
+    assignments = [
+        (judgment, best_chunk(texts, query=query_text, answer=answer))
+        for judgment, query_text, answer in judgments
+    ]
+    return DocumentSplit(document, chunks, limit, overlap, counting.model, assignments)
+
+
+async def split_document(
+    db: AsyncSession,
+    *,
+    document_id: int,
+    max_tokens: int | None = None,
+    log: ChangeLog | None = None,
+    preview_key: str | None = None,
+) -> list[int]:
+    """원문은 가리고 청크 문서를 더한다. 원문의 판정은 되돌릴 때 쓴다."""
+    plan = await prepare_split(db, document_id=document_id, max_tokens=max_tokens, for_update=True)
+    if preview_key is not None and plan.fingerprint != preview_key:
+        raise ConflictError("문서나 나누기 조건이 바뀌었습니다. 미리 보기를 다시 확인해 주세요.")
+    document = plan.document
     pieces = []
-    for index, chunk in enumerate(chunks):
+    for index, chunk in enumerate(plan.chunks):
         piece = Document(
             dataset_id=document.dataset_id,
             import_id=document.import_id,
@@ -273,6 +316,7 @@ async def split_document(
             header=document.header,
             section=chunk.section,
             group_key=document.group_key,
+            attributes=document.attributes,
             text=chunk.text,
             text_hash=make_text_hash(chunk.text),
             input_hash=make_text_hash(chunk.text),
@@ -289,17 +333,8 @@ async def split_document(
         piece.skip_generation = "pick" in piece.marks
     document.replaced_at = datetime.now(UTC)
     document.row_version += 1
-    judgments = (
-        await db.execute(
-            select(Judgment, Query.text, Query.answer)
-            .join(Query, Query.id == Judgment.query_id)
-            .where(Judgment.document_id == document.id)
-        )
-    ).tuples()
-    texts = [piece.text for piece in pieces]
-    for judgment, query_text, answer in judgments:
-        target = pieces[best_chunk(texts, query=query_text, answer=answer)]
-        await _copy_judgment(db, judgment, document_id=target.id, log=None)
+    for judgment, index in plan.assignments:
+        await _copy_judgment(db, judgment, document_id=pieces[index].id, log=None)
     piece_ids = [piece.id for piece in pieces]
     if log is not None:
         log.add(
@@ -394,6 +429,48 @@ async def exclude_queries(
     return len(queries)
 
 
+async def remove_exact_negatives(db: AsyncSession, *, dataset_id: int, log: ChangeLog) -> int:
+    """모델 없는 정리에서는 완전히 같은 학습 글만 허용하고, 사람 판정과 충돌은 건드리지 않는다."""
+    answer = aliased(Judgment)
+    answer_doc = aliased(Document)
+    same_answer = (
+        select(1)
+        .select_from(answer)
+        .join(answer_doc, answer_doc.id == answer.document_id)
+        .where(
+            answer.query_id == Judgment.query_id,
+            answer.grade >= POSITIVE_MIN_GRADE,
+            answer.conflict.is_(False),
+            answer_doc.trashed_at.is_(None),
+            answer_doc.replaced_at.is_(None),
+            answer_doc.input_hash == Document.input_hash,
+            func.coalesce(answer_doc.input_text, answer_doc.text)
+            == func.coalesce(Document.input_text, Document.text),
+        )
+        .exists()
+    )
+    rows = list(
+        await db.scalars(
+            select(Judgment)
+            .join(Document, Document.id == Judgment.document_id)
+            .join(Query, Query.id == Judgment.query_id)
+            .where(
+                Judgment.dataset_id == dataset_id,
+                Judgment.grade == 0,
+                Judgment.conflict.is_(False),
+                Judgment.source != JudgmentSource.HUMAN.value,
+                DOCUMENT_ACTIVE,
+                QUERY_INCLUDED,
+                same_answer,
+            )
+            .with_for_update(of=Judgment)
+        )
+    )
+    for judgment in rows:
+        await remove_judgment(db, judgment, log=log)
+    return len(rows)
+
+
 async def remove_same_negatives(db: AsyncSession, *, dataset_id: int, log: ChangeLog | None) -> int:
     """정답 문서와 같은 중복 묶음(본문이 같거나 근접 중복)인 오답 판정을 뗀다. 뗀 수."""
     roots = await retrieval_service.duplicate_groups(db, dataset_id=dataset_id)
@@ -478,6 +555,7 @@ def judgment_state(judgment: Judgment) -> dict[str, Any]:
     return {
         "grade": judgment.grade,
         "source": judgment.source,
+        "import_id": judgment.import_id,
         "conflict": judgment.conflict,
         "teacher_score": judgment.teacher_score,
         "overlap": judgment.overlap,

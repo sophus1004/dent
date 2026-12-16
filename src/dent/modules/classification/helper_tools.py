@@ -117,12 +117,6 @@ class UndoResult:
 # ---------- 읽기 ----------
 
 
-async def count_problem(db: AsyncSession, *, dataset_id: int, problem: ProblemFilter) -> int:
-    """학습에 쓰는 문장 가운데 그 문제에 든 수 (진단과 같은 규칙)."""
-    condition = records_service.included_problem_condition(problem, dataset_id=dataset_id)
-    return int(await db.scalar(select(func.count()).select_from(Record).where(condition)) or 0)
-
-
 async def problem_groups(
     db: AsyncSession, *, dataset_id: int, problem: ProblemFilter
 ) -> list[TextGroup]:

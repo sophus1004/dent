@@ -435,10 +435,14 @@ const CELL = 'border-b px-2.5 py-1.5 align-middle group-last:border-b-0'
           <span v-if="report.more" class="text-meta text-muted-foreground">+ 고친 검사 {{ report.more }}</span>
         </dd>
       </template>
-      <dt class="text-muted-foreground">바꿈</dt>
-      <dd class="m-0">{{ report.changed || '—' }}</dd>
-      <dt class="text-muted-foreground">비용</dt>
-      <dd class="m-0 tabular-nums">LLM {{ fmt(report.cost.llm) }} · 판정 모델 {{ fmt(report.cost.decision_model) }}</dd>
+      <template v-if="report.changed && report.changed !== '—'">
+        <dt class="text-muted-foreground">바꿈</dt>
+        <dd class="m-0">{{ report.changed }}</dd>
+      </template>
+      <template v-if="report.cost.llm || report.cost.decision_model">
+        <dt class="text-muted-foreground">비용</dt>
+        <dd class="m-0 tabular-nums">LLM {{ fmt(report.cost.llm) }} · 판정 모델 {{ fmt(report.cost.decision_model) }}</dd>
+      </template>
     </dl>
   </div>
 

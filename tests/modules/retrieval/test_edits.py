@@ -53,6 +53,71 @@ async def test_split_document_moves_judgment_to_piece_with_answer(client, db_ses
     assert listing.json()["total"] == response.json()["changed"]
 
 
+async def test_preview_and_split_use_identical_chunks_and_grades(client, db_session):
+    dataset_id, document_id, _ = await _long_dataset(db_session)
+    path = f"{API}/documents/{document_id}/split"
+    preview = (await client.get(f"{path}/preview")).json()
+    assert len(preview["pieces"]) >= 2
+    assert sum(piece["positives"] for piece in preview["pieces"]) == 1
+    assert (await client.get(f"{API}/datasets/{dataset_id}/documents")).json()["total"] == 1
+
+    stale = await client.post(path, params={"preview_key": "expired"})
+    assert stale.status_code == status.HTTP_409_CONFLICT
+    result = await client.post(path, params={"preview_key": preview["preview_key"]})
+    assert result.json()["changed"] == len(preview["pieces"])
+    pieces = list(
+        await db_session.scalars(
+            select(Document)
+            .where(Document.source_document_id == document_id)
+            .order_by(Document.chunk_index)
+        )
+    )
+    for expected, piece in zip(preview["pieces"], pieces, strict=True):
+        assert piece.text.startswith(expected["snippet"])
+        if expected["positives"]:
+            assert "서울" in piece.text
+
+
+async def test_confirm_conflict_preserves_grade_and_undo_restores_review(client, db_session):
+    await import_csv(
+        db_session,
+        header=["query", "doc", "score"],
+        rows=[["강 이름", "한강", "3"], ["강 이름", "한강", "0"], ["강 이름", "바다", "0"]],
+        mapping={"shape": "scored", "query": "query", "document": "doc", "score": "score"},
+    )
+    query_id = await db_session.scalar(select(Query.id))
+    path = f"{API}/queries/{query_id}"
+    first = (await client.get(path)).json()
+    positive, negative = first["ranked"]
+    assert positive["conflict"] and not negative["conflict"]
+    url = f"{path}/judgments/{positive['document']['id']}"
+    response = await client.put(url, json={"grade": positive["grade"]})
+    assert response.json()["grade"] == 3 and not response.json()["conflict"]
+    assert "conflict" not in (await client.get(path)).json()["query"]["marks"]
+    restored = await client.put(url, json={"grade": 3, "restore_conflict": True})
+    assert restored.json()["conflict"]
+    assert "conflict" in (await client.get(path)).json()["query"]["marks"]
+
+
+async def test_conflict_on_hidden_original_is_not_counted_twice(client, db_session):
+    dataset_id, document_id, query_id = await _long_dataset(db_session)
+    judgment = await db_session.get(Judgment, (query_id, document_id))
+    judgment.conflict = True
+    await db_session.commit()
+    await client.post(f"{API}/documents/{document_id}/split")
+    path = f"{API}/queries/{query_id}"
+    [piece] = (await client.get(path)).json()["ranked"]
+    assert piece["conflict"]
+    await client.put(f"{path}/judgments/{piece['document']['id']}", json={"grade": piece["grade"]})
+    assert "conflict" not in (await client.get(path)).json()["query"]["marks"]
+    matches = await client.get(
+        f"{API}/datasets/{dataset_id}/queries", params={"problem": "conflict"}
+    )
+    assert matches.json()["total"] == 0
+    await client.post(f"{API}/documents/{document_id}/unsplit")
+    assert "conflict" in (await client.get(path)).json()["query"]["marks"]
+
+
 async def test_split_document_overlaps_chunks_by_setting(client, db_session):
     # 준비: 번호가 붙은 문장으로 된 긴 문서 하나 · 오버랩 64토큰
     text = "\n".join(f"{index}번째 문장은 휴가 규정의 한 줄이다." for index in range(120))

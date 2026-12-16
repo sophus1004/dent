@@ -13,7 +13,8 @@
 - 쉬운 쌍(청크 글을 거의 베낌)은 버리지 않고, 데이터셋의 쉬운 쌍 비율이 상한(설정)을 넘을 때만 거른다.
 - 중복 묶음(같은 본문 · 근접 중복)은 대표 청크 하나로만 만든다(같은 내용의 질의가 서로 거짓 오답이 되지 않게).
 - 허락을 묻기 전에 청크 TRIAL_DOCUMENTS개로 시험해 통과 수를 보인다(도우미의 허락 카드).
-- train · valid · test는 나누지 않는다. 만든 질의는 출처 synthetic으로 데이터에 더한다(내보낼 때 출처 칸으로 가른다).
+- 만든 질의는 출처 synthetic으로 데이터에 더하고 학습 쪽에 둔다(원본 질의가 없는 데이터셋이면 묶음 · 규칙으로 평가에도 나눈다,
+  splitting.place_new). 내보낼 때 출처 칸으로 가른다.
 LLM · 임베딩 · 판정 모델에는 학습 글(머리말 + 본문)을 보인다. 만든 질의는 출처 synthetic, 정답 판정도 synthetic이다.
 도우미 실행이면 만든 질의와 더한 정답을 변경 기록에 남긴다.
 """
@@ -28,7 +29,7 @@ import numpy as np
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dent.modules.retrieval import edits, judging, problems, semantic
+from dent.modules.retrieval import edits, judging, problems, semantic, splitting
 from dent.modules.retrieval import service as retrieval_service
 from dent.modules.retrieval.models import (
     DEFAULT_EASY_PAIR_CAP,
@@ -190,7 +191,7 @@ class Outcome:
     retried: int = 0
     short: int = 0
 
-    # 두 판 모두 하나도 남기지 못해 '질의 안 만듦'으로 둔 청크 수
+    # 두 번 모두 하나도 남기지 못해 '질의 안 만듦'으로 둔 청크 수
     gave_up: int = 0
 
     def reject(self, reason: str) -> None:
@@ -368,7 +369,7 @@ async def generate(
 ) -> Outcome:
     """청크들로 질의 후보를 만들고 걸러 넣는다. dry_run이면 넣지 않고 결과만 센다(허락 전 시험).
 
-    청크마다 설정의 N개를 남긴다(후보 N × CANDIDATE_FACTOR). 첫 판에서 N개가 모자란 청크만 모자란 만큼
+    청크마다 설정의 N개를 남긴다(후보 N × CANDIDATE_FACTOR). 첫 번에서 N개가 모자란 청크만 모자란 만큼
     한 번 더 만든다(다른 설정 자리로). LLM이 실패하면 ExternalServiceError.
     커밋은 LLM 묶음마다 한다(dry_run이면 하지 않는다).
     """
@@ -472,7 +473,7 @@ async def generate(
     first = [(document, 0, per_chunk) for document in documents]
     is_finished = await run_round(first, reports=True)
     if is_finished:
-        # 모자란 청크만 한 번 더: 첫 판과 다른 설정 자리로 모자란 만큼의 후보를 만든다.
+        # 모자란 청크만 한 번 더: 첫 번과 다른 설정 자리로 모자란 만큼의 후보를 만든다.
         retry = [
             (document, per_chunk * CANDIDATE_FACTOR, per_chunk - kept.get(document.id, 0))
             for document in documents
@@ -482,6 +483,10 @@ async def generate(
         if retry:
             is_finished = await run_round(retry, reports=False)
     outcome.short = sum(1 for document in documents if kept.get(document.id, 0) < per_chunk)
+    if outcome.query_ids and not dry_run:
+        # 만든 질의는 학습이다. 원본 질의가 없는 데이터셋(문서만)이면 묶음 · 규칙으로 평가에도 나눈다.
+        await splitting.place_new(db, dataset_id=dataset_id, query_ids=outcome.query_ids)
+        await db.commit()
     if is_finished and not dry_run:
         _give_up(documents, kept=kept, outcome=outcome, log=log)
         await db.commit()
@@ -495,7 +500,7 @@ def _give_up(
     outcome: Outcome,
     log: edits.ChangeLog | None,
 ) -> None:
-    """두 판 모두 거르기를 하나도 못 넘긴 청크를 '질의 안 만듦'으로 둔다(변경 기록이 있으면 되돌릴 수 있다).
+    """두 번 모두 거르기를 하나도 못 넘긴 청크를 '질의 안 만듦'으로 둔다(변경 기록이 있으면 되돌릴 수 있다).
 
     그대로 두면 질의가 필요한 문서로 남아, 흐름이 질의 만들기에 머물고 실행마다 같은 청크로 다시 만든다.
     """
@@ -532,7 +537,7 @@ def _specs(document: Document, *, count: int, offset: int, question_share: int) 
     """청크의 후보 설정 count개 (자리 offset부터). 해시로 시작을 정하고 자리마다 돌려서, 다시 해도 같다.
 
     자리마다 검색어형 · 질문형을 질문형 몫에 맞게 고르게 섞고(황금비 수열), 질문형은 네 유형을 돌린다.
-    길이 · 난이도도 자리마다 돌린다. 한 번 더 만들 때는 다음 자리부터 받아 첫 판과 다른 설정이 된다.
+    길이 · 난이도도 자리마다 돌린다. 한 번 더 만들 때는 다음 자리부터 받아 첫 번과 다른 설정이 된다.
     """
     digest = int(hashlib.sha256(document.text_hash.encode()).hexdigest()[:8], 16)
     start = digest / 2**32

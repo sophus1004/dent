@@ -1,5 +1,5 @@
 // 데이터 탭의 보기 · 거르기 · 쪽 · 연 줄. 모두 주소 뒤 ?에 둔다
-// (?view=&q=&problem=&source=&use=&status=&page=&open=). 새로고침 · 뒤로 가기에도 같은 화면이 나온다.
+// (?view=&q=&problem=&source=&split=&answer=&use=&status=&page=&open=). 새로고침 · 뒤로 가기에도 같은 화면이 나온다.
 // 기본값(질의 보기, 첫 쪽, 상태 전체)은 주소에 쓰지 않는다.
 import {
   CircleSlash,
@@ -15,6 +15,7 @@ import {
   Ruler,
   ScanSearch,
   ShieldAlert,
+  Split,
   Stamp,
   CirclePlus,
   WrapText,
@@ -23,6 +24,7 @@ import {
 import type { LocationQuery, LocationQueryRaw } from 'vue-router'
 
 import type {
+  AnswerShape,
   DocumentListQuery,
   DocumentProblem,
   DocumentUse,
@@ -32,6 +34,7 @@ import type {
   QuerySource,
   StatusFilter,
 } from '@/modules/retrieval/types'
+import { isSplitFilter } from '@/system/splits/words'
 
 // 한 쪽에 보이는 줄 수
 export const PAGE_SIZE = 50
@@ -69,6 +72,7 @@ export const QUERY_PROBLEMS: QueryProblem[] = [
   'no_negative',
   'same_negative',
   'easy_negative',
+  'split_leak',
 ]
 
 export const DOCUMENT_PROBLEMS: DocumentProblem[] = ['broken', 'repeat', 'long', 'duplicate', 'near', 'pick']
@@ -94,6 +98,16 @@ export const MARKS: Record<string, MarkWords> = {
   repeat: { name: '반복 구간', icon: Stamp, tone: 'warn' },
   long: { name: '긴 문서', icon: WrapText, tone: 'warn' },
   pick: { name: '질의 안 만들 청크', icon: ListFilter, tone: 'warn' },
+  split_leak: { name: '분할 누수', icon: Split, tone: 'warn' },
+}
+
+// 질의의 정답 모양 (진단 분포 '정답 모양'의 칸과 같은 차례 · 이름)
+export const ANSWER_SHAPES: AnswerShape[] = ['single', 'one_origin', 'repeated', 'scattered']
+export const ANSWER_SHAPE_NAMES: Record<AnswerShape, string> = {
+  single: '하나',
+  one_origin: '한 원문',
+  repeated: '같은 글 반복',
+  scattered: '여러 원문',
 }
 
 export const SOURCES: QuerySource[] = ['original', 'synthetic', 'human', 'helper']
@@ -124,6 +138,9 @@ export interface DataFilters {
   // 질의 보기면 QueryProblem, 문서 보기면 DocumentProblem
   problem: string | null
   source: QuerySource | null
+  // 질의의 학습 · 평가 · 정답 모양 (질의 보기만)
+  split: string | null
+  answer: AnswerShape | null
   use: DocumentUse | null
   status: StatusFilter
 }
@@ -141,7 +158,15 @@ export interface OpenItem {
   id: number
 }
 
-export const NO_FILTERS: DataFilters = { q: '', problem: null, source: null, use: null, status: DEFAULT_STATUS }
+export const NO_FILTERS: DataFilters = {
+  q: '',
+  problem: null,
+  source: null,
+  split: null,
+  answer: null,
+  use: null,
+  status: DEFAULT_STATUS,
+}
 
 function one(value: LocationQuery[string]): string | null {
   const first = Array.isArray(value) ? value[0] : value
@@ -154,6 +179,8 @@ export function readDataQuery(query: LocationQuery): DataQuery {
   const status = one(query.status) as StatusFilter | null
   const source = one(query.source) as QuerySource | null
   const use = one(query.use) as DocumentUse | null
+  const split = one(query.split)
+  const answer = one(query.answer) as AnswerShape | null
   const page = Number(one(query.page) ?? 1)
   const resolvedView: DataView = view === 'documents' || view === 'map' ? view : DEFAULT_VIEW
   const problems: string[] =
@@ -164,6 +191,8 @@ export function readDataQuery(query: LocationQuery): DataQuery {
     q: one(query.q) ?? '',
     problem: problem && problems.includes(problem) ? problem : null,
     source: source && SOURCES.includes(source) ? source : null,
+    split: split && isSplitFilter(split) ? split : null,
+    answer: answer && ANSWER_SHAPES.includes(answer) ? answer : null,
     use: use && USES.includes(use) ? use : null,
     status: status && STATUSES.includes(status) ? status : DEFAULT_STATUS,
     page: Number.isInteger(page) && page > 0 ? page : 1,
@@ -186,6 +215,8 @@ export function writeDataQuery(data: DataQuery): LocationQueryRaw {
   if (data.q) query.q = data.q
   if (data.problem) query.problem = data.problem
   if (data.source && data.view !== 'documents') query.source = data.source
+  if (data.split && data.view !== 'documents') query.split = data.split
+  if (data.answer && data.view !== 'documents') query.answer = data.answer
   if (data.use && data.view === 'documents') query.use = data.use
   if (data.status !== DEFAULT_STATUS) query.status = data.status
   if (data.page > 1) query.page = String(data.page)
@@ -198,7 +229,9 @@ export function writeDataQuery(data: DataQuery): LocationQueryRaw {
 
 /** 거르기가 걸려 있는지 (보기 · 쪽 · 연 줄은 빼고). */
 export function hasFilters(data: DataFilters): boolean {
-  return Boolean(data.q || data.problem || data.source || data.use || data.status !== DEFAULT_STATUS)
+  return Boolean(
+    data.q || data.problem || data.source || data.split || data.answer || data.use || data.status !== DEFAULT_STATUS,
+  )
 }
 
 /** 질의 목록 API의 거르기. */
@@ -207,6 +240,8 @@ export function toQueryListQuery(data: DataQuery): QueryListQuery {
     q: data.q || null,
     problem: (data.problem as QueryProblem | null) ?? null,
     source: data.source,
+    split: data.split,
+    answer: data.answer,
     status: data.status,
     limit: PAGE_SIZE,
     offset: (data.page - 1) * PAGE_SIZE,

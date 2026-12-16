@@ -1,12 +1,12 @@
-// 스튜디오가 쓰는 판 목록: DENT에서 학습한 판을 DENT와 같은 API(모델 그래프)에서 읽는다(모델 정보는 DENT와 공유).
-// 다 학습한 판만 고르고, 파일이 있는 판(워크플로우에 쓸 수 있는 판)을 먼저, 그 안에서 점수가 높은 판부터 둔다.
+// 스튜디오가 쓰는 버전 목록: DENT에서 학습한 버전을 DENT와 같은 API(모델 그래프)에서 읽는다(모델 정보는 DENT와 공유).
+// 다 학습한 버전만 고르고, 파일이 있는 버전(워크플로우에 쓸 수 있는 버전)을 먼저, 그 안에서 점수가 높은 버전부터 둔다.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { getGraph } from '@/system/api'
 import { errorMessage, isAbortError } from '@/system/http'
 import type { GraphVersionRead } from '@/system/types'
 
-// 다 학습한 판의 상태
+// 다 학습한 버전의 상태
 const DONE = 'done'
 
 export function useVersions() {
@@ -37,7 +37,7 @@ export function useVersions() {
   onMounted(() => void load())
   onBeforeUnmount(() => controller?.abort())
 
-  // 워크플로우에 쓸 수 있는 판(파일이 있는 판)
+  // 워크플로우에 쓸 수 있는 버전(파일이 있는 버전)
   const usable = computed(() => versions.value?.filter((version) => version.has_files) ?? [])
 
   return { versions, usable, error, reload: load }

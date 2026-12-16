@@ -1,9 +1,9 @@
 <!--
-  리더보드의 [판 | 문장]에서 문장(항목)으로 보기: 같은 데이터로 학습한 판 N개가 항목마다 맞혔는지(k/N).
+  리더보드의 [버전 | 문장]에서 문장(항목)으로 보기: 같은 데이터로 학습한 버전 N개가 항목마다 맞혔는지(k/N).
     위      모두 맞음 · 갈림(흔들림 포함) · 모두 틀림 · 같은 다른 답(라벨 의심) · 모두 틀림 · 제각각(애매)
-    거르기  틀린 판 있음 · 라벨 의심 · 애매 · 갈림 · 흔들림 · 모두 맞음 · [평가셋 | 학습 쪽](학습 쪽은 K-Fold 교차 검증 예측)
-    표      항목 · 정답(그 뒤 고쳤으면 '학습 때 → 지금') · 맞힌 판(칸 = 판, 차례 = 리더보드 순위) · 판들이 고른 답 · 칸
-  틀린 판이 많은 항목부터. 줄을 누르면 pick(오른쪽 패널에서 정답 바꾸기 · 데이터에서 열기). 판마다 예측은 모듈이 준다(tools.items).
+    거르기  틀린 버전 있음 · 라벨 의심 · 애매 · 갈림 · 흔들림 · 모두 맞음 · [평가셋 | 학습 쪽](학습 쪽은 K-Fold 교차 검증 예측)
+    표      항목 · 정답(그 뒤 고쳤으면 '학습 때 → 지금') · 맞힌 버전(칸 = 버전, 차례 = 리더보드 순위) · 버전들이 고른 답 · 칸
+  틀린 버전이 많은 항목부터. 줄을 누르면 pick(오른쪽 패널에서 정답 바꾸기 · 데이터에서 열기). 버전마다 예측은 모듈이 준다(tools.items).
 -->
 <script setup lang="ts">
 import { ChevronDown, ChevronRight } from '@lucide/vue'
@@ -20,7 +20,7 @@ import { Skeleton } from '@/system/ui/skeleton'
 const props = defineProps<{
   tools: ModuleVersionTools
   datasetId: number
-  // 칸이 될 판들(리더보드 순위 차례, 다 학습한 판)
+  // 칸이 될 버전들(리더보드 순위 차례, 다 학습한 버전)
   versions: GraphVersionRead[]
   picked: number | null
   // 바뀌면 처음부터 다시 읽는다(정답을 바꾼 뒤)
@@ -37,11 +37,11 @@ const emit = defineEmits<{
 
 // 한 번에 읽는 항목 수
 const PAGE_SIZE = 50
-// 맞힌 판 칸 하나의 폭: 판이 많으면 좁게
+// 맞힌 버전 칸 하나의 폭: 버전이 많으면 좁게
 const CELL_WIDE = 9
 const CELL_NARROW = 5
 const NARROW_FROM = 20
-// 맞힌 판 칸의 가장 좁은 폭(머리 '맞힌 판 · 순위 순'이 한 줄에 들게)
+// 맞힌 버전 칸의 가장 좁은 폭(머리 '맞힌 버전 · 순위 순'이 한 줄에 들게)
 const STRIP_MIN = 120
 
 const SET_OPTIONS = [
@@ -60,11 +60,14 @@ const cell = computed(() => (props.versions.length > NARROW_FROM ? CELL_NARROW :
 const stripWidth = computed(() => Math.max(STRIP_MIN, props.versions.length * (cell.value + 2) + 44))
 const gridColumns = computed(() => `minmax(0,1fr) 92px ${stripWidth.value}px minmax(0,0.7fr) 64px 14px`)
 
+// 모두 같은 다른 답을 고른 항목의 이름(모듈이 정함, 기본 '라벨 의심') · 학습 쪽 예측이 있는지
+const suspectName = computed(() => props.tools.suspectName ?? '라벨 의심')
+const hasTrainSet = computed(() => props.tools.hasTrainSet !== false)
 const counts = computed(() => data.value?.counts ?? {})
 const wrongCount = computed(() => (data.value ? data.value.total - (counts.value.all_right ?? 0) : 0))
 const filters = computed(() => [
-  { key: 'wrong', label: '틀린 판 있음', count: wrongCount.value },
-  { key: 'suspect', label: '라벨 의심', count: counts.value.suspect ?? 0 },
+  { key: 'wrong', label: '틀린 버전 있음', count: wrongCount.value },
+  { key: 'suspect', label: suspectName.value, count: counts.value.suspect ?? 0 },
   { key: 'mixed', label: '애매', count: counts.value.mixed ?? 0 },
   { key: 'split', label: '갈림', count: counts.value.split ?? 0 },
   { key: 'shaky', label: '흔들림', count: counts.value.shaky ?? 0 },
@@ -97,7 +100,7 @@ function rightCount(item: VersionItemRead): number {
   return item.picks.filter((pick) => pick === item.label).length
 }
 
-// 판들이 고른 답: 많은 것부터 '역사 7 · 사회 3'(정답이 아닌 답은 진하게)
+// 버전들이 고른 답: 많은 것부터 '역사 7 · 사회 3'(정답이 아닌 답은 진하게)
 function chosenParts(item: VersionItemRead): { text: string; strong: boolean }[] {
   const counts = new Map<string, number>()
   for (const pick of item.picks) counts.set(pick ?? '—', (counts.get(pick ?? '—') ?? 0) + 1)
@@ -107,7 +110,7 @@ function chosenParts(item: VersionItemRead): { text: string; strong: boolean }[]
 }
 
 function tagOf(item: VersionItemRead): { text: string; warn: boolean } | null {
-  if (item.kind === 'suspect') return { text: '라벨 의심', warn: true }
+  if (item.kind === 'suspect') return { text: suspectName.value, warn: true }
   if (item.kind === 'mixed') return { text: '애매', warn: false }
   if (item.kind === 'split') return { text: item.shaky ? '흔들림' : '갈림', warn: false }
   return null
@@ -122,17 +125,17 @@ onBeforeUnmount(() => controller?.abort())
     <div class="grid content-start gap-0.5 px-4 py-3">
       <span class="text-meta text-muted-foreground">모두 맞음</span>
       <b class="text-body font-semibold tabular-nums">{{ fmt(counts.all_right ?? 0) }}</b>
-      <span class="text-meta text-muted-foreground">{{ set === 'eval' ? '평가' : '학습 쪽' }} {{ fmt(data.total) }} · 판 {{ fmt(versions.length) }}</span>
+      <span class="text-meta text-muted-foreground">{{ set === 'eval' ? '평가' : '학습 쪽' }} {{ fmt(data.total) }} · 버전 {{ fmt(versions.length) }}</span>
     </div>
     <div class="grid content-start gap-0.5 border-l px-4 py-3">
       <span class="text-meta text-muted-foreground">갈림</span>
       <b class="text-body font-semibold tabular-nums">{{ fmt(counts.split ?? 0) }}</b>
-      <span class="text-meta text-muted-foreground">판마다 다름 · 흔들림 {{ fmt(counts.shaky ?? 0) }}</span>
+      <span class="text-meta text-muted-foreground">버전마다 다름 · 흔들림 {{ fmt(counts.shaky ?? 0) }}</span>
     </div>
     <div class="grid content-start gap-0.5 border-l px-4 py-3">
       <span class="text-meta text-muted-foreground">모두 틀림 · 같은 다른 답</span>
       <b class="text-body font-semibold tabular-nums" :class="{ 'text-warning-ink': (counts.suspect ?? 0) > 0 }">{{ fmt(counts.suspect ?? 0) }}</b>
-      <span class="text-meta text-muted-foreground">라벨 의심</span>
+      <span class="text-meta text-muted-foreground">{{ suspectName }}</span>
     </div>
     <div class="grid content-start gap-0.5 border-l px-4 py-3">
       <span class="text-meta text-muted-foreground">모두 틀림 · 제각각</span>
@@ -153,7 +156,7 @@ onBeforeUnmount(() => controller?.abort())
     >
       {{ filter.label }} {{ data ? fmt(filter.count) : '' }}
     </button>
-    <span class="ml-auto flex items-center gap-2 text-meta text-muted-foreground">
+    <span v-if="hasTrainSet" class="ml-auto flex items-center gap-2 text-meta text-muted-foreground">
       <Segmented v-model="set" :options="SET_OPTIONS" label="평가셋 · 학습 쪽" />
     </span>
   </div>
@@ -164,7 +167,7 @@ onBeforeUnmount(() => controller?.abort())
       class="grid items-center gap-x-3 border-b bg-[color-mix(in_oklab,var(--muted)_60%,var(--card))] px-[18px] text-meta font-semibold text-muted-foreground"
       :style="{ gridTemplateColumns: gridColumns, height: '32px' }"
     >
-      <span>{{ tools.itemName }}</span><span>정답</span><span class="whitespace-nowrap">맞힌 판 · 순위 순</span><span>판들이 고른 답</span><span>칸</span><span />
+      <span>{{ tools.itemName }}</span><span>정답</span><span class="whitespace-nowrap">맞힌 버전 · 순위 순</span><span>버전들이 고른 답</span><span>칸</span><span />
     </div>
     <div v-if="!data && loading" class="space-y-2 p-4"><Skeleton class="h-8 w-full" /><Skeleton class="h-8 w-full" /></div>
     <button
@@ -221,6 +224,6 @@ onBeforeUnmount(() => controller?.abort())
     <span class="inline-flex items-center gap-1.5"><span class="inline-block rounded-[2px]" style="width: 9px; height: 14px; background: var(--border-strong)" />맞음</span>
     <span class="inline-flex items-center gap-1.5"><span class="inline-block rounded-[2px]" style="width: 9px; height: 14px; background: var(--danger)" />틀림</span>
     <span>칸 차례 = 리더보드 순위 · {{ versions.map((version) => `#${version.number}`).join(' ') }}</span>
-    <span>흔들림 = 같은 설정의 판끼리 갈림</span>
+    <span>흔들림 = 같은 설정의 버전끼리 갈림</span>
   </div>
 </template>

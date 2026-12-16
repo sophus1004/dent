@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dent.system import jobs
@@ -106,6 +106,11 @@ def start_export(export: Export) -> None:
     export.error = None
     export.size_bytes = None
     export.finished_at = None
+
+
+async def begin_snapshot(db: AsyncSession) -> None:
+    """진행 표시를 커밋한 직후 호출한다. 품질 검사와 실제 파일 입력이 같은 데이터를 읽는다."""
+    await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
 
 
 async def finish_export(

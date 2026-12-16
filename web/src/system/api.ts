@@ -1,11 +1,10 @@
 // 시스템 API를 부르는 함수: 올린 파일, 허깅페이스 미리 보기, 데이터셋 목록, 가져오기 기록, 작업, 작업 실행기, 내보낸 파일,
-// 외부 모델 연결, 모델 목록, 판 로드 · 언로드 · 예측, 학습 베이스 모델.
+// 외부 모델 연결, 모델 목록, 버전 로드 · 언로드 · 예측, 학습 베이스 모델.
 // 주소 하나에 함수 하나이고, 이름은 백엔드 라우터 함수와 같다. 모두 /api/v1 아래에 있다.
 // 실패하면 http.ts의 ApiError(한국어 문장)를 던진다. 모듈만의 API는 각 모듈의 api.ts에 있다.
 import { request, upload, type UploadOptions } from '@/system/http'
 import type {
   BaseDownloadRead,
-  BaseModelRead,
   RepoPlanRead,
   CleanupPlanRead,
   CleanupResultRead,
@@ -17,7 +16,6 @@ import type {
   ConnectionUpdate,
   EmbeddedRowRead,
   DatasetRead,
-  DatasetUpdate,
   DeviceRead,
   ExportRead,
   FilePreviewRead,
@@ -29,6 +27,8 @@ import type {
   JobPageRead,
   JobQuery,
   JobRead,
+  KeepPlanRead,
+  KeepResultRead,
   GraphRead,
   LoadedListRead,
   LoadedRead,
@@ -77,11 +77,6 @@ export function listDatasets(signal?: AbortSignal): Promise<DatasetRead[]> {
   return request('GET', `${BASE}/datasets`, { signal })
 }
 
-/** 데이터셋 이름·설명을 바꾼다. 같은 모듈에 같은 이름이 있으면 409. */
-export function updateDataset(datasetId: number, data: DatasetUpdate): Promise<DatasetRead> {
-  return request('PATCH', `${BASE}/datasets/${datasetId}`, { body: data })
-}
-
 /** 데이터셋의 가져오기 기록. 최근 것부터. */
 export function listImports(datasetId: number, signal?: AbortSignal): Promise<ImportRead[]> {
   return request('GET', `${BASE}/datasets/${datasetId}/imports`, { signal })
@@ -94,13 +89,7 @@ export function getImport(importId: number, signal?: AbortSignal): Promise<Impor
   return request('GET', `${BASE}/imports/${importId}`, { signal })
 }
 
-/** 작업 하나를 읽는다. 없으면 ApiError(404). */
-/** 학습 베이스 모델들(기본 kcbert-large가 먼저) */
-export function listBaseModels(signal?: AbortSignal): Promise<BaseModelRead[]> {
-  return request('GET', `${BASE}/base-models`, { signal })
-}
-
-/** 받기 전에 허깅페이스 저장소를 살핀다(판 · 모양 · 받을 파일) */
+/** 받기 전에 허깅페이스 저장소를 살핀다(버전 · 모양 · 받을 파일) */
 export function inspectBaseModel(name: string, signal?: AbortSignal): Promise<RepoPlanRead> {
   return request('POST', `${BASE}/base-models/inspect`, { body: { name }, signal })
 }
@@ -130,16 +119,6 @@ export function listJobs(query: JobQuery, signal?: AbortSignal): Promise<JobPage
 // ---------- 작업 실행기 ----------
 
 /** 정한 작업 실행기 수 · 번호마다 상태와 도는 작업 · 도는 작업과 대기 작업 수. */
-/** 학습한 모델 파일의 설정: 데이터셋마다 남길 판 수 */
-export function getModelSettings(signal?: AbortSignal): Promise<ModelSettingsRead> {
-  return request('GET', `${BASE}/models/settings`, { signal })
-}
-
-/** 남길 판 수를 바꾼다(다음에 학습이 끝날 때부터). 범위 밖이면 422 */
-export function updateModelSettings(keepFiles: number): Promise<ModelSettingsRead> {
-  return request('PUT', `${BASE}/models/settings`, { body: { keep_files: keepFiles } })
-}
-
 export function getWorkers(signal?: AbortSignal): Promise<WorkersRead> {
   return request('GET', `${BASE}/workers`, { signal })
 }
@@ -222,9 +201,25 @@ export function getCatalog(signal?: AbortSignal): Promise<ModelCatalogRead> {
   return request('GET', `${BASE}/models`, { signal })
 }
 
-/** 데이터셋 하나의 판 줄(새것부터). 데이터셋이 없으면 404. */
+/** 데이터셋 하나의 버전 줄(새것부터). 데이터셋이 없으면 404. */
 export function getTrainedLine(datasetId: number, signal?: AbortSignal): Promise<TrainedLineRead> {
   return request('GET', `${BASE}/models/trained/${datasetId}`, { signal })
+}
+
+/** 지난번에 정한 남길 체크포인트 수(아직 정하지 않은 데이터셋이 쓴다). */
+export function getModelSettings(signal?: AbortSignal): Promise<ModelSettingsRead> {
+  return request('GET', `${BASE}/models/settings`, { signal })
+}
+
+/** 남길 체크포인트 수를 count(없으면 지금 정한 수)로 두면 남는 버전 · 지우는 버전. 없으면 404, 범위 밖이면 422 */
+export function getKeepPlan(datasetId: number, count?: number, signal?: AbortSignal): Promise<KeepPlanRead> {
+  const query = count === undefined ? '' : `?count=${count}`
+  return request('GET', `${BASE}/models/trained/${datasetId}/keep${query}`, { signal })
+}
+
+/** 남길 체크포인트 수를 바꾸고 수 밖의 체크포인트를 지운다(학습 중이면 끝날 때). 없으면 404, 범위 밖이면 422 */
+export function updateKeepFiles(datasetId: number, keepFiles: number): Promise<KeepResultRead> {
+  return request('PUT', `${BASE}/models/trained/${datasetId}/keep`, { body: { keep_files: keepFiles } })
 }
 
 /** 정리할 수 있는 것(까닭별 묶음)과 지우지 않는 것. */
@@ -237,57 +232,52 @@ export function runCleanup(keys: string[]): Promise<CleanupResultRead> {
   return request('POST', `${BASE}/models/cleanup`, { body: { keys } })
 }
 
-/** 판을 쓰는 모델로 둔다. 학습 중이거나 다 학습하지 않았으면 409. 바뀐 판 줄을 돌려준다. */
-export function useVersion(datasetId: number, number: number): Promise<TrainedLineRead> {
-  return request('POST', `${BASE}/models/trained/${datasetId}/${number}/use`)
-}
-
-/** 모델(데이터셋의 모든 판)의 파일을 지운다(쓰는 판도, 기록 · 점수 · 그래프는 남음). 학습 중 · 로드된 판이 있으면 409. */
+/** 모델(데이터셋의 모든 버전)의 파일을 지운다(가장 좋은 버전도, 기록 · 점수 · 그래프는 남음). 학습 중 · 로드된 버전이 있으면 409. */
 export function deleteModelFiles(datasetId: number): Promise<ModelRemovedRead> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}/files`)
 }
 
-/** 모델(데이터셋의 모든 판)을 기록까지 지운다. 학습 중 · 로드된 판 · 다른 데이터셋의 자식 판이 있으면 409. */
+/** 모델(데이터셋의 모든 버전)을 기록까지 지운다. 학습 중 · 로드된 버전 · 다른 데이터셋의 자식 버전이 있으면 409. */
 export function deleteModel(datasetId: number): Promise<ModelRemovedRead> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}`)
 }
 
-/** 판의 모델 파일만 지운다(기록 · 점수 · 그래프는 남음). 학습 중이거나 쓰는 판이면 409. */
+/** 버전의 모델 파일만 지운다(기록 · 점수 · 그래프는 남음). 학습 중이거나 로드된 버전이면 409. */
 export function deleteVersionFiles(datasetId: number, number: number): Promise<ModelRemovedRead> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}/files`)
 }
 
-/** 판 기록까지 지운다(점수 · 예측 · 파일). 그래프 화면만 쓴다. 학습 중 · 쓰는 판 · 자식 판이 있으면 409. */
+/** 버전 기록까지 지운다(점수 · 예측 · 파일). 그래프 화면만 쓴다. 학습 중 · 로드된 버전 · 자식 버전이 있으면 409. */
 export function deleteVersion(datasetId: number, number: number): Promise<ModelRemovedRead> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}`)
 }
 
-/** 판 그래프: 베이스 모델 · 판(부모 · 데이터셋 · 점수) · 학습 중인 데이터셋. */
+/** 버전 그래프: 베이스 모델 · 버전(부모 · 데이터셋 · 점수) · 학습 중인 데이터셋. */
 export function getGraph(signal?: AbortSignal): Promise<GraphRead> {
   return request('GET', `${BASE}/models/graph`, { signal })
 }
 
-/** 이 PC의 장치(판을 로드할 곳): GPU 다음에 CPU. */
+/** 이 PC의 장치(버전을 로드할 곳): GPU 다음에 CPU. */
 export function getDevices(signal?: AbortSignal): Promise<DeviceRead[]> {
   return request('GET', `${BASE}/models/devices`, { signal })
 }
 
-/** 로드한 판과 지금 단계(띄우는 중 · 불러오는 중 · 로드됨 · 실패 · 멈춤). */
+/** 로드한 버전과 지금 단계(띄우는 중 · 불러오는 중 · 로드됨 · 실패 · 멈춤). */
 export function getLoaded(signal?: AbortSignal): Promise<LoadedListRead> {
   return request('GET', `${BASE}/models/loaded`, { signal })
 }
 
-/** 판을 로드한다(관리 프로세스가 몇 초 안에 띄움). 파일 · 라벨이 없거나 없는 장치면 422, 다른 장치 · 너무 많음 · 학습 중 GPU면 409. */
+/** 버전을 로드한다(관리 프로세스가 몇 초 안에 띄움). 파일 · 라벨이 없거나 없는 장치면 422, 다른 장치 · 너무 많음 · 학습 중 GPU면 409. */
 export function loadVersion(datasetId: number, number: number, device: string): Promise<LoadedRead> {
   return request('POST', `${BASE}/models/trained/${datasetId}/${number}/load`, { body: { device } })
 }
 
-/** 판을 언로드한다. */
+/** 버전을 언로드한다. */
 export function unloadVersion(datasetId: number, number: number): Promise<{ unloaded: boolean }> {
   return request('DELETE', `${BASE}/models/trained/${datasetId}/${number}/load`)
 }
 
-/** 로드한 판으로 예측한다. 로드되어 있지 않거나 준비 전이면 409. */
+/** 로드한 버전으로 예측한다. 로드되어 있지 않거나 준비 전이면 409. */
 export function predictVersion(datasetId: number, number: number, texts: string[]): Promise<PredictRead> {
   return request('POST', `${BASE}/models/trained/${datasetId}/${number}/predict`, { body: { texts } })
 }

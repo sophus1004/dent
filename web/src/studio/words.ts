@@ -1,7 +1,7 @@
-// 스튜디오의 낱말: 판의 상태 · 요청 종류 · 단계 종류 · 만드는 단계(늘 이 차례) · 모듈 이름.
+// 스튜디오의 낱말: 버전의 상태 · 요청 종류 · 단계 종류 · 만드는 단계(늘 이 차례) · 모듈 이름.
 import type { FlowRequestKind, FlowStatus } from '@/studio/types'
 
-// 판의 상태 이름과 색(상태 색: 초록 · 호박 · 빨강, 짜는 중은 강조)
+// 버전의 상태 이름과 색(상태 색: 초록 · 호박 · 빨강, 짜는 중은 강조)
 export const STATUS_WORDS: Record<FlowStatus, { label: string; tone: 'accent' | 'warning' | 'success' | 'danger' }> = {
   building: { label: '짜는 중', tone: 'accent' },
   asking: { label: '답 기다림', tone: 'warning' },
@@ -52,14 +52,14 @@ export const STEP_KEY_WORDS: Record<string, string> = {
 // 만드는 단계(LLM · 규칙이 이 차례로 돈다). 물어볼 것은 물을 것이 있을 때만 생긴다.
 export const BUILD_STEPS = [
   { key: 'plan', title: '계획' },
-  { key: 'model', title: '판 고르기' },
+  { key: 'model', title: '버전 고르기' },
   { key: 'shape', title: '단계 짜기' },
   { key: 'threshold', title: '문턱' },
   { key: 'test', title: '시험' },
   { key: 'report', title: '보고' },
 ]
 
-// 판을 학습한 DENT 모듈의 이름. 스튜디오는 DENT 모듈 코드를 모르므로(따로 된 페이지) 화면 이름만 둔다. 없으면 id 그대로.
+// 버전을 학습한 DENT 모듈의 이름. 스튜디오는 DENT 모듈 코드를 모르므로(따로 된 페이지) 화면 이름만 둔다. 없으면 id 그대로.
 export const MODULE_WORDS: Record<string, string> = {
   classification: '분류',
   retrieval: '검색',

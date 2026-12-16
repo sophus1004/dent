@@ -24,9 +24,9 @@ export const CHECK_WORDS: Record<CheckKey, CheckWords> = {
   split: {
     name: '분할 누수',
     icon: Split,
-    definition: '같은 글 · 근접 중복이 학습 · 평가 양쪽에 든 문장',
+    definition: '같은 글 · 근접 중복이 분할 둘 이상에 나뉘어 든 문장',
     impact: '평가 점수 부풀음',
-    fix: '묶음째 한쪽으로',
+    fix: '묶음째 한 분할로',
   },
   balance: {
     name: '라벨 균형',
@@ -152,18 +152,15 @@ export function buildChecks(overview: OverviewRead): Check[] {
         : null,
     },
     {
-      // 분할 누수는 걸치면 주의(심각 없음). 평가셋이 비어도 주의다(학습 모드가 잴 수 없다).
+      // 분할 누수는 한 묶음이 분할 둘 이상에 걸치면 주의(심각 없음).
       key: 'split',
       grade: overview.split.grade,
       value: fmt(overview.split.leak_records),
       unit: '건',
-      sub:
-        overview.split.eval === 0
-          ? '평가셋 없음'
-          : `평가 ${fmt(overview.split.eval)} · ${Math.round((overview.split.eval * 100) / Math.max(1, overview.split.eval + overview.split.train))}% · ${fmt(overview.split.leak_groups)}묶음`,
+      sub: `분할 ${fmt(overview.split.splits)} · ${fmt(overview.split.leak_groups)}묶음${overview.split.unassigned ? ` · 분할 없음 ${fmt(overview.split.unassigned)}` : ''}`,
       ladder: [
-        { grade: 'good', text: '0건 · 평가셋 있음' },
-        { grade: 'warn', text: '누수 ≥ 1건 · 평가셋 없음' },
+        { grade: 'good', text: '0건' },
+        { grade: 'warn', text: '누수 ≥ 1건' },
       ],
       definition: CHECK_WORDS.split.definition,
       scope: ['범위', '휴지통 밖 문장 · 같은 글 · 가장 최근 뜻 분석의 근접 중복'],

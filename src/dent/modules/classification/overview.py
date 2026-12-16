@@ -48,11 +48,11 @@ from dent.modules.classification.schemas import (
     SemanticRead,
     ShortExampleRead,
     ShortRead,
-    SplitRead,
+    SplitSummaryRead,
     ThresholdRead,
     ThresholdsRead,
 )
-from dent.system import connections
+from dent.system import connections, splits
 from dent.system.models import ConnectionRole
 
 # 라벨 균형 등급: 가장 많은 라벨 ÷ 가장 적은 라벨이 1.5배 이하면 좋음, 2.5배 이하면 살펴볼 것.
@@ -201,7 +201,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
     duplicates = _duplicates(same_text, included_total=counts.included)
     conflicts = _conflicts(same_text, included_total=counts.included)
     short = _short(counts)
-    split = await splitting.summary(db, dataset_id=dataset_id)
+    split = await _split_summary(db, dataset_id=dataset_id)
     return OverviewRead(
         dataset_id=dataset_id,
         total=counts.total,
@@ -214,7 +214,7 @@ async def get_overview(db: AsyncSession, *, dataset_id: int) -> OverviewRead:
         duplicates=duplicates,
         conflicts=conflicts,
         short=short,
-        split=SplitRead(**vars(split)),
+        split=split,
         length_histogram=await _length_histogram(db, dataset_id=dataset_id),
         problems=_problems(
             labels=labels,
@@ -512,7 +512,7 @@ def _problems(
     duplicates: DuplicatesRead,
     conflicts: ConflictsRead,
     short: ShortRead,
-    split: splitting.SplitSummary,
+    split: SplitSummaryRead,
 ) -> list[ProblemRead]:
     """등급이 좋음이 아닌 것마다 문제 하나. 고칠 것(bad) 먼저, 그다음 걸린 문장이 많은 순."""
     smallest = next((label for label in labels if label.name == balance.min_label), None)
@@ -675,3 +675,18 @@ async def _semantic(db: AsyncSession) -> SemanticRead:
     if connection is not None:
         return SemanticRead(available=False, detail=SEMANTIC_PENDING_DETAIL)
     return SemanticRead(available=False, detail=SEMANTIC_UNAVAILABLE_DETAIL)
+
+
+async def _split_summary(db: AsyncSession, *, dataset_id: int) -> SplitSummaryRead:
+    """진단의 분할 줄: 분할 수 · 분할 없음 · 누수 묶음(분할 둘 이상에 걸친 묶음)."""
+    items = await splitting.load_items(db, dataset_id=dataset_id)
+    keys = {item.id: splits.column_key(item.split_id) for item in items}
+    leaked = splits.leaked(items, splits.split_sides(keys))
+    leak_records = sum(len(group) for group in leaked)
+    return SplitSummaryRead(
+        splits=len(await splits.list_splits(db, dataset_id=dataset_id)),
+        unassigned=sum(1 for item in items if item.split_id is None),
+        leak_groups=len(leaked),
+        leak_records=leak_records,
+        grade="warn" if leak_records else "good",
+    )

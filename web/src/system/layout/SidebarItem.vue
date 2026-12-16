@@ -1,7 +1,7 @@
 <!--
   사이드바 한 줄: 아이콘 + 이름 (+ 오른쪽 작은 글자). system과 모듈이 같이 쓴다.
   to가 있으면 그 주소로 가는 줄이고, 지금 그 화면이면 흰 바탕으로 켜진다. to가 없으면 누를 수 없는 줄이다.
-  live는 이름 오른쪽의 초록 점 + 수(지금 도는 것, 예: 메모리에 로드한 판 수). 0이면 숨긴다.
+  live는 이름 오른쪽의 초록 점 + 수(지금 도는 것, 예: 메모리에 로드한 버전 수). 0이면 숨긴다.
   사이드바가 아이콘 줄(rail)로 접히면 이름을 숨기고 툴팁으로 보인다.
 -->
 <script setup lang="ts">
@@ -23,7 +23,7 @@ const props = defineProps<{
   disabled?: boolean
   // 이름 오른쪽의 빨간 수. 0이면 숨긴다. 예: 확인 안 한 실패 수
   badge?: number
-  // 이름 오른쪽의 초록 수(지금 도는 것). 0이면 숨긴다. 예: 로드한 판 수
+  // 이름 오른쪽의 초록 수(지금 도는 것). 0이면 숨긴다. 예: 로드한 버전 수
   live?: number
   // live의 뜻(툴팁 · 화면 낭독기). 예: '로드됨'
   liveLabel?: string
@@ -38,7 +38,7 @@ const LINK_CLASS = 'text-foreground/85 hover:bg-sidebar-accent hover:text-foregr
 
 // 지금 보고 있는 화면의 줄: 흰 바탕 + 보라 아이콘
 const ACTIVE_CLASS =
-  'bg-card text-foreground! shadow-[0_0_0_1px_var(--border),var(--shadow-xs)] [&>svg]:text-primary!'
+  'bg-accent text-accent-foreground! [&>svg]:text-primary!'
 
 const tooltip = computed(() => {
   if (props.badge) return `${props.label} · 실패 ${props.badge}`
@@ -50,7 +50,7 @@ const tooltip = computed(() => {
 <template>
   <Tooltip :disabled="!isRail">
     <TooltipTrigger as-child>
-      <RouterLink v-if="to" :to="to" :class="[ROW_CLASS, LINK_CLASS, 'relative']" :exact-active-class="ACTIVE_CLASS">
+      <RouterLink v-if="to" :to="to" :aria-label="label" :class="[ROW_CLASS, LINK_CLASS, 'relative']" :exact-active-class="ACTIVE_CLASS">
         <component :is="icon" />
         <!-- 접힌 사이드바(rail)에서는 수 대신 아이콘 오른쪽 위에 빨간 점(실패) · 초록 점(지금 도는 것) -->
         <span v-if="badge" class="absolute top-1.5 left-[calc(50%+3px)] hidden size-2 rounded-full bg-danger ring-2 ring-sidebar rail:block" />

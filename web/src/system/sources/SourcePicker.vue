@@ -1,6 +1,6 @@
 <!--
   가져오기 1단계 '가져올 곳' 칸 두 개: 파일 올리기 · 허깅페이스 저장소. 모든 모듈의 가져오기 화면이 같이 쓴다.
-  - 파일: 끌어 놓거나 '파일 고르기'로 고르면 바로 올린다(진행 막대). 형식이 틀리거나 서버가 거절하면 칸 아래에 알린다.
+  - 파일: 칸에 끌어 놓거나 칸을 눌러(칸 전체가 버튼) 고르면 바로 올린다(진행 막대). 형식이 틀리거나 서버가 거절하면 칸 아래에 알린다.
   - 허깅페이스: 저장소 이름을 넣고 [불러오기](또는 Enter)를 누르면 미리 보기를 받는다. 404 찾지 못함 · 502 연결 실패.
   불러오기가 끝나면 loaded로 원본을 알린다. 화면은 그것을 받아 2단계로 넘어간다.
   이미 불러온 원본(loaded)이 있으면 그 칸에 체크 줄과 [다음]을 보인다. 다른 파일을 올리면 바꾼다.
@@ -236,30 +236,34 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div
+          <!-- 칸 전체가 버튼이다: 어디를 눌러도(Enter · Space도) 파일 고르기 창이 열린다 -->
+          <button
             v-else
             ref="dropZone"
-            class="flex min-h-[148px] flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors"
-            :class="isDragging ? 'border-primary bg-accent/60' : 'border-border-strong bg-muted/40'"
+            type="button"
+            class="group flex min-h-[148px] flex-1 cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors outline-none focus-visible:border-primary focus-visible:ring-3 focus-visible:ring-primary/20"
+            :class="
+              isDragging
+                ? 'border-primary bg-accent/60'
+                : 'border-border-strong bg-muted/40 hover:border-primary/60 hover:bg-accent/40'
+            "
+            @click="pickFile"
             @dragover="onDragOver"
             @dragleave="onDragLeave"
             @drop="onDrop"
           >
             <span class="grid size-9 place-items-center rounded-lg bg-card shadow-[0_0_0_1px_var(--border)]">
-              <Upload class="size-4" :class="isDragging ? 'text-primary' : 'text-muted-foreground'" />
+              <Upload
+                class="size-4 transition-colors"
+                :class="isDragging ? 'text-primary' : 'text-muted-foreground group-hover:text-primary'"
+              />
             </span>
-            <span class="text-ui font-semibold">CSV · TSV · 엑셀(.xlsx) · JSONL</span>
+            <span class="text-ui font-semibold">CSV · TSV · 엑셀(.xlsx) · JSON · JSONL</span>
             <span class="flex items-center gap-1 text-ui text-muted-foreground">
               {{ isDragging ? '놓기' : '끌어 놓기' }} ·
-              <button
-                type="button"
-                class="rounded-sm font-semibold text-primary underline-offset-4 hover:underline"
-                @click="pickFile"
-              >
-                파일 고르기
-              </button>
+              <span class="font-semibold text-primary underline-offset-4 group-hover:underline">파일 고르기</span>
             </span>
-          </div>
+          </button>
 
           <p v-if="fileProblem" class="flex items-start gap-2 text-ui" role="alert">
             <OctagonAlert class="mt-0.5 size-4 shrink-0 text-danger" />

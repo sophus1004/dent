@@ -36,7 +36,7 @@ class Row:
     # 휴지통에 넣었는지
     trashed: bool = False
 
-    # 분할(train · eval). 비우면 가져오기와 같은 규칙(글 해시의 해시 몫)으로 정한다.
+    # 분할 용도(train 학습용 분할 'train' · eval 평가용 분할 'test'). 비우면 가져오기와 같은 규칙(글 해시의 해시 몫)으로 정한다.
     split: str | None = None
 
 
@@ -52,6 +52,9 @@ class MadeDataset:
 
     # 넣은 순서대로의 문장들
     records: list[Record] = field(default_factory=list)
+
+    # {용도(train · eval): 분할 번호} (분할 'train' · 'test')
+    splits: dict[str, int] = field(default_factory=dict)
 
 
 async def import_and_run(
